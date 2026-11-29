@@ -1680,6 +1680,9 @@ bool ASpeedPhysicsSimulation::StepCanonicalFrame(const FCanonicalFrameContext& C
 			const auto Installed = InputSessionRegistry->ReadInstalled();
             if (!Installed || !SpeedWorldSubsystem->InstallCanonicalInputs(*Installed))
                 throw std::runtime_error("canonical input installation rejected");
+            // A GT resume can permit Work after the boundary serviced a pause.
+            // Installed input is live again even if the registry version is unchanged.
+            bInputNeutralizedDuringPause = false;
             {
                 Speed::PreparationPrefix::FEffectScope effect(Speed::PreparationPrefix::EEffect::BeginInputRegistry);
                 const bool begun=InputSessionRegistry->BeginAll();effect.Returned(begun,begun);
