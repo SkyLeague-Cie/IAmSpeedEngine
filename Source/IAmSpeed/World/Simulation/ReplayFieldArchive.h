@@ -1,5 +1,6 @@
 #pragma once
 // Scalar-only little-endian archive. No padding, UObject, pointers or quantization.
+#include <bit>
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
@@ -28,7 +29,15 @@ public:
             if(Data.size()>MaxBytes-sizeof(T)) throw FFieldError("state size limit");
             using U=std::conditional_t<sizeof(T)==1,uint8_t,std::conditional_t<sizeof(T)==2,uint16_t,std::conditional_t<sizeof(T)==4,uint32_t,uint64_t>>>;
             U Bits=0; std::memcpy(&Bits,&Value,sizeof(T));
-            for(size_t I=0;I<sizeof(T);++I) Data.push_back(uint8_t(Bits>>(8*I)));
+            if constexpr (std::endian::native == std::endian::little && sizeof(T) > 1)
+            {
+                const auto* First = reinterpret_cast<const unsigned char*>(&Bits);
+                Data.insert(Data.end(), First, First + sizeof(T));
+            }
+            else
+            {
+                for(size_t I=0;I<sizeof(T);++I) Data.push_back(uint8_t(Bits>>(8*I)));
+            }
         }
     }
     template<class V> void Vector(const V& Value) { Scalar(Value.X);Scalar(Value.Y);Scalar(Value.Z); }
@@ -53,8 +62,16 @@ public:
             static_assert(!std::is_floating_point_v<T> || std::numeric_limits<T>::is_iec559);
             if(At>Data.size() || sizeof(T)>Data.size()-At) throw FFieldError("truncated state");
             using U=std::conditional_t<sizeof(T)==1,uint8_t,std::conditional_t<sizeof(T)==2,uint16_t,std::conditional_t<sizeof(T)==4,uint32_t,uint64_t>>>;
-            U Bits=0;for(size_t I=0;I<sizeof(T);++I) Bits=U(Bits|U(uint64_t(Data[At++])<<(8*I)));
-            std::memcpy(&Value,&Bits,sizeof(T));
+            if constexpr (std::endian::native == std::endian::little && sizeof(T) > 1)
+            {
+                std::memcpy(&Value, Data.data()+At, sizeof(T));
+                At += sizeof(T);
+            }
+            else
+            {
+                U Bits=0;for(size_t I=0;I<sizeof(T);++I) Bits=U(Bits|U(uint64_t(Data[At++])<<(8*I)));
+                std::memcpy(&Value,&Bits,sizeof(T));
+            }
         }
     }
     template<class V> void Vector(V& Value) { Scalar(Value.X);Scalar(Value.Y);Scalar(Value.Z); }
