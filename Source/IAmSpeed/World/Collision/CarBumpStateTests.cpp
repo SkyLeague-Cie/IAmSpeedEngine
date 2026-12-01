@@ -60,7 +60,7 @@ bool FCarBumpStateTest::RunTest(const FString& Parameters)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCarBumpCanonicalActiveRestoreTest,
     "IAmSpeed.Collision.CarBump.CanonicalActiveTargetRestore",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FCarBumpCanonicalActiveRestoreTest::RunTest(const FString& Parameters)
 {
     const auto Options=UWorld::InitializationValues().AllowAudioPlayback(false)
@@ -72,25 +72,33 @@ bool FCarBumpCanonicalActiveRestoreTest::RunTest(const FString& Parameters)
     auto* Registry=World->GetSubsystem<USpeedWorldSubsystem>();
     AActor* OwnerA=World->SpawnActor<AActor>();
     AActor* OwnerB=World->SpawnActor<AActor>();
+    AActor* OwnerC=World->SpawnActor<AActor>();
     USpeedWheeledComponent* A=OwnerA?NewObject<USpeedWheeledComponent>(OwnerA):nullptr;
     USpeedWheeledComponent* B=OwnerB?NewObject<USpeedWheeledComponent>(OwnerB):nullptr;
+    USpeedWheeledComponent* C=OwnerC?NewObject<USpeedWheeledComponent>(OwnerC):nullptr;
     ON_SCOPE_EXIT
     {
         if(Registry)
         {
             if(A) Registry->UnregisterSpeedComponent(A);
             if(B) Registry->UnregisterSpeedComponent(B);
+            if(C) Registry->UnregisterSpeedComponent(C);
             Registry->ApplyPendingOps();
         }
         if(OwnerA) OwnerA->Destroy();
         if(OwnerB) OwnerB->Destroy();
+        if(OwnerC) OwnerC->Destroy();
         World->DestroyWorld(false);
         GEngine->DestroyWorldContext(World);
     };
     if(!TestNotNull(TEXT("Canonical registry"),Registry) ||
-       !TestNotNull(TEXT("Attacker component"),A) || !TestNotNull(TEXT("Victim component"),B)) return false;
-    A->SetIsFrozen(false);B->SetIsFrozen(false);
-    Registry->RegisterSpeedComponent(A);Registry->RegisterSpeedComponent(B);Registry->ApplyPendingOps();
+       !TestNotNull(TEXT("Attacker component"),A) || !TestNotNull(TEXT("Victim component"),B) ||
+       !TestNotNull(TEXT("Unrelated component"),C)) return false;
+    A->SetIsFrozen(false);B->SetIsFrozen(false);C->SetIsFrozen(false);
+    Registry->RegisterSpeedComponent(A);
+    Registry->RegisterSpeedComponent(B);
+    Registry->RegisterSpeedComponent(C);
+    Registry->ApplyPendingOps();
     const uint64 AttackerId=Registry->GetSimulationStableId(*A);
     const uint64 VictimId=Registry->GetSimulationStableId(*B);
     if(!TestTrue(TEXT("Both real registry identities exist and differ"),
@@ -125,6 +133,26 @@ bool FCarBumpCanonicalActiveRestoreTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Older neutral world snapshot also restores"),
         Registry->RestoreSimulationSnapshot(Neutral,JournalHash));
     TestFalse(TEXT("Neutral rollback clears target cooldown"),A->IsCarBumpInCooldown(*B));
+
+    TestTrue(TEXT("Attacker holds a cooldown for the retiring target"),A->TryBeginCarBump(*B));
+    TestTrue(TEXT("Retiring car has its own cooldown"),B->TryBeginCarBump(*C));
+    TestTrue(TEXT("Another attacker holds a cooldown for a remaining car"),C->TryBeginCarBump(*A));
+    Registry->UnregisterSpeedComponent(B);
+    Registry->ApplyPendingOps();
+    TestTrue(TEXT("Removed victim UObject is still valid"),IsValid(B));
+    TestEqual(TEXT("Removed victim loses its canonical identity"),B->GetPublishedSimulationStableId(),uint64(0));
+    const FSimulationSnapshot AfterRemoval=Registry->CaptureSimulationSnapshot(72,JournalHash);
+    TestTrue(TEXT("Snapshot with the two surviving cars can be restored"),
+        Registry->RestoreSimulationSnapshot(AfterRemoval,JournalHash));
+    TestFalse(TEXT("Attacker no longer holds the removed victim"),A->IsCarBumpInCooldown(*B));
+    TestFalse(TEXT("Retiring car's own cooldown was cleared"),B->IsCarBumpInCooldown(*C));
+    TestTrue(TEXT("Unrelated cooldown persists across removal"),C->IsCarBumpInCooldown(*A));
+    TestFalse(TEXT("Snapshot with the old roster is rejected"),Registry->RestoreSimulationSnapshot(Saved,JournalHash));
+
+    Registry->RegisterSpeedComponent(B);
+    Registry->ApplyPendingOps();
+    TestTrue(TEXT("Returning car receives a fresh identity"),B->GetPublishedSimulationStableId()>VictimId);
+    TestTrue(TEXT("Returning car can be bumped again"),A->TryBeginCarBump(*B));
     AddInfo(FString::Printf(TEXT("[BumpCanonicalRestore] attacker=%llu victim=%llu timerFrames=%u payloadBytes=%d"),
         static_cast<unsigned long long>(AttackerId),static_cast<unsigned long long>(VictimId),Frames,Active.Num()));
     return true;

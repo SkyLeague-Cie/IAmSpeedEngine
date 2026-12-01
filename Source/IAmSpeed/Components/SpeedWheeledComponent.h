@@ -179,6 +179,7 @@ public:
     bool IsCarBumpInCooldown(const USpeedWheeledComponent& Victim) const;
     bool TryBeginCarBump(USpeedWheeledComponent& Victim);
     void ResetCarBumpCooldown();
+    void ForgetCarBumpVictim(const USpeedWheeledComponent& Victim);
     void AppendSimulationSnapshot(TArray<uint8>& OutPayload) const override;
     bool CanRestoreSimulationSnapshot(TConstArrayView<uint8> Payload) const override;
     void RestoreSimulationSnapshotPayload(TConstArrayView<uint8> Payload) override;
