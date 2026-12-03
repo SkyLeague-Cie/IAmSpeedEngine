@@ -3,6 +3,7 @@
 // Private preview implementation, included only on the qualified Win64 target, including Shipping.
 // No asset serialization or per-query mutable shared state.
 #include "Hash/Blake3.h"
+#include <xmmintrin.h>
 #if !UE_BUILD_SHIPPING
 #include "TensorPanelPrefixBounds.h"
 #endif
@@ -102,6 +103,69 @@ bool Digest(const FTensorBezierPatch& Patch, FHash&& Hash)
 
 
 
+
+namespace TensorSphereDiagonalBounds
+{
+inline uint64 Bits(double Value) noexcept
+{
+    static_assert(sizeof(Value) == sizeof(uint64));
+    uint64 Result;
+    FMemory::Memcpy(&Result, &Value, sizeof(Result));
+    return Result;
+}
+
+inline bool IsBoundedOperand(double Value) noexcept
+{
+    constexpr uint64 Minimum = 0x20b0000000000000ull; // 2^-500
+    constexpr uint64 Maximum = 0x43b0000000000000ull; // 2^60
+    const uint64 Magnitude = Bits(Value) & 0x7fffffffffffffffull;
+    return Magnitude == 0 || (Magnitude >= Minimum && Magnitude <= Maximum);
+}
+
+inline bool IsBoundedVector(const FVector3d& Value) noexcept
+{
+    return IsBoundedOperand(Value.X) && IsBoundedOperand(Value.Y) && IsBoundedOperand(Value.Z);
+}
+
+inline bool CanPrepare(const FTensorBezierPatch& Patch) noexcept
+{
+    if (!Patch.bApproximationCertified || Patch.ApproximationCells.IsEmpty()) return false;
+    for (const FTensorBezierApproximationCell& Cell : Patch.ApproximationCells)
+    {
+        if (!IsBoundedOperand(Cell.MaximumErrorCm) || Bits(Cell.MaximumErrorCm) > 0x8000000000000000ull)
+            return false;
+        for (const FVector3d& Corner : Cell.Corners)
+            if (!IsBoundedVector(Corner)) return false;
+    }
+    return true;
+}
+
+inline bool IsBoundedQuery(const FBox3d& Bounds) noexcept
+{
+    return Bounds.IsValid && IsBoundedVector(Bounds.Min) && IsBoundedVector(Bounds.Max) &&
+        Bounds.Min.X <= Bounds.Max.X && Bounds.Min.Y <= Bounds.Max.Y && Bounds.Min.Z <= Bounds.Max.Z;
+}
+
+inline bool ProvesBothTriangles(const FTensorBezierApproximationCell& Cell, const FBox3d& QueryBounds) noexcept
+{
+    // Both triangles contain corners 0 and 3. Their raw diagonal box is
+    // contained in both expanded triangle boxes with the admitted error.
+    FBox3d Diagonal(EForceInit::ForceInit);
+    Diagonal += Cell.Corners[0];
+    Diagonal += Cell.Corners[3];
+    if (!Diagonal.Intersect(QueryBounds)) return false;
+    if (Cell.MaximumErrorCm == 0.0) return true;
+
+    // With bounded binary64 operands, expansion can only set the sticky
+    // precision flag. Preserve it as well as the geometric result.
+    constexpr uint32 MasksAndRounding = 0x7f80u;
+    constexpr uint32 AllMaskedNearest = 0x1f80u;
+    constexpr uint32 Precision = 0x20u;
+    const uint32 Control = _mm_getcsr();
+    return (Control & MasksAndRounding) == AllMaskedNearest && (Control & Precision) != 0;
+}
+}
+
 struct FTensorCellObliqueIndex
 {
     struct FSupport { double Y, Z, Lower, Upper; };
@@ -110,10 +174,13 @@ struct FTensorCellObliqueIndex
     TArray<FSupport> Cells;
     TArray<TSharedPtr<const FTensorCellObliqueIndex>> Children;
     TArray<TSharedPtr<const TensorCollarSphereNodeBounds::FProvider>> CollarSphereNodes;
+    TArray<uint8> SphereDiagonalProviders; // Indexed by the immutable world patch array.
+    TSharedPtr<const FTensorCellObliqueIndex> SphereDiagonalLegacyBinding;
+    const FTensorCellObliqueIndex* LegacyAlias=nullptr; // Non-owning; an immutable alias is owned by its legacy child.
+    bool bUseSphereDiagonalBounds=false;
 #if !UE_BUILD_SHIPPING
     TSharedPtr<const TensorPanelPrefixBounds::FEnvelope> PrefixEnvelope;
     TSharedPtr<const TensorGenericCellStripBounds::FIndex> GenericIndex;
-    const FTensorCellObliqueIndex* LegacyAlias=nullptr;
     const TensorGenericCellStripBounds::FProvider* GenericBinding=nullptr;
     const TensorGenericCellStripBounds::FQueryContext* GenericQuery=nullptr;
 #endif
@@ -161,13 +228,36 @@ inline bool PrepareTensorCellObliqueProvider(const FTensorBezierPatch& Patch,
     return true;
 }
 
-inline TSharedPtr<const FTensorCellObliqueIndex> BuildTensorCellObliqueIndex(const FAnalyticWorldData& World,bool bPreparePrefix=false,bool bPrepareGeneric=false,bool bPrepareCollarSphere=false)
+inline TSharedPtr<const FTensorCellObliqueIndex> BuildTensorCellObliqueIndex(const FAnalyticWorldData& World,
+    bool bPreparePrefix, bool bPrepareGeneric, bool bPrepareCollarSphere, bool bPrepareSphereDiagonal)
 {
     const auto Numeric=InspectCurrentAnalyticNumericContext(World.NumericContract);
-    if (Numeric.Status!=EAnalyticNumericStatus::Complete ||
-        Numeric.ControlFingerprint()!=0x0000027f00001f80ull) return {};
+    const bool bPrepareOblique = Numeric.Status == EAnalyticNumericStatus::Complete &&
+        Numeric.ControlFingerprint() == 0x0000027f00001f80ull;
+    if (!bPrepareOblique && !bPrepareSphereDiagonal) return {};
 
     auto Index=MakeShared<FTensorCellObliqueIndex>();
+    if (bPrepareSphereDiagonal)
+    {
+        auto& Providers = Index->SphereDiagonalProviders;
+        Providers.Reserve(World.TensorBezierPatches.Num());
+        bool bAnyEligible = false;
+        for (const auto& Patch : World.TensorBezierPatches)
+        {
+            const bool bEligible = TensorSphereDiagonalBounds::CanPrepare(Patch);
+            Providers.Add(uint8(bEligible));
+            bAnyEligible |= bEligible;
+        }
+        if (!bAnyEligible) Providers.Empty();
+        // When selected directly, the root supplies the binding with no legacy support.
+        Index->bUseSphereDiagonalBounds = bAnyEligible;
+    }
+    if (!bPrepareOblique)
+    {
+        if (Index->SphereDiagonalProviders.IsEmpty()) return {};
+        return Index;
+    }
+
     Index->Children.Reserve(2);
     for (const uint64 Primitive:{0x03b461d6a0c10a62ull,0xefb90ece15cde4d2ull})
     {
@@ -191,7 +281,17 @@ inline TSharedPtr<const FTensorCellObliqueIndex> BuildTensorCellObliqueIndex(con
         auto Child=MakeShared<FTensorCellObliqueIndex>();
         Child->ProviderIndex=ProviderIndex;
         if (PrepareTensorCellObliqueProvider(Patch,*Child))
+        {
+            if (Index->SphereDiagonalProviders.IsValidIndex(ProviderIndex) &&
+                Index->SphereDiagonalProviders[ProviderIndex] != 0)
+            {
+                auto Binding = MakeShared<FTensorCellObliqueIndex>();
+                Binding->LegacyAlias = &Child.Get();
+                Binding->bUseSphereDiagonalBounds = true;
+                Child->SphereDiagonalLegacyBinding = Binding;
+            }
             Index->Children.Add(Child);
+        }
     }
 #if !UE_BUILD_SHIPPING
     if (bPreparePrefix)
@@ -238,11 +338,12 @@ inline TSharedPtr<const FTensorCellObliqueIndex> BuildTensorCellObliqueIndex(con
             auto P=TensorCollarSphereNodeBounds::BuildProvider(World,*Target);if(P)Index->CollarSphereNodes.Add(P);
         }
     }
+    if (Index->Children.IsEmpty() && Index->CollarSphereNodes.IsEmpty() &&
+        Index->SphereDiagonalProviders.IsEmpty()
 #if !UE_BUILD_SHIPPING
-    if(Index->Children.IsEmpty() && !Index->GenericIndex && Index->CollarSphereNodes.IsEmpty())return {};
-#else
-    if(Index->Children.IsEmpty() && Index->CollarSphereNodes.IsEmpty())return {};
+        && !Index->GenericIndex
 #endif
+        ) return {};
     (void)bPreparePrefix;(void)bPrepareGeneric;(void)bPrepareCollarSphere;
     return Index;
 }
