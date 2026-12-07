@@ -2612,6 +2612,93 @@ void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
     const FVector Up = GetPhysUpVector().GetSafeNormal();
     const bool bDebug = CVarIAmSpeedDebugWheelFrictionDetailed.GetValueOnAnyThread() != 0;
     const uint32 DebugEvery = static_cast<uint32>(FMath::Max(1, CVarIAmSpeedWheelFrameDebugIntervalFrames.GetValueOnAnyThread()));
+
+    FVector LandingCOMVelocity = FVector::ZeroVector;
+    const float LandingBrakeFraction = [&]()
+    {
+        if (bSticky || GetPhysThrottleInput() != 0.f || GetPhysBrakeInput() != 0.f
+            || H > 0.f || Brake <= 0.f || WheelSubBodies.Num() != 4 || (Grounded != 2 && Grounded != 4))
+        {
+            return 1.f;
+        }
+
+        const bool bSuspensionDisabled = DisableSuspensionThisFrame();
+        const bool bUsePartialAxle = Grounded == 2 && bSuspensionDisabled;
+        const bool bUseLoadedAxles = Grounded == 4 && !bSuspensionDisabled && Brake == 1.f;
+        if (!bUsePartialAxle && !bUseLoadedAxles)
+        {
+            return 1.f;
+        }
+
+        constexpr double NormalTolerance = 0.001;
+        constexpr double ContactPlaneToleranceCm = 0.1;
+        constexpr double MinDescentSpeedCmS = 25.0;
+        FVector SupportNormal = FVector::ZeroVector;
+        FVector SupportPoint = FVector::ZeroVector;
+        double AxleNormalSpeedSum[2] = {};
+        int32 AxleContactCount[2] = {};
+
+        for (int32 Index = 0; Index < WheelSubBodies.Num(); ++Index)
+        {
+            const auto& Wheel = WheelSubBodies[Index];
+            if (!Wheel || !Wheel->IsOnGround())
+            {
+                continue;
+            }
+            if (bUseLoadedAxles && !(Wheel->GetSuspensionForce() > 0.f))
+            {
+                return 1.f;
+            }
+
+            const FVector Normal = Wheel->GetHitContactNormal().GetSafeNormal();
+            const FVector Contact = Wheel->GetHitContactPoint();
+            FVector SupportVelocity = FVector::ZeroVector;
+            if (Normal.IsNearlyZero()
+                || (Wheel->TryGetPrescribedSupportVelocity(Contact, SupportVelocity) && !SupportVelocity.IsNearlyZero()))
+            {
+                return 1.f;
+            }
+
+            if (SupportNormal.IsZero())
+            {
+                SupportNormal = Normal;
+                SupportPoint = Contact;
+            }
+            else if (!Normal.Equals(SupportNormal, NormalTolerance)
+                || FMath::Abs(FVector::DotProduct(Contact - SupportPoint, SupportNormal)) > ContactPlaneToleranceCm)
+            {
+                return 1.f;
+            }
+
+            // The drive path assigns indices 0 and 1 to the front axle.
+            const int32 Axle = Index < 2 ? 0 : 1;
+            ++AxleContactCount[Axle];
+            if (bUseLoadedAxles)
+            {
+                AxleNormalSpeedSum[Axle] +=
+                    FVector::DotProduct(GetPhysVelocityAtPoint(Contact), SupportNormal);
+            }
+        }
+
+        LandingCOMVelocity = GetPhysCOMVelocity();
+        const double DescentSpeed = -FVector::DotProduct(LandingCOMVelocity, SupportNormal);
+        if (DescentSpeed <= MinDescentSpeedCmS)
+        {
+            return 1.f;
+        }
+        if (bUsePartialAxle)
+        {
+            // A pivot on two contacts of the same axle can have no applied suspension.
+            return AxleContactCount[0] == 2 || AxleContactCount[1] == 2 ? 0.f : 1.f;
+        }
+        if (AxleContactCount[0] != 2 || AxleContactCount[1] != 2)
+        {
+            return 1.f;
+        }
+        const double AxleNormalSpeedSpread = 0.5 * FMath::Abs(AxleNormalSpeedSum[0] - AxleNormalSpeedSum[1]);
+        return AxleNormalSpeedSpread > DescentSpeed ? .15f : 1.f;
+    }();
+
     for (int32 Index = 0; Index < WheelSubBodies.Num(); ++Index)
     {
         const auto& Wheel = WheelSubBodies[Index];
@@ -2643,8 +2730,26 @@ void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
         {
             const float ContactLong = FVector::DotProduct(ContactVelocity, Longitudinal);
             // Source rolling-friction velocity clamp, with both units converted to cm.
-            ForceAmount = BrakeLimit > 0.f
-                ? FMath::Clamp(-ContactLong * 113.73963f, -BrakeLimit, BrakeLimit) * (PhysicalMass / 3.f) : 0.f;
+            const float RollingForce = -ContactLong * 113.73963f;
+            float WheelBrakeLimit = BrakeLimit;
+            if (LandingBrakeFraction < 1.f)
+            {
+                // Wheel slip can decrease while the brake adds longitudinal kinetic energy to the chassis.
+                const double ChassisLong = FVector::DotProduct(LandingCOMVelocity, Longitudinal);
+                const float LandingBrakeLimit = BrakeLimit * LandingBrakeFraction;
+                if (RollingForce * ChassisLong > 0.0 && FMath::Abs(RollingForce) > LandingBrakeLimit)
+                {
+                    WheelBrakeLimit = LandingBrakeLimit;
+                    if (bDebug && NumFrame() % DebugEvery == 0)
+                    {
+                        UE_LOG(SpeedPhysicsLog, Log, TEXT("[NeutralLandingBrake] Frame=%d Wheel=%d Grounded=%d Fraction=%.6f ContactLong=%.6f ChassisLong=%.6f Limit=%.6f"),
+                            NumFrame(), Index, Grounded, LandingBrakeFraction, ContactLong, ChassisLong, WheelBrakeLimit);
+                    }
+                }
+            }
+
+            ForceAmount = WheelBrakeLimit > 0.f
+                ? FMath::Clamp(RollingForce, -WheelBrakeLimit, WheelBrakeLimit) * (PhysicalMass / 3.f) : 0.f;
         }
         const FVector Force = Longitudinal * ForceAmount * Grip;
         const FVector Arm = Contact - COM;
