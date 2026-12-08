@@ -2581,11 +2581,12 @@ void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
         : FMath::Clamp(GetPhysThrottleInput() - GetPhysBrakeInput(), -1.f, 1.f);
     const float Speed = GetPhysForwardSpeed();
     const float AbsSpeed = FMath::Abs(Speed);
+    const bool bHasLongitudinalCommand = FMath::Abs(SignedThrottle) >= .001f;
     float EngineThrottle = SignedThrottle;
     float Brake = 0.f;
     if (!IsHandbrakingForWheelFriction())
     {
-        if (FMath::Abs(SignedThrottle) >= .001f)
+        if (bHasLongitudinalCommand)
         {
             if (AbsSpeed > 25.f && FMath::Sign(SignedThrottle) != FMath::Sign(Speed))
             {
@@ -2610,6 +2611,21 @@ void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
     const bool bSticky = SignedThrottle != 0.f;
     const FVector COM = GetPhysCOM();
     const FVector Up = GetPhysUpVector().GetSafeNormal();
+    FVector LeverNormal = Up;
+    if (bHasLongitudinalCommand && Grounded == 4 && WheelSubBodies.Num() == 4
+        && GetPhysSteeringInput() == 0.f && !IsHandbrakingForWheelFriction())
+    {
+        // Put the tangent force in the flat support plane through the COM.
+        LeverNormal = FVector::UpVector;
+        for (const auto& Wheel : WheelSubBodies)
+        {
+            if (!Wheel || !Wheel->IsOnGround() || Wheel->GetHitContactNormal().GetSafeNormal() != FVector::UpVector)
+            {
+                LeverNormal = Up;
+                break;
+            }
+        }
+    }
     const bool bDebug = CVarIAmSpeedDebugWheelFrictionDetailed.GetValueOnAnyThread() != 0;
     const uint32 DebugEvery = static_cast<uint32>(FMath::Max(1, CVarIAmSpeedWheelFrameDebugIntervalFrames.GetValueOnAnyThread()));
 
@@ -2753,7 +2769,7 @@ void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
         }
         const FVector Force = Longitudinal * ForceAmount * Grip;
         const FVector Arm = Contact - COM;
-        const FVector Point = COM + Arm - FVector::DotProduct(Arm, Up) * Up;
+        const FVector Point = COM + Arm - FVector::DotProduct(Arm, LeverNormal) * LeverNormal;
         AddPhysForceAtPoint(Force, Point);
         if (bDebug && NumFrame() % DebugEvery == 0)
             UE_LOG(SpeedPhysicsLog, Log, TEXT("[RocketSimGroundDrive] Version=1 Frame=%d Wheel=%d H=%.6f Engine=%.6f Brake=%.6f Slip=%.6f Grip=%.6f Force=%s"),
