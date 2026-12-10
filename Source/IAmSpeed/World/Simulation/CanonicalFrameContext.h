@@ -5,7 +5,7 @@
 /** Integer-addressed timing shared by every canonical simulation driver. */
 struct IAMSPEED_API FCanonicalFrameContext
 {
-	static constexpr uint32 PhysicsFramesPerSecond = 300u;
+	static constexpr uint32 PhysicsFramesPerSecond = 120u;
 	static constexpr float CanonicalPhysicalDeltaTime = 1.0f / float(PhysicsFramesPerSecond);
 
 	explicit FCanonicalFrameContext(const uint64 InNumFrame)

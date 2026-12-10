@@ -34,6 +34,8 @@ struct FSimulationPresentationBinding
 	uint64 OwnerStableId = 0;
 	uint64 TargetStableId = 0;
 	uint64 FirstFrame = 0;
+	// Zero outside the acknowledged canonical fixed-rate lane.
+	uint32 CanonicalPhysicsRateHz = 0;
 };
 
 // Observer events only; these do not represent or change startup admission.
@@ -336,7 +338,7 @@ private:
 	TAtomic<bool> bReplayCaptureRequested{false};
 	FCriticalSection ReplaySinkMutex;
 	TSharedPtr<ISimulationReplaySink, ESPMode::ThreadSafe> ReplaySink;
-	void ServiceReplayCapture(const FSimulationSnapshot& Snapshot) noexcept;
+	void ServiceReplayCapture(const FSimulationSnapshot& Snapshot, float PhysicalStepSeconds) noexcept;
 	FCriticalSection PresentationProducerMutex;
 	TArray<TSharedRef<ISimulationPresentationProducer, ESPMode::ThreadSafe>> PresentationProducers;
 	Speed::SimulationBoundary::FPresentationFrameLatch PresentationLatch;

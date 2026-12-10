@@ -393,6 +393,13 @@ TSharedPtr<ISimulationPresentationProducer, ESPMode::ThreadSafe> ASpeedPhysicsSi
 	Binding.OwnerStableId = SpeedWorldSubsystem->GetSimulationStableId(OwnerComponent);
 	Binding.TargetStableId = TargetComponent ? SpeedWorldSubsystem->GetSimulationStableId(*TargetComponent) : 0;
 	Binding.FirstFrame = CanonicalNumFrame;
+	if (bOwnedLane && Speed::CanonicalFrameDriver::IsEnabled() &&
+		!Speed::CanonicalFrameDriver::IsFastSimulationEnabled() &&
+		EngineFPS == FCanonicalFrameContext::PhysicsFramesPerSecond &&
+		RealDeltaTime == FCanonicalFrameContext::CanonicalPhysicalDeltaTime)
+	{
+		Binding.CanonicalPhysicsRateHz = FCanonicalFrameContext::PhysicsFramesPerSecond;
+	}
     ProbeOwner=Binding.OwnerStableId;ProbeTarget=Binding.TargetStableId;
 	if (!Binding.OwnerStableId || (TargetComponent && !Binding.TargetStableId) || Binding.OwnerStableId == Binding.TargetStableId)
 		return Refuse(__LINE__);
@@ -1977,7 +1984,7 @@ bool ASpeedPhysicsSimulation::StepCanonicalFrame(const FCanonicalFrameContext& C
 #endif
 		// Optional replay observes only the successful full commit. Failure retires
 		// recording, never the live physics step or its canonical hash.
-		ServiceReplayCapture(Snapshot);
+		ServiceReplayCapture(Snapshot, Context.PhysicalDeltaTime);
 #if WITH_DEV_AUTOMATION_TESTS
     OwnedPhases.Mark(Speed::OwnedFrameAudit::ECanonicalEdge::PostCommit);
 #endif
@@ -2270,7 +2277,7 @@ bool ASpeedPhysicsSimulation::TryReplaceReplaySink(const ISimulationReplaySink* 
     return true; // Replacement retains the old sink until after lock release.
 }
 
-void ASpeedPhysicsSimulation::ServiceReplayCapture(const FSimulationSnapshot& Snapshot) noexcept
+void ASpeedPhysicsSimulation::ServiceReplayCapture(const FSimulationSnapshot& Snapshot, float PhysicalStepSeconds) noexcept
 {
     if (!bReplayCaptureRequested.Load()) return;
     TSharedPtr<ISimulationReplaySink, ESPMode::ThreadSafe> Sink;
@@ -2285,6 +2292,7 @@ void ASpeedPhysicsSimulation::ServiceReplayCapture(const FSimulationSnapshot& Sn
         if (SpeedWorldSubsystem->CaptureReplayStateFields(Frame.Records,UnsupportedStableId))
         {
             Frame.Snapshot=Snapshot;
+            Frame.PhysicalStepSeconds=PhysicalStepSeconds;
             Frame.Snapshot.PublicationSerial=SnapshotBuffer.PublishedSerial();
             Sink->Consume(MoveTemp(Frame));
             return;
