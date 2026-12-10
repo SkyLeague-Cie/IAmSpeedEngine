@@ -273,7 +273,15 @@ namespace Speed
 		{
 			if (EngineFixedDeltaTime > 0.0)
 			{
-				return static_cast<unsigned short int>(1.0f / EngineFixedDeltaTime);
+				const float Reciprocal = 1.0f / EngineFixedDeltaTime;
+				const float WholeRate = FMath::RoundToFloat(Reciprocal);
+				// A float encoded as 1 / N can have a reciprocal one ULP below N.
+				if (WholeRate >= 1.0f && WholeRate <= float(std::numeric_limits<unsigned short int>::max()) &&
+					EngineFixedDeltaTime == 1.0f / WholeRate)
+				{
+					return static_cast<unsigned short int>(WholeRate);
+				}
+				return static_cast<unsigned short int>(Reciprocal);
 			}
 			return DefaultEnginePhysicsFPS;
 		}
