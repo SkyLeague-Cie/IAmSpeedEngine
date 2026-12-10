@@ -32,11 +32,23 @@ bool FPrescribedPhysicalComponentTest::RunTest(const FString&)
     TestTrue(TEXT("Mechanical body configured"),M->Configure(Box.Get(),Config,Track,FTransform::Identity,0,Gate));
     // Isolated component unit test, not a UWorld/runtime admission claim.
     Box->Initialize(M.Get());M->bAdmitted=true;
-    auto Step=[&](uint64 Frame){M->PrepareCanonicalFrame(FCanonicalFrameContext(Frame));M->IntegrateKinematics(1.f/300.f);};
+    const auto ContextAtRate = [](uint64 Frame, float Delta)
+    {
+        FCanonicalFrameContext Context(Frame);
+        Context.PhysicalDeltaTime = Delta;
+        Context.SimTime = float(Frame) * Delta;
+        return Context;
+    };
+    const float HistoricalDelta = 1.f / 300.f;
+    auto Step = [&](uint64 Frame)
+    {
+        M->PrepareCanonicalFrame(ContextAtRate(Frame, HistoricalDelta));
+        M->IntegrateKinematics(HistoricalDelta);
+    };
     Step(0);TestTrue(TEXT("Rest stage has zero physical speed"),M->GetPhysCOMVelocity().IsZero()&&M->GetPhysCOM().IsZero());
     Gate->bInside=true;Step(1);
     TestTrue(TEXT("Entering stage advances exact physical pose"),FVector(M->GetPhysCOM()).Equals({1./6.,0.,0.},1.e-8));
-    TestTrue(TEXT("Physical speed is observable at contacts"),(FVector(M->GetPhysCOMVelocity())*double(FCanonicalFrameContext::CanonicalPhysicalDeltaTime)).Equals({1./6.,0.,0.},1.e-9));
+    TestTrue(TEXT("Physical speed is observable at contacts"),(FVector(M->GetPhysCOMVelocity())*double(HistoricalDelta)).Equals({1./6.,0.,0.},1.e-9));
     const SKinematic Before=M->GetKinematicState();
     M->AddPhysImpulseAtPoint({1.e8,1.e8,1.e8},{100.,100.,100.});
     TestTrue(TEXT("Impulse cannot overwrite prescribed pose or velocity"),M->GetPhysCOM()==Before.Location&&M->GetPhysCOMVelocity()==Before.Velocity&&M->GetPhysAngularVelocity()==Before.AngularVelocity);
@@ -44,6 +56,7 @@ bool FPrescribedPhysicalComponentTest::RunTest(const FString&)
     Gate->bInside=false;Step(2);TestTrue(TEXT("Exiting stage holds current phase"),FVector(M->GetPhysCOM()).Equals({1./6.,0.,0.},1.e-8)&&M->GetPhysCOMVelocity().IsZero());
     TArray<uint8> Saved;M->AppendSimulationSnapshot(Saved);
     TestEqual(TEXT("Explicit numeric payload width"),Saved.Num(),58);
+    TestEqual(TEXT("Historical 300 Hz retains version 2"), Saved[0], uint8(2));
     TestTrue(TEXT("Own snapshot admitted"),M->CanRestoreSimulationSnapshot(Saved));
     auto Bad=Saved;Bad[0]=255;TestFalse(TEXT("Unknown snapshot version rejected"),M->CanRestoreSimulationSnapshot(Bad));
     Gate->bInside=true;Step(3);TestTrue(TEXT("Reentry resumes phase"),FVector(M->GetPhysCOM()).Equals({1./3.,0.,0.},1.e-8));
@@ -79,6 +92,69 @@ bool FPrescribedPhysicalComponentTest::RunTest(const FString&)
     Box->Initialize(M.Get());M->SetStaticCollisionWorldForFrame(nullptr);
     Gate->bInside=false;++Gate->Episode;Step(6);
     TestTrue(TEXT("Explicit stopped episode reset restores initial obstacle phase"),M->GetPhysCOM().IsZero()&&M->GetPhysCOMVelocity().IsZero());
+    TStrongObjectPtr<USpeedPrescribedComponent> FastMotion(NewObject<USpeedPrescribedComponent>());
+    TStrongObjectPtr<UBoxSubBody> FastBox(NewObject<UBoxSubBody>());
+    // Two velocity keys fall inside the first 120 Hz step. At the second
+    // key the solid returns to its starting point and reverses again.
+    const FPrescribedMotionKey FastKeys[] = {
+        {0., {0., 0., 0.}, 0.}, {1. / 300., {3., 0., 0.}, 0.},
+        {2. / 300., {0., 0., 0.}, 0.}, {3. / 300., {3., 0., 0.}, 0.},
+        {5. / 300., {0., 0., 0.}, 0.}
+    };
+    FPrescribedMotionTrack FastTrack;
+    if (!TestTrue(TEXT("Authored velocity keys use the 300 Hz grid"), FastTrack.Configure(MakeArrayView(FastKeys), {0., 0., 1.}, true)))
+        return false;
+    auto FastGate = std::make_shared<FActivation>();
+    FastGate->Stage = 0;
+    FastGate->bInside = true;
+    if (!TestTrue(TEXT("120 Hz body configured"), FastMotion->Configure(FastBox.Get(), Config, FastTrack, FTransform::Identity, 0, FastGate)))
+        return false;
+    FastBox->Initialize(FastMotion.Get());
+    FastMotion->bAdmitted = true;
+
+    const float Delta120 = 1.f / 120.f;
+    FastMotion->PrepareCanonicalFrame(ContextAtRate(0, Delta120));
+    const auto* WorldAdapter = static_cast<const ISpeedComponent*>(FastMotion.Get());
+    const float FirstHorizon = WorldAdapter->GetMaximumCanonicalSupportInterval(Delta120);
+    TestTrue(TEXT("CCD stops at first authored key within a 120 Hz frame"), FMath::IsNearlyEqual(FirstHorizon, Delta120 / 2.5f, 1.e-9f));
+    FastMotion->IntegrateKinematics(FirstHorizon);
+    TestTrue(TEXT("First key reached and outgoing contact velocity reverses"),
+        FastMotion->GetPhysCOM().Equals({3., 0., 0.}, 1.e-8) && FastMotion->GetPhysCOMVelocity().X < -899.);
+    TArray<uint8> MidFrame;
+    FastMotion->AppendSimulationSnapshot(MidFrame);
+    const auto MidFrameKinematics = FastMotion->GetKinematicState();
+    TestEqual(TEXT("120 Hz snapshot version"), MidFrame[0], uint8(3));
+    auto WrongVersion = MidFrame;
+    WrongVersion[0] = 2;
+    TestFalse(TEXT("300 Hz snapshot version rejects a 120 Hz timestamp"), FastMotion->CanRestoreSimulationSnapshot(WrongVersion));
+
+    const auto Complete120Frame = [&]()
+    {
+        const float SecondHorizon = WorldAdapter->GetMaximumCanonicalSupportInterval(Delta120 - FirstHorizon);
+        TestTrue(TEXT("CCD stops at the second authored key"), FMath::IsNearlyEqual(SecondHorizon, FirstHorizon, 1.e-9f));
+        FastMotion->IntegrateKinematics(SecondHorizon);
+        TestTrue(TEXT("Second key restores initial position with outgoing positive velocity"),
+            FastMotion->GetPhysCOM().IsNearlyZero(1.e-8) && FastMotion->GetPhysCOMVelocity().X > 899.);
+        FastMotion->IntegrateKinematics(Delta120 - FirstHorizon - SecondHorizon);
+        TestTrue(TEXT("One physical step advances two and a half authored ticks"),
+            FastMotion->GetPhysCOM().Equals({1.5, 0., 0.}, 1.e-8));
+        TArray<uint8> Completed;
+        FastMotion->AppendSimulationSnapshot(Completed);
+        return Completed;
+    };
+    const auto Completed = Complete120Frame();
+    FastMotion->RestoreSimulationSnapshot(MidFrameKinematics, false, MidFrame);
+    TestTrue(TEXT("Mid-frame restore preserves pose and contact velocity"),
+        FastMotion->GetPhysCOM() == MidFrameKinematics.Location && FastMotion->GetPhysCOMVelocity() == MidFrameKinematics.Velocity);
+    TestTrue(TEXT("Mid-frame restore reproduces the same next keys and snapshot bytes"), Complete120Frame() == Completed);
+    FastGate->bInside = false;
+    FastMotion->PrepareCanonicalFrame(ContextAtRate(1, Delta120));
+    FastMotion->IntegrateKinematics(Delta120);
+    TestTrue(TEXT("120 Hz exit holds authored phase"), FastMotion->GetPhysCOM().Equals({1.5, 0., 0.}, 1.e-8) && FastMotion->GetPhysCOMVelocity().IsZero());
+    ++FastGate->Episode;
+    FastMotion->PrepareCanonicalFrame(ContextAtRate(2, Delta120));
+    FastMotion->IntegrateKinematics(Delta120);
+    TestTrue(TEXT("120 Hz stopped episode reset"), FastMotion->GetPhysCOM().IsZero() && FastMotion->GetPhysCOMVelocity().IsZero());
     return !HasAnyErrors();
 }
 #endif

@@ -25,6 +25,7 @@ public:
     bool ValidateSimulationBindings(FString& Reason) const override;
     bool IsPrescribedMotion() const override { return true; }
     void PrepareCanonicalFrame(const FCanonicalFrameContext& Context) override;
+    float GetMaximumCanonicalSupportInterval(float Remaining) const override;
     unsigned int NumFrame() const override { return CurrentFrame; }
     float GetPhysMass() const override { return 0.f; }
     FMatrix ComputeWorldInvInertiaTensor() const override { return FMatrix(ForceInitToZero); }
@@ -40,13 +41,14 @@ protected:
     void PostIntegrateKinematics(const float& Delta) override;
     void RestoreSimulationSnapshotPayload(TConstArrayView<uint8> Payload) override;
 private:
-    void InstallPose(double ActiveTicks,bool bMoving);
+    double GetAuthorTicks() const;
+    void InstallPose(double AuthorTicks, bool bMoving);
     Speed::Motion::FPrescribedMotionTrack Track;
     Speed::Motion::FStageMotionClock Clock;
     std::shared_ptr<const Speed::Motion::FActivation> Gate;
     SubBodyConfig ShapeConfig;
     FTransform AnchorPose=FTransform::Identity;
-    uint64 FrameStartTicks=0,LastEpisode=0;
+    uint64 FrameStartActiveFrames=0,LastEpisode=0;
     double FrameElapsed=0.,FrameDelta=1./300.;
     unsigned int CurrentFrame=0;
     int32 StageIndex=INDEX_NONE;

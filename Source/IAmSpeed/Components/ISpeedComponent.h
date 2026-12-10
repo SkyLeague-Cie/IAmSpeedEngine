@@ -330,7 +330,7 @@ public:
 	/** Evaluates a shape's continuous contact force/torque without caching it across events. */
 	void GetStaticContactAcceleration(FVector& Linear, FVector& Angular) const;
 	/** Splits CCD at a certified material stop event, before friction could reverse slip. */
-	float GetMaximumCanonicalSupportInterval(float Remaining) const;
+	virtual float GetMaximumCanonicalSupportInterval(float Remaining) const;
 	/** Nominal configured load used to certify support geometry, not a prepared frame force. */
 	virtual FVector GetNominalGravityAcceleration() const { return FVector::ZeroVector; }
     /** A game may redirect the impulse of an authenticated static sphere impact.
