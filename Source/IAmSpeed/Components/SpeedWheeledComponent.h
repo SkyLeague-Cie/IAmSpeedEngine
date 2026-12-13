@@ -257,6 +257,7 @@ public:
 	bool LeftWheelsAreOnGround() const;
 	bool RightWheelsAreOnGround() const;
 	unsigned char NumWheelsOnGround() const;
+	bool HasPendingWheelContacts() const { return !GetPendingWheelContacts().IsEmpty(); }
 	const TArray<TObjectPtr<USWheelSubBody>>& GetWheelSubBodies() const override;
 	// update wheel position, angular velocity etc. in Game Thread
 	virtual void UpdateWheelVisuals();

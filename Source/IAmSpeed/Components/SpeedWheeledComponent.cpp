@@ -1,4 +1,5 @@
 #include "IAmSpeed/Components/SpeedWheeledComponent.h"
+#include "IAmSpeed/Base/CanonicalAngularPreparation.h"
 
 #if !UE_BUILD_SHIPPING
 #include "HAL/PlatformTime.h"
@@ -3690,7 +3691,8 @@ void USpeedWheeledComponent::applyAngularAccelerationConstraint(const float& del
 	const FVector AngularAccel = GetPhysAngularAcceleration();
 	const FVector AngularVelocity = GetPhysAngularVelocity();
 	FVector NewAngularVelocity = SSBox::AdvanceAngularVelocity(AngularVelocity, AngularAccel, delta);
-	NewAngularVelocity = NewAngularVelocity.GetClampedToMaxSize(GetPhysMaxAngularSpeed());
+	const float SpeedLimit = GetPhysMaxAngularSpeed();
+	NewAngularVelocity = NewAngularVelocity.GetClampedToMaxSize(SpeedLimit);
 	const FVector ActualAngularAccel = (NewAngularVelocity - AngularVelocity) / delta;
 
 	if (CVarIAmSpeedDebugSteering.GetValueOnAnyThread() != 0 && NumFrame() % 30 == 0)
@@ -3703,6 +3705,12 @@ void USpeedWheeledComponent::applyAngularAccelerationConstraint(const float& del
 	}
 
 	SetPhysAngularAcceleration(ActualAngularAccel);
+	const auto* Owner = static_cast<const ISpeedComponent*>(this);
+	if (Speed::FCanonicalAngularPreparation::IsRecording(Owner, delta))
+	{
+		Speed::FCanonicalAngularPreparation::Record(Owner, delta, GetKinematicState(),
+			AngularVelocity, AngularAccel, ActualAngularAccel, SpeedLimit, NumWheelsOnGround() == 0);
+	}
 }
 void USpeedWheeledComponent::PostGameplayTick(const float& DeltaTime, const float& SimTime)
 {

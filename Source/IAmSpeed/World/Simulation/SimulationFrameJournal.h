@@ -86,6 +86,7 @@ struct IAMSPEED_API FSimulationReplayFrame
 {
     FSimulationSnapshot Snapshot;
     TArray<FSimulationReplayStateRecord> Records;
+    float PhysicalStepSeconds = 1.0f / 300.0f;
 };
 /** Pure values-only sink; no UObject, disk/compression or waiting in these calls.
  * Consume takes immutable frame ownership into bounded storage or reports failure.

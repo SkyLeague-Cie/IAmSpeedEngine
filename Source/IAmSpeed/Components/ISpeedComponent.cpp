@@ -11,6 +11,11 @@
 #include "IAmSpeed/World/Simulation/CcdPoseAudit.h"
 #include "IAmSpeed/World/Analytic/AnalyticNumericContext.h"
 #include <cmath>
+#if !UE_BUILD_SHIPPING
+#include "IAmSpeed/Components/SpeedWheeledComponent.h"
+#include "IAmSpeed/SubBodies/Solid/BoxSubBody.h"
+#include "IAmSpeed/SubBodies/Solid/SWheelSubBody.h"
+#endif
 
 namespace
 {
@@ -290,6 +295,51 @@ void ISpeedComponent::GetStaticContactAcceleration(FVector& Linear, FVector& Ang
 		if (Body && Body->TryGetStaticContactAcceleration(Linear, Angular)) return;
 }
 
+#if !UE_BUILD_SHIPPING
+void ISpeedComponent::ObserveSelectedContactFreeAdvanceForTesting(float Seconds, TFunctionRef<void()> Advance)
+{
+    ObservedContactFreeAdvanceSecondsForTesting = Seconds;
+    ON_SCOPE_EXIT { ObservedContactFreeAdvanceSecondsForTesting = 0.f; };
+    Advance();
+}
+
+namespace
+{
+bool HasNoActiveIntegrationSupportForTesting(const USpeedWheeledComponent& Car)
+{
+    const UBoxSubBody* Box = Car.GetHitboxSubBodyForConfiguration();
+    if (!Box || Car.HasPendingWheelContacts() || Box->HasPhysicsTickGroundContact()
+        || !Box->GetGroundContacts().IsEmpty())
+    {
+        return false;
+    }
+    uint32 WheelMask = 0;
+    for (const auto& Entry : Car.GetWheelSubBodies())
+    {
+        const auto* Wheel = Entry.Get();
+        const int32 Index = Wheel ? int32(Wheel->Idx()) : INDEX_NONE;
+        if (Index < 0 || Index >= 4 || Wheel->IsOnGround() || Wheel->GetFutureHit().bHit)
+        {
+            return false;
+        }
+        // CurrentHit is retained across frames and is not an active support.
+        const auto& Hit = Wheel->GetHit();
+        if (Hit.bHit && Hit.FrameTag == Car.NumFrame())
+        {
+            return false;
+        }
+        const uint32 Bit = 1u << Index;
+        if ((WheelMask & Bit) != 0u)
+        {
+            return false;
+        }
+        WheelMask |= Bit;
+    }
+    return WheelMask == 15u;
+}
+}
+#endif
+
 void ISpeedComponent::IntegrateKinematics(const float& SubDelta)
 {
     Speed::PreparedExecution::FNativeIntegrationPathValues NativePath;NativePath.Delta=SubDelta;
@@ -420,11 +470,28 @@ void ISpeedComponent::IntegrateKinematics(const float& SubDelta)
 	const float TransportDelta = SubDelta / static_cast<float>(TransportSteps);
     NativePath.TransportComputed=true;NativePath.RequiresTransport=bRequiresContactTransport;
     NativePath.TransportSteps=TransportSteps;NativePath.TransportDelta=TransportDelta;
+#if !UE_BUILD_SHIPPING
+    const auto* AngularProofCar = ObservedContactFreeAdvanceSecondsForTesting == TransportDelta
+        && !bRequiresContactTransport && RestingReaction.IsZero() && AngularReaction.IsZero()
+        ? AsWheeledPhysicsComponent() : nullptr;
+    TOptional<SKinematic> AngularProofStart;
+    TOptional<SKinematic> AngularProofEnd;
+    if (AngularProofCar && HasNoActiveIntegrationSupportForTesting(*AngularProofCar))
+    {
+        AngularProofStart.Emplace(GetKinematicState());
+    }
+#endif
 	for (int32 Step = 0; Step < TransportSteps; ++Step)
 	{
         Speed::PreparedExecution::FStepScope::ObserveOrdinaryIntegrationStage(*this,Speed::PreparedExecution::ENativeIntegrationStage::PrimitiveEnter,TransportDelta,Step,TransportSteps);
 		IntegrateKinematicsPrv(TransportDelta);
         Speed::PreparedExecution::FStepScope::ObserveOrdinaryIntegrationStage(*this,Speed::PreparedExecution::ENativeIntegrationStage::PrimitiveReturn,TransportDelta,Step,TransportSteps);
+#if !UE_BUILD_SHIPPING
+        if (AngularProofStart.IsSet())
+        {
+            AngularProofEnd.Emplace(GetKinematicState());
+        }
+#endif
 
 		// Enforce limits directly on the canonical COM state.
 		SetPhysCOMVelocity(GetPhysCOMVelocity());
@@ -433,10 +500,40 @@ void ISpeedComponent::IntegrateKinematics(const float& SubDelta)
 		UpdateSubBodiesKinematics();
         const bool NativeProjected=projectEstablished(TransportDelta);
         Speed::PreparedExecution::FStepScope::ObserveOrdinaryIntegrationStage(*this,Speed::PreparedExecution::ENativeIntegrationStage::ProjectionReturn,TransportDelta,Step,TransportSteps,NativeProjected);
+#if !UE_BUILD_SHIPPING
+        if (NativeProjected)
+        {
+            AngularProofEnd.Reset();
+        }
+#endif
 	}
 
 	// update physics state after integrating kinematics to the time of impact (e.g update suspension traces for wheels, update hit info for hitboxes, etc.)
 	postIntegrate();
+#if !UE_BUILD_SHIPPING
+    if (AngularProofCar && AngularProofStart.IsSet() && AngularProofEnd.IsSet()
+        && HasNoActiveIntegrationSupportForTesting(*AngularProofCar))
+    {
+        const auto& Packet = AngularProofCar->GetCanonicalInputSnapshot();
+        const auto& Final = GetKinematicState();
+        const auto& Begin = AngularProofStart.GetValue();
+        const auto& End = AngularProofEnd.GetValue();
+        const uint64 Actor = GetPublishedSimulationStableId();
+        if (Packet && Actor && Begin.AngularAcceleration.IsZero() && End.AngularAcceleration.IsZero()
+            && Begin.AngularVelocity == End.AngularVelocity && End.AngularVelocity == Final.AngularVelocity
+            && End.Rotation == Final.Rotation)
+        {
+            const auto& Input = Packet->Input.GetData();
+            if (Input.ConsumptionFrame == RequestedAngularAdvanceFrameForTesting
+                && Input.SourceSequence == NumFrame() && Input.StreamEpoch.Value != 0u)
+            {
+                ContactFreeAngularAdvanceForTesting.Emplace(FContactFreeAngularAdvanceForTesting{
+                    Input.ConsumptionFrame, Actor, Input.StreamEpoch.Value, Input.SourceSequence,
+                    TransportDelta, Begin.Rotation, End.Rotation, Begin.AngularVelocity});
+            }
+        }
+    }
+#endif
     Speed::PreparedExecution::FStepScope::ObserveOrdinaryIntegrationStage(*this,Speed::PreparedExecution::ENativeIntegrationStage::PostReturn,SubDelta);
     NativePath.Path=Speed::PreparedExecution::ENativeIntegrationPath::Transport;
     Speed::PreparedExecution::FStepScope::ObserveOrdinaryIntegrationPath(*this,NativePath);

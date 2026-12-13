@@ -51,9 +51,10 @@ FSpeedCarCameraNominalFrame FSpeedCarCameraArm::AdvanceNominalPrepared(FSpeedCar
     const FVector Base = Car.OriginLocation() + Car.COMState.Rotation.RotateVector(P.ArmLocalPosition);
     Policy.PrepareFrame();
     S.bIsOnBackCam = Input.bBackCamera;
+    const float ManualSwivelDelta = P.bManualSwivel120Hz ? 1.0f / 120.0f : Delta;
     S.bHasToDampenOffset = Input.CameraYaw == 0 && Input.CameraPitch == 0;
-    S.RotOffset.Yaw = FMath::Clamp(S.RotOffset.Yaw + Input.CameraYaw * S.SwivelSpeed * 48.0f * Delta, -120.0, 120.0);
-    S.RotOffset.Pitch = FMath::Clamp(S.RotOffset.Pitch + Input.CameraPitch * S.SwivelSpeed * 48.0f * Delta *
+    S.RotOffset.Yaw = FMath::Clamp(S.RotOffset.Yaw + Input.CameraYaw * S.SwivelSpeed * 48.0f * ManualSwivelDelta, -120.0, 120.0);
+    S.RotOffset.Pitch = FMath::Clamp(S.RotOffset.Pitch + Input.CameraPitch * S.SwivelSpeed * 48.0f * ManualSwivelDelta *
         (S.bIsSwivelInverted ? -1.0f : 1.0f), -40.0, 40.0);
     const float CarSpeed = Car.COMState.Velocity.Length();
     const float RegularLag = 44.0 * S.Stiffness + 8.0;
@@ -70,7 +71,15 @@ FSpeedCarCameraNominalFrame FSpeedCarCameraArm::AdvanceNominalPrepared(FSpeedCar
     S.DesiredRegularArmLength = S.BaseDistance + DistanceToAdd;
     S.TargetArmLength = FMath::FInterpTo(S.TargetArmLength, S.DesiredRegularArmLength, Delta, 10.0);
     S.TargetArmLength += PreviousOffset;
-    if (S.bHasToDampenOffset) S.RotOffset = FMath::RInterpTo(S.RotOffset, FRotator::ZeroRotator, Delta, 5.0f);
+    if (S.bHasToDampenOffset)
+    {
+        constexpr float DampingSpeed = 5.0f;
+        // Match the historical decay over the same elapsed time.
+        static const float DampingDelta120 =
+            (1.0f - FMath::Pow(1.0f - Delta * DampingSpeed, 2.5f)) / DampingSpeed;
+        const float DampingDelta = P.bManualSwivel120Hz ? DampingDelta120 : Delta;
+        S.RotOffset = FMath::RInterpTo(S.RotOffset, FRotator::ZeroRotator, DampingDelta, DampingSpeed);
+    }
     auto Aim = P.Aim;
     Aim.Stiffness = S.Stiffness;
     FSpeedCarCameraAim::AdvancePolicy(S, Aim, Forward, Up, Car.COMState.Velocity, Input.bOnGround);

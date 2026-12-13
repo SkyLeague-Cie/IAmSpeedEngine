@@ -38,6 +38,12 @@ struct FSpeedStepDiagnostics
 	int32 IterationCount = 0;
 	int32 ComponentSweepCount = 0;
 	int32 ResolvedEventCount = 0;
+#if !UE_BUILD_SHIPPING
+	bool bObservedRollingPairs = false;
+	bool bMovedDuringDynamicProjection = false;
+	uint8 SelectedStaticProjectionChecks = 0;
+	bool bMovedDuringSelectedStaticProjection = false;
+#endif
 	uint32 StaticQueryCount = 0;
 	uint32 LegacySweepCount = 0;
 	uint32 AuthorityAttemptCount = 0;
@@ -169,6 +175,14 @@ public:
 	{
 		return LastStepDiagnostics;
 	}
+#if !UE_BUILD_SHIPPING
+	void WatchStaticContactProjectionForTesting(uint64 Frame, uint64 First, uint64 Second)
+	{
+		StaticProjectionWatchFrame = Frame;
+		StaticProjectionWatchFirst = First;
+		StaticProjectionWatchSecond = Second;
+	}
+#endif
 	FSimulationSnapshot CaptureSimulationSnapshot(uint64 NumFrame, uint64 InputJournalHash, bool bIncludePresentation = false);
 	bool CaptureReplayStateFields(TArray<FSimulationReplayStateRecord>& Out, uint64& UnsupportedStableId) const;
 	void NotifyCanonicalFramePublished(uint64 NumFrame);
@@ -206,6 +220,11 @@ private:
 	Speed::FSimulationWorld SimulationWorld;
 	uint64 StepSerial = 0;
 	FSpeedStepDiagnostics LastStepDiagnostics;
+#if !UE_BUILD_SHIPPING
+	uint64 StaticProjectionWatchFrame = MAX_uint64;
+	uint64 StaticProjectionWatchFirst = 0;
+	uint64 StaticProjectionWatchSecond = 0;
+#endif
 	mutable bool bLoggedRollingOwnershipState = false;
 	bool bLoggedRollingSolveState = false;
 	// Runtime data is immutable after validation. Baked assets already return a

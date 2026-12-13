@@ -3,6 +3,7 @@
 // USpeedWorldSubsystem.cpp
 
 #include "SpeedWorldSubsystem.h"
+#include "IAmSpeed/Base/CanonicalAngularPreparation.h"
 #include "HAL/CriticalSection.h"
 #include "Misc/ScopeLock.h"
 #include <atomic>
@@ -28,6 +29,7 @@
 #include "IAmSpeed/Input/InputSessionRegistry.h"
 #include "IAmSpeed/Actors/SpeedStaticActor.h"
 #include "IAmSpeed/Components/ISpeedComponent.h"
+#include "IAmSpeed/Components/SpeedWheeledComponent.h"
 #include "IAmSpeed/World/Simulation/CanonicalFrameContext.h"
 #include "IAmSpeed/World/Simulation/SpeedPhysicsSimulation.h"
 #include "IAmSpeed/World/Simulation/SimulationActorDiagnostics.h"
@@ -1560,6 +1562,7 @@ void USpeedWorldSubsystem::SolveDynamicContactPairs(
 	unsigned int& CurrentStepFrame = SimulationWorld.GetCurrentStepFrame();
 	constexpr unsigned int MaxUnseenFrames = 2;
 #if !UE_BUILD_SHIPPING // IAmSpeed contact witness1075 BEGIN
+ LastStepDiagnostics.bObservedRollingPairs |= !DynamicContactPairs.IsEmpty();
 
  using CW=Speed::FFrameSolveWitnessScope;
  using CE=Speed::EFrameDynamicContactEvent;
@@ -2129,6 +2132,7 @@ void USpeedWorldSubsystem::ProjectDynamicContactPairs()
 	auto& DynamicContactPairs = SimulationWorld.GetDynamicContactPairs();
 	auto& PendingRollingContactPairs = SimulationWorld.GetPendingRollingContactPairs();
 #if !UE_BUILD_SHIPPING // IAmSpeed contact witness1075 BEGIN
+ LastStepDiagnostics.bObservedRollingPairs |= !DynamicContactPairs.IsEmpty() || !PendingRollingContactPairs.IsEmpty();
 
  using CW=Speed::FFrameSolveWitnessScope;
  using CE=Speed::EFrameDynamicContactEvent;
@@ -2149,7 +2153,11 @@ void USpeedWorldSubsystem::ProjectDynamicContactPairs()
 		return;
 	}
 
-	const auto ProjectPairs = [](TArray<FDynamicContactPair>& Pairs)
+	const auto ProjectPairs = [
+#if !UE_BUILD_SHIPPING
+        this
+#endif
+    ](TArray<FDynamicContactPair>& Pairs)
 	{
 #if !UE_BUILD_SHIPPING // IAmSpeed contact witness1075 BEGIN
 
@@ -2190,7 +2198,11 @@ void USpeedWorldSubsystem::ProjectDynamicContactPairs()
   WitnessIndex,Pair.PairKey,&Pair,Sphere,Box,CO::Completed);
 #endif // IAmSpeed contact witness1075 END
 
+#if !UE_BUILD_SHIPPING
+				LastStepDiagnostics.bMovedDuringDynamicProjection |= Sphere->ProjectOutOfBox(*Box);
+#else
 				Sphere->ProjectOutOfBox(*Box);
+#endif
 #if !UE_BUILD_SHIPPING // IAmSpeed contact witness1075 BEGIN
  if(WitnessProjectionPass)CW::RecordDynamicEvent(WitnessProjectionPass,CE::ProjectAfter,
   WitnessIndex,Pair.PairKey,&Pair,Sphere,Box,CO::Completed);
@@ -2246,7 +2258,11 @@ void USpeedWorldSubsystem::ProjectDynamicContactPairs()
   WitnessFreshProjectionIndex++,0,nullptr,Sphere,Box,CO::Completed);
 #endif // IAmSpeed contact witness1075 END
 
+#if !UE_BUILD_SHIPPING
+				LastStepDiagnostics.bMovedDuringDynamicProjection |= Sphere->ProjectOutOfBox(*Box);
+#else
 				Sphere->ProjectOutOfBox(*Box);
+#endif
 #if !UE_BUILD_SHIPPING // IAmSpeed contact witness1075 BEGIN
 
  if(ContactWitnessPass)CW::RecordDynamicEvent(ContactWitnessPass,CE::ProjectAfter,
@@ -2433,6 +2449,8 @@ void USpeedWorldSubsystem::PrepareCanonicalFrame(
                 Speed::PreparationPrefix::FEffectScope effect(Speed::PreparationPrefix::EEffect::PrepareOwner,Component,int32(bPrescribed));
                 Speed::PreparedExecution::FOrdinaryOwnerProbePhaseScope probes(
                     Speed::PreparedExecution::ENativeOwnerProbePhase::Prepare,*Component,Context.PhysicalDeltaTime);
+                Speed::FCanonicalAngularPreparation::FOwnerScope AngularOwner(
+                    this, Context.NumFrame, Context.PhysicalDeltaTime, Component);
                 if(!Speed::PreparedExecution::FCanonicalFramePreflight::DispatchNativePrepare(*Component,Context))Component->PrepareCanonicalFrame(Context);
                 probes.Returned();effect.Returned();
             }
@@ -2798,6 +2816,30 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     if(Speed::FrameParallel::IsJoinedActorKinematicWaveEnabled1213())
         JoinedActors1213.CaptureAndCompute(SimulationWorld.GetOrderedAdapters(),
             ParallelPreparationSettings.LaneLimit,ParallelPreparationSettings.MinPrepareItems);
+    const bool bScheduleAngularForce = !bPreparedIntervalRouteRequested &&
+        Speed::FCanonicalAngularPreparation::IsActive();
+    ISpeedComponent* AngularOwner = nullptr;
+    Speed::FAngularLimitPreparedForce AngularForce;
+    bool bMultipleAngularOwners = false;
+    TOptional<FVector> InstalledAngularAcceleration;
+    const auto RestoreAngularAcceleration = [&]()
+    {
+        if (AngularOwner && InstalledAngularAcceleration.IsSet() && !AngularOwner->IsFrozen() &&
+            !AngularOwner->IsPhysicsSleeping() && !AngularOwner->IsPrescribedMotion() &&
+            AngularOwner->GetPhysMaxAngularSpeed() == AngularForce.SpeedLimit &&
+            AngularOwner->GetPhysAngularAcceleration() == InstalledAngularAcceleration.GetValue())
+        {
+            AngularOwner->SetPhysAngularAcceleration(AngularForce.StoredAcceleration);
+            AngularOwner->UpdateSubBodiesKinematics();
+        }
+    };
+    ON_SCOPE_EXIT { RestoreAngularAcceleration(); };
+    const auto HasAngularSupport = [](ISpeedComponent& Owner)
+    {
+        const auto* Wheeled = Owner.AsWheeledPhysicsComponent();
+        return !Wheeled || Wheeled->NumWheelsOnGround() != 0 || Wheeled->HasPendingWheelContacts() ||
+            !Owner.GetPhysicalConstraints().IsEmpty();
+    };
     TerminalStepEntry.Returned();
 	for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
     {
@@ -2819,10 +2861,76 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
         Comp->ResetForFrame(Dt);
 		Comp->SetStaticCollisionWorldForFrame(RestingWorld, Dt);
         }
+        if (bScheduleAngularForce && !bMultipleAngularOwners && !Comp->IsFrozen() &&
+            !Comp->IsPhysicsSleeping() && !Comp->IsPrescribedMotion() && !HasAngularSupport(*Comp))
+        {
+            Speed::FAngularLimitPreparedForce Force;
+            if (Speed::FCanonicalAngularPreparation::TryReadActive(this, Frame, Dt, Comp,
+                    Comp->GetKinematicState(), Comp->GetPhysMaxAngularSpeed(), Force) &&
+                Speed::SBox::AdvanceAngularVelocity(Force.AngularVelocity, Force.RawAcceleration, Dt).SizeSquared() >
+                    FMath::Square(static_cast<double>(Force.SpeedLimit)))
+            {
+                bMultipleAngularOwners = AngularOwner != nullptr;
+                AngularOwner = Comp;
+                AngularForce = Force;
+            }
+        }
         TerminalOwnerSync.Returned();
     }
     if(Speed::PreparationPrefix::FCursor::FinishTerminalStepSync(*this))return;
     const bool TerminalRsCapture=Speed::PreparationPrefix::FCursor::IsCurrentRsNativeWindow(*this);
+    const auto HasNearbyNonpenetratingPair = [&](const ISpeedComponent& Owner)
+    {
+        const double Horizon = Dt;
+        for (const auto* Child : Owner.GetSubBodies())
+        {
+            const auto* BoxBody = Cast<UBoxSubBody>(Child);
+            if (!BoxBody || !BoxBody->UsesProductionNonpenetratingSphereContacts())
+            {
+                continue;
+            }
+
+            const SSBox Box = BoxBody->MakeBox();
+            const double AngularTravel = Box.AngVel.Size() * Horizon +
+                0.5 * AngularForce.RawAcceleration.Size() * Horizon * Horizon;
+            const double MaxRotatedDisplacement = Box.Extent().Size() * FMath::Min(2.0, AngularTravel);
+            for (const ISpeedComponent* Other : SimulationWorld.GetOrderedAdapters())
+            {
+                if (!Other || Other == &Owner)
+                {
+                    continue;
+                }
+
+                for (const auto* OtherChild : Other->GetSubBodies())
+                {
+                    const auto* SphereBody = Cast<USphereSubBody>(OtherChild);
+                    if (!SphereBody || !SphereBody->UsesProductionNonpenetratingBoxContacts())
+                    {
+                        continue;
+                    }
+
+                    const SSphere Sphere = SphereBody->MakeSphere();
+                    const double MaxRelativeTravel = (Box.Vel - Sphere.Vel).Size() * Horizon +
+                        0.5 * (Box.Accel - Sphere.Accel).Size() * Horizon * Horizon + MaxRotatedDisplacement;
+                    const float OpeningSeparation = Box.SphereOBBSeparation(
+                        Box.Rot, Box.WorldCenter, Sphere.Center, Sphere.Radius, nullptr, true);
+                    if (FMath::IsFinite(OpeningSeparation) && FMath::IsFinite(MaxRelativeTravel) &&
+                        OpeningSeparation <= MaxRelativeTravel)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+    // The finer trajectory is only needed before a plausible contact on the
+    // non-penetrating box/sphere path. Other pairs still use ordinary sweeps.
+    if (bMultipleAngularOwners || TerminalRsCapture ||
+        (AngularOwner && !HasNearbyNonpenetratingPair(*AngularOwner)))
+    {
+        AngularOwner = nullptr;
+    }
 
 	LastStepDiagnostics.ResetMilliseconds =
 		(FPlatformTime::Seconds() - ResetStartSeconds) * 1000.0;
@@ -2830,6 +2938,19 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     // Anti double-resolve (pair) on the frame
     Speed::Collision::FResolvedPairSet ResolvedPairs;
 
+#if !UE_BUILD_SHIPPING
+    bool bObserveSelectedWholeAdvance = false;
+    if constexpr (FCanonicalFrameContext::PhysicsFramesPerSecond == 120u)
+    {
+        for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
+        {
+            if (Comp)
+            {
+                Comp->ClearContactFreeAngularAdvanceForTesting(Frame);
+            }
+        }
+    }
+#endif
     float TimePassed = 0.f;
     float LastSubDelta = Dt;
 	const float CompletionTolerance = FMath::Max(1.0e-8f, Dt * 1.0e-6f);
@@ -2849,7 +2970,20 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             if (Comp)
             {
                 IAMSPEED_ACTOR_SCOPE(SimulationWorld, *Comp, Integrate);
-                if(!PhysicalStep.DispatchNativeIntegration(*Comp,SubDelta))Comp->IntegrateKinematics(SubDelta);
+#if !UE_BUILD_SHIPPING
+                if (bObserveSelectedWholeAdvance && Comp->WantsContactFreeAngularAdvanceForTesting(Frame))
+                {
+                    Comp->ObserveSelectedContactFreeAdvanceForTesting(SubDelta, [&]()
+                    {
+                        if (!PhysicalStep.DispatchNativeIntegration(*Comp, SubDelta))
+                            Comp->IntegrateKinematics(SubDelta);
+                    });
+                }
+                else
+#endif
+                {
+                    if(!PhysicalStep.DispatchNativeIntegration(*Comp,SubDelta))Comp->IntegrateKinematics(SubDelta);
+                }
             }
             PhysicalStep.EndOrdinaryIntegrationOwner(Comp,IntegrationIndex,Comp!=nullptr);
             ++IntegrationIndex;
@@ -2864,10 +2998,39 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 
 	};
 
+    const auto InstallAngularAcceleration = [&](float Horizon)
+    {
+        if (!AngularOwner || Horizon <= 0.f)
+        {
+            return;
+        }
+
+        const FVector Velocity = AngularOwner->GetPhysAngularVelocity();
+        const FVector Endpoint = Speed::SBox::AdvanceAngularVelocity(Velocity, AngularForce.RawAcceleration, Horizon)
+            .GetClampedToMaxSize(AngularForce.SpeedLimit);
+        const FVector Acceleration = (Endpoint - Velocity) / Horizon;
+        AngularOwner->SetPhysAngularAcceleration(Acceleration);
+        AngularOwner->UpdateSubBodiesKinematics();
+        InstalledAngularAcceleration = Acceleration;
+    };
+
     int32 Iter = 0;
 	while (TimePassed < Dt)
     {
         float Remaining = Dt - TimePassed;
+        if (AngularOwner)
+        {
+            const bool bOwnsAcceleration = InstalledAngularAcceleration.IsSet()
+                ? AngularOwner->GetPhysAngularAcceleration() == InstalledAngularAcceleration.GetValue()
+                : AngularForce.MatchesOpeningState(AngularOwner->GetKinematicState());
+            if (!bOwnsAcceleration || AngularOwner->IsFrozen() || AngularOwner->IsPhysicsSleeping() ||
+                AngularOwner->IsPrescribedMotion() || AngularOwner->GetPhysMaxAngularSpeed() != AngularForce.SpeedLimit ||
+                HasAngularSupport(*AngularOwner))
+            {
+                RestoreAngularAcceleration();
+                AngularOwner = nullptr;
+            }
+        }
         TUniquePtr<Speed::PreparationPrefix::FEffectScope> RsPrelude;
         if(TerminalRsCapture)RsPrelude.Reset(new Speed::PreparationPrefix::FEffectScope(Speed::PreparationPrefix::EEffect::BeginRsCaptureSweep));
 		if (Remaining <= CompletionTolerance&&!PhysicalStep.NativeConsumer)
@@ -2878,9 +3041,15 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		if (Iter >= MaxIter)
 		{
 			LastStepDiagnostics.bIterationLimitReached = true;
+            InstallAngularAcceleration(Remaining);
 			IntegrateAll(Remaining);
 			break;
 		}
+        if (AngularOwner && TimePassed == 0.f)
+        {
+            // Commit an opening interval for every collider before any live sweep.
+            Remaining = FMath::Min(Remaining, 1.f / 300.f);
+        }
 		++Iter;
 		LastStepDiagnostics.IterationCount = Iter;
 		// A material stop is a real temporal boundary just like a TOI. Never
@@ -2892,6 +3061,8 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                 Remaining=FMath::Min(Remaining,actual);
                 PhysicalStep.ObserveTerminalRsSupportInterval(Comp,before,actual);
             }
+
+        InstallAngularAcceleration(Remaining);
 
         // ------------------------------------------------------------
 		// 2) Find every independent hit at the global earliest TOI. The
@@ -3187,7 +3358,15 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 			bWillResolve ? EarliestTOI : Remaining, 0.0f, Remaining);
         PhysicalStep.FinishOrdinaryWorldSelection(MakeArrayView(EarliestHits),EarliestTOI,SubDelta,Remaining,TimePassed,Dt);
         const float TimeBeforeIntegration = TimePassed;
+#if !UE_BUILD_SHIPPING
+        bObserveSelectedWholeAdvance = FCanonicalFrameContext::PhysicsFramesPerSecond == 120u
+            && Iter == 1 && !bWillResolve && TimePassed == 0.f
+            && Remaining == Dt && SubDelta == Dt && SubDelta > 0.f;
+#endif
 		IntegrateAll(SubDelta,true,MakeArrayView(EarliestHits),Remaining);
+#if !UE_BUILD_SHIPPING
+        bObserveSelectedWholeAdvance = false;
+#endif
 #if !UE_BUILD_SHIPPING
 		if (bCaptureSolverEventTrace)
 		{
@@ -3364,7 +3543,26 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             {
                 Speed::PreparedExecution::FOrdinaryOwnerProbePhaseScope probes(
                     Speed::PreparedExecution::ENativeOwnerProbePhase::FinalProjection,*Comp,Dt);
+#if !UE_BUILD_SHIPPING
+                const uint64 WatchId = StaticProjectionWatchFrame == Frame
+                    ? Comp->GetPublishedSimulationStableId() : 0u;
+                const bool bWatchProjection = WatchId != 0u &&
+                    (WatchId == StaticProjectionWatchFirst || WatchId == StaticProjectionWatchSecond);
+                const SKinematic BeforeProjection = bWatchProjection ? Comp->GetKinematicState() : SKinematic{};
+#endif
                 if(!PhysicalStep.DispatchNativeFinalOwner(*Comp,Dt,false))Comp->ProjectEstablishedStaticContacts(Dt);
+#if !UE_BUILD_SHIPPING
+                if (bWatchProjection)
+                {
+                    const SKinematic& AfterProjection = Comp->GetKinematicState();
+                    ++LastStepDiagnostics.SelectedStaticProjectionChecks;
+                    LastStepDiagnostics.bMovedDuringSelectedStaticProjection |=
+                        AfterProjection.Location != BeforeProjection.Location ||
+                        AfterProjection.Rotation != BeforeProjection.Rotation ||
+                        AfterProjection.Velocity != BeforeProjection.Velocity ||
+                        AfterProjection.AngularVelocity != BeforeProjection.AngularVelocity;
+                }
+#endif
                 probes.Returned();
             }
             PhysicalStep.EndNativeFinalOperation();

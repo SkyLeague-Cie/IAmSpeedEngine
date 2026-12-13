@@ -89,6 +89,24 @@ namespace Speed { struct FCanonicalForeignStateForTesting; }
 #if !UE_BUILD_SHIPPING
 namespace Speed { struct FNativeBallMechanicalWitnessForTesting; }
 #endif
+#if !UE_BUILD_SHIPPING
+/**
+ * Angular inputs at the endpoints of an actual selected, contact-free canonical
+ * advance. This witness cannot schedule, split, or change an advance.
+ */
+struct FContactFreeAngularAdvanceForTesting
+{
+    uint64 Canonical = MAX_uint64;
+    uint64 Actor = 0;
+    uint64 Epoch = 0;
+    uint64 Sequence = 0;
+    float Seconds = 0.f;
+    FQuat Before = FQuat::Identity;
+    FQuat After = FQuat::Identity;
+    FVector AngularVelocity = FVector::ZeroVector;
+};
+#endif
+
 class IAMSPEED_API ISpeedComponent
 {
 #if !UE_BUILD_SHIPPING
@@ -123,7 +141,34 @@ public:
 		PhysicsPhaseObserver = nullptr;
 		return true;
 	}
+    void RequestContactFreeAngularAdvanceForTesting(uint64 Canonical)
+    {
+        RequestedAngularAdvanceFrameForTesting = Canonical;
+        ContactFreeAngularAdvanceForTesting.Reset();
+    }
+
+    bool WantsContactFreeAngularAdvanceForTesting(uint64 Canonical) const
+    {
+        return RequestedAngularAdvanceFrameForTesting == Canonical;
+    }
+
+    void ClearContactFreeAngularAdvanceForTesting(uint64 Canonical)
+    {
+        if (WantsContactFreeAngularAdvanceForTesting(Canonical))
+            ContactFreeAngularAdvanceForTesting.Reset();
+    }
+
+    const FContactFreeAngularAdvanceForTesting* ReadContactFreeAngularAdvanceForTesting(uint64 Canonical) const
+    {
+        return WantsContactFreeAngularAdvanceForTesting(Canonical) && ContactFreeAngularAdvanceForTesting.IsSet()
+            ? &ContactFreeAngularAdvanceForTesting.GetValue() : nullptr;
+    }
+
+    void ObserveSelectedContactFreeAdvanceForTesting(float Seconds, TFunctionRef<void()> Advance);
 private:
+    uint64 RequestedAngularAdvanceFrameForTesting = MAX_uint64;
+    float ObservedContactFreeAdvanceSecondsForTesting = 0.f;
+    TOptional<FContactFreeAngularAdvanceForTesting> ContactFreeAngularAdvanceForTesting;
 	ISpeedPhysicsPhaseObserver* PhysicsPhaseObserver = nullptr;
 public:
 #endif
@@ -330,7 +375,7 @@ public:
 	/** Evaluates a shape's continuous contact force/torque without caching it across events. */
 	void GetStaticContactAcceleration(FVector& Linear, FVector& Angular) const;
 	/** Splits CCD at a certified material stop event, before friction could reverse slip. */
-	float GetMaximumCanonicalSupportInterval(float Remaining) const;
+	virtual float GetMaximumCanonicalSupportInterval(float Remaining) const;
 	/** Nominal configured load used to certify support geometry, not a prepared frame force. */
 	virtual FVector GetNominalGravityAcceleration() const { return FVector::ZeroVector; }
     /** A game may redirect the impulse of an authenticated static sphere impact.
