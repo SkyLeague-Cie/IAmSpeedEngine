@@ -160,6 +160,15 @@ public:
         check(IsInGameThread());
         return AnalyticWorldData;
     }
+    /** Register a validated, planes-only course before the standalone world begins.
+     * The authored static world must still pass its own normal admission. */
+    bool StageAuthoringPlanes(const USpeedAnalyticCollisionAsset& Course, FString& Reason);
+    /** Append finite surface providers in a standalone authoring session.
+     * The supplied base must still own the live ordinary query world. */
+    bool TryAppendAuthoringPlanes(ASpeedPhysicsSimulation& Host,
+        const Speed::Analytic::FAnalyticWorldData& Base,
+        const Speed::Analytic::FAnalyticWorldData& Addition,
+        uint64 NewSourceId, UPrimitiveComponent& Contact, FString& Reason);
 	const Speed::IStaticCollisionWorld* GetStaticCollisionWorld() const
 	{
 		return SimulationWorld.GetStaticCollisionWorld();
@@ -235,7 +244,11 @@ private:
 	// legacy consumers receive their source component without coupling the
 	// generic query backend to UObjects.
 	TMap<uint64, TWeakObjectPtr<UPrimitiveComponent>> AnalyticSourceComponents;
-	uint8 AnalyticWorldBuildAttempt = 0;
+	// Only count appends made after publication of the immutable world. A city
+    // starts with thousands of fixed planes before the first road is drawn.
+    TSharedPtr<const Speed::Analytic::FAnalyticWorldData> StagedAuthoringPlanes;
+    int32 AuthoringAppendedPlanes = 0;
+    uint8 AnalyticWorldBuildAttempt = 0;
 	void BuildAnalyticWorldFromLoadedSources();
 
     void RebuildSortedIfNeeded();

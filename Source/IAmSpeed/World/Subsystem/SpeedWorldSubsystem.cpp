@@ -12,6 +12,7 @@
 #include "HAL/PlatformTime.h"
 #include "HAL/IConsoleManager.h"
 #include "IAmSpeed/World/Collision/NativePreparationPrefix.h"
+#include "IAmSpeed/World/Collision/HostedGTStaticWorldLease.h"
 #include "IAmSpeed/World/Collision/PreparedPhysicalExecution.h"
 #include "IAmSpeed/World/Collision/PreparedNativeFrameConsumer.h"
 #include "IAmSpeed/World/Collision/PreparedNativeWheelProbe.h"
@@ -335,6 +336,7 @@ void USpeedWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	SimulationWorld.ResetStaticCollisionWorld();
 	AnalyticWorldData.Reset();
 	AnalyticSourceComponents.Reset();
+    AuthoringAppendedPlanes=0;
 	AnalyticWorldBuildAttempt = 0;
     PreparedIntervalScene.Reset();PreparedIntervalAsset.Reset();StaticWorldPublicationDepth=0;bPreparedWorldResetComplete=true;
     bPreparedIntervalRouteRequested=FParse::Param(FCommandLine::Get(),TEXT("SpeedPreparedIntervalWorld"));
@@ -355,6 +357,88 @@ TWeakObjectPtr<UPrimitiveComponent> USpeedWorldSubsystem::FindAnalyticSourceComp
 		return *Component;
 	}
 	return nullptr;
+}
+
+
+bool USpeedWorldSubsystem::StageAuthoringPlanes(const USpeedAnalyticCollisionAsset& Course, FString& Reason)
+{
+    check(IsInGameThread());
+    const auto* World=GetWorld();
+    if (!World || !World->IsGameWorld() || World->HasBegunPlay() || World->GetNetMode()!=NM_Standalone ||
+        StagedAuthoringPlanes || AnalyticWorldData || PreparedIntervalScene || bPreparedIntervalRouteRequested ||
+        !Course.IsIn(World) || !Course.HasAnyFlags(RF_Transient) ||
+        !Course.AuthoredSources.IsEmpty() || !Course.MeshSources.IsEmpty() ||
+        Course.BoundedPlanes.IsEmpty() || Course.BoundedPlanes.Num()>16384 ||
+        !Course.Triangles.IsEmpty() || !Course.IndexedTriangles.IsEmpty() ||
+        !Course.TensorBezierPatches.IsEmpty() || !Course.PiecewiseTensorBezierPatches.IsEmpty() ||
+        !Course.ExtrudedQuinticPatches.IsEmpty())
+    {
+        Reason=TEXT("Invalid local construction surface set.");
+        return false;
+    }
+    const auto Data=Course.BuildRuntimeData(&Reason,false,true);
+    if (!Data || !Data->SourceHash || Data->Planes.Num()!=Course.BoundedPlanes.Num() ||
+        Data->Planes.ContainsByPredicate([](const auto& Plane)
+        {return !Plane.bAuthorityEligible || !Plane.bQueryCollisionEnabled || Plane.bRequiresCompactOptIn;}))
+    {
+        if(Reason.IsEmpty())Reason=TEXT("Only complete validated course planes can be staged.");
+        return false;
+    }
+    StagedAuthoringPlanes=Data;
+    return true;
+}
+
+bool USpeedWorldSubsystem::TryAppendAuthoringPlanes(ASpeedPhysicsSimulation& Host,
+    const Speed::Analytic::FAnalyticWorldData& Base,
+    const Speed::Analytic::FAnalyticWorldData& Addition,
+    uint64 NewSourceId, UPrimitiveComponent& Contact, FString& Reason)
+{
+    using namespace Speed;
+    if (!IsInGameThread() || !GetWorld() || GetWorld()->GetNetMode()!=NM_Standalone ||
+        !GetWorld()->IsGameWorld() || Host.GetWorld()!=GetWorld() || Contact.GetWorld()!=GetWorld() ||
+        !Contact.IsRegistered() || !Contact.IsQueryCollisionEnabled() || !NewSourceId ||
+        Host.IsOwnedSimulationPaused() || !Host.IsOwnedWorkerExecutionMode() ||
+        GetAnalyticWorldData()!=&Base || !GetStaticCollisionWorld() || PreparedIntervalScene ||
+        bPreparedIntervalRouteRequested || GetStaticCollisionWorld()->GetPreparedSnapshot() ||
+        GetStaticCollisionWorld()->GetBackend()!=EStaticCollisionBackend::SurfaceAnalytic ||
+        GetStaticCollisionWorld()->GetImmutableQueryIdentity1075().Data!=&Base ||
+        !Base.Triangles.IsEmpty() || !Base.Tori.IsEmpty() ||
+        (!Base.TensorBezierPatches.IsEmpty() && !StagedAuthoringPlanes) ||
+        !Base.ExtrudedQuinticPatches.IsEmpty() || !Base.PiecewiseTensorBezierPatches.IsEmpty() ||
+        AnalyticSourceComponents.Contains(NewSourceId) ||
+        Base.Planes.ContainsByPredicate([NewSourceId](const auto& Plane) { return Plane.SourceId==NewSourceId; }) ||
+        Addition.Planes.IsEmpty() || Addition.Planes.Num()>16 || AuthoringAppendedPlanes>2048-Addition.Planes.Num() ||
+        Base.Planes.Num()>16384-Addition.Planes.Num() ||
+        Addition.Planes.ContainsByPredicate([NewSourceId](const auto& Plane)
+            { return !Plane.bAuthorityEligible || !Plane.bQueryCollisionEnabled ||
+                Plane.bRequiresCompactOptIn || Plane.SourceId!=NewSourceId; }))
+    {
+        Reason=TEXT("The recording surface does not belong to the active standalone authoring world.");
+        return false;
+    }
+
+    // Validate and build the replacement before suspending the owner. Prior
+    // surfaces keep their identifiers so existing contact witnesses remain valid.
+    auto Candidate=MakeShared<Analytic::FAnalyticWorldData>(Base);
+    if (!Candidate->AppendFinalizedNonCompactPlanes(Addition.Planes,&Reason)) return false;
+    Candidate->SourceHash=Analytic::CombineStableIds(Base.SourceHash,Addition.StableHash());
+    const auto Parallel=CaptureFrameParallelSettings();
+    auto Provider=MakeUnique<FAnalyticStaticCollisionWorld>(
+        *Candidate,Parallel.LaneLimit,Parallel.MinQueryItems,Parallel.MinFacetItems);
+    {
+        auto Boundary=FHostedGTStaticWorldLease::TryAcquire(Host,*this);
+        if (!Boundary || !Boundary->HasNativeWorkerAtBoundary() || GetAnalyticWorldData()!=&Base)
+        {
+            Reason=TEXT("The recording could not publish support at a physical frame boundary.");
+            return false;
+        }
+        SimulationWorld.SetStaticCollisionWorld(MoveTemp(Provider));
+        AnalyticWorldData=MoveTemp(Candidate);
+        AnalyticSourceComponents.Add(NewSourceId,&Contact);
+        AuthoringAppendedPlanes+=Addition.Planes.Num();
+    }
+    Host.ResumeOwnedSimulation();
+    return true;
 }
 
 
@@ -951,7 +1035,30 @@ void USpeedWorldSubsystem::BuildAnalyticWorldFromLoadedSources()
 				this, &USpeedWorldSubsystem::BuildAnalyticWorldFromLoadedSources));
 		return;
 	}
-	if (!AdditionalLandscapePlanes.IsEmpty())
+	// Combine only after independent validation of the authored world. Never
+    // replace its source declarations, contacts or immutable stadium payload.
+    if (StagedAuthoringPlanes)
+    {
+        const auto& Course=*StagedAuthoringPlanes;
+        if(!BakedRuntimeWorld || !bUsesExplicitBake || !bMeshBakeLoaded || World->GetNetMode()!=NM_Standalone ||
+            // The transient plane set has no authored descriptors. Its runtime
+            // has no numeric requirement. Keep the stadium's stricter contract
+            // and let AppendFinalizedNonCompactPlanes revalidate every face in it.
+            BakedRuntimeWorld->NumericContract!=Speed::Analytic::EAnalyticNumericContract::Binary64NearestAllowFlush ||
+            Course.NumericContract!=Speed::Analytic::EAnalyticNumericContract::Unspecified ||
+            BakedRuntimeWorld->Planes.Num()+AdditionalLandscapePlanes.Num()+Course.Planes.Num()>16384 ||
+            Course.Planes.ContainsByPredicate([&](const auto& Plane)
+                {return PendingSourceComponents.Contains(Plane.SourceId);}))
+        {
+            REPLAY_ANALYTIC_LOG(LogTemp,Error,TEXT("[StudioPlanes] No compatible standalone base or overlapping source identifiers."));
+            return;
+        }
+        AdditionalLandscapePlanes.Append(Course.Planes);
+        CombinedSourceHash=Speed::Analytic::CombineStableIds(CombinedSourceHash,Course.SourceHash);
+        REPLAY_ANALYTIC_LOG(LogTemp,Display,TEXT("[StudioPlanes] Base=%d Tensors=%d Added=%d"),
+            BakedRuntimeWorld->Planes.Num(),BakedRuntimeWorld->TensorBezierPatches.Num(),Course.Planes.Num());
+    }
+    if (!AdditionalLandscapePlanes.IsEmpty())
 	{
 		if (BakedRuntimeWorld)
 		{
@@ -1229,6 +1336,7 @@ void USpeedWorldSubsystem::BuildAnalyticWorldFromLoadedSources()
         UE_LOG(LogTemp,Display,TEXT("[OrdinaryC2NominalIndex] Stage=startup_scope Attached=0"));
 #endif
     AnalyticWorldData = MoveTemp(FinalizedWorld);
+    AuthoringAppendedPlanes=0;
     AnalyticSourceComponents = MoveTemp(PendingSourceComponents);
     const Speed::FFrameParallelSettings ParallelSettings = Speed::CaptureFrameParallelSettings();
     auto OrdinaryProvider=MakeUnique<Speed::FAnalyticStaticCollisionWorld>(
