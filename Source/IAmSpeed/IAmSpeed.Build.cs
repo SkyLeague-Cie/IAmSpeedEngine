@@ -16,14 +16,11 @@ public class IAmSpeed : ModuleRules
 		// or render-frame polling participates in this producer.
 		if (Target.Platform == UnrealTargetPlatform.Win64 && Target.Type != TargetType.Server)
 		{
-			string GameInputSdk = Path.Combine(EngineDirectory, "Plugins", "Runtime", "GameInput", "Source",
-				"GameInputWindowsLibrary", "ThirdParty");
+			PublicDependencyModuleNames.Add("GameInputLibrary");
 			if (Target.Configuration != UnrealTargetConfiguration.Shipping)
 			{
 				PrivateDefinitions.Add("IAMSPEED_SWITCHCAM_GAMEINPUT_TRACE=1");
 			}
-			PublicSystemIncludePaths.Add(GameInputSdk);
-			PublicAdditionalLibraries.Add(Path.Combine(GameInputSdk, "Binaries", "x64", "GameInput.lib"));
 		}
 
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore",
