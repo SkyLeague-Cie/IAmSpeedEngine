@@ -45,9 +45,9 @@ public:
 	// Reflected names and nested object paths intentionally match the original
 	// game component. Derived arms inherit, never create a second Camera/Sphere.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Camera, meta = (AllowPrivateAccess = "true"))
-	UCameraComponent* Camera;
+	TObjectPtr<UCameraComponent> Camera;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
-	USphereComponent* HitSphere;
+	TObjectPtr<USphereComponent> HitSphere;
 	UPROPERTY(BlueprintReadWrite, Category = Lag, EditDefaultsOnly)
 	float LagSpeedCoeff = 1.0f;
     // Opt-in immutable Analytic geometry, frozen at the owner binding barrier.
