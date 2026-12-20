@@ -1316,12 +1316,10 @@ bool USpeedWheeledComponent::IsInWheelAutoRecover() const
 	return OneWheelOnGround() && !IsOnTheGround();
 }
 
-void USpeedWheeledComponent::RcvImpactOnSubBody(const USSubBody& SubBody, const FVector& Location)
+void USpeedWheeledComponent::RcvImpactOnSubBody(const USSubBody&, const FVector&)
 {
-	if (HitboxSubBody && &SubBody == HitboxSubBody)
-	{
-		SpeedCarOwner->SetPhysSparkleLocation(Location);
-	}
+	// Collision timing belongs to the solver. Contact visuals are emitted by
+	// the presentation journals. Do not also trigger BP_Skycar's red lens flare.
 	WheeledPhysicsState.FramesSinceLastImpact = 0;
 }
 
