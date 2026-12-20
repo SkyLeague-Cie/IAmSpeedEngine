@@ -3,6 +3,7 @@
 #include "GameInputCanonicalControls.h"
 #include "../DesktopPublicationValidation.h"
 #include <deque>
+#include "../KeyboardTextFocus.h"
 #include <set>
 
 namespace Speed::Input::Windows
@@ -22,6 +23,7 @@ class FGameInputDesktopSource final
         std::shared_ptr<FReader> Reader;
         V2::FDesktopFullObservation Observation;
         TComPtr<IUnknown> Identity;
+        V2::FKeyboardTextFocus TextKeys;
     };
 public:
     enum class EStatus {NoChange,Prepared,Unavailable,Rejected};
@@ -35,7 +37,7 @@ public:
         std::shared_ptr<const V2::FDesktopPublication> Publication;
         std::vector<FAccepted> Accepted;
         std::vector<std::uint64_t> Consumed;
-        bool Activity=false;
+        bool Activity=false,Capturing=false;
         FPrepared()=default;
     public:
         FPrepared(const FPrepared&)=delete;
@@ -55,14 +57,16 @@ public:
         return std::unique_ptr<FGameInputDesktopSource>(new FGameInputDesktopSource(Api,Discovery,ProducerSession));
     }
     ~FGameInputDesktopSource(){if(!Close())std::terminate();}
-    FPreparation Prepare(bool RequireFreshBaseline)
+    FPreparation Prepare(bool RequireFreshBaseline,bool CaptureText=false)
     {
         using namespace V2;
         if(!IsOwner()||Stopping||FPresentationInputScope::IsActive())return Fail(EStatus::Rejected,E_UNEXPECTED);
         auto Snapshot=Discovery->CaptureDesktop();
         if(!Snapshot)return Fail(EStatus::Rejected,Discovery->GetLastError());
         if(Snapshot->Devices.size()>FDesktopInputSource::MaxMembers)return Fail(EStatus::Rejected,E_OUTOFMEMORY);
-        if(RequireFreshBaseline)NeedsFresh=true;
+        // Take an immediate neutral baseline on entry even if a key was
+        // already held. On exit, wait for the physical release of each key.
+        if(RequireFreshBaseline || (CaptureText && !Capturing))NeedsFresh=true;
         if(!SameCatalogue(*Snapshot))
         {
             if(!RefreshReaders(*Snapshot))return Fail(SetupStatus,LastError);
@@ -136,6 +140,17 @@ public:
             }
             if(Batch.Observations.empty())return {};
         }
+        Result->Capturing=CaptureText;
+        for(std::size_t I=0;I<Result->Accepted.size();++I)
+        {
+            auto& A=Result->Accepted[I];
+            if(A.Reader->Source.Kind!=EDesktopSubsourceKind::Keyboard) continue;
+            A.TextKeys=A.Reader->TextKeys;
+            for(std::size_t J=I;J>0;--J)
+                if(Result->Accepted[J-1].Reader==A.Reader){A.TextKeys=Result->Accepted[J-1].TextKeys;break;}
+            for(auto& Value:Batch.Observations[I].State)
+                Value.Value=A.TextKeys.Route(Value.Control.Code,Value.Value,CaptureText);
+        }
         if(Fresh)std::sort(Batch.Observations.begin(),Batch.Observations.end(),
             [](const auto& A,const auto& B){return A.Source<B.Source;});
         const auto Ticket=Source.CapturePump();
@@ -168,6 +183,7 @@ public:
             {
                 A.Reader->Sequence=A.Observation.LocalSequence;A.Reader->Timestamp=A.Observation.OsTimestampUs;
                 A.Reader->Admitted=true;
+                A.Reader->TextKeys=A.TextKeys;
                 if(!Seen(*A.Reader,A.Identity.Get()))
                 {
                     // Storage was reserved at reader creation. Erase only old
@@ -180,6 +196,7 @@ public:
             {
                 if(std::find(Prepared.Consumed.begin(),Prepared.Consumed.end(),I->Arrival)!=Prepared.Consumed.end())I=Pending.erase(I);else ++I;
             }
+            Capturing=Prepared.Capturing;
             NeedsFresh=false;RecoverNotices=false;Prepared.Owner=nullptr;return true;
         });
     }
@@ -199,6 +216,7 @@ private:
         V2::FDesktopSubsource Source;
         std::uint64_t Sequence=0,Timestamp=0;
         GameInput::v3::GameInputCallbackToken Token=0;
+        V2::FKeyboardTextFocus TextKeys;
         bool Registered=false,Stopped=false,Admitted=false;
         std::uint32_t MouseButtons=0;
         TComPtr<IUnknown> DeviceIdentity;
@@ -327,7 +345,7 @@ private:
                 O.State.push_back({{ERawControlKind::MouseButton,I},(State.buttons&Bits[I])?1.f:0.f});
             if(O.State.empty())return E_UNEXPECTED;
         }
-        Out={R,std::move(O),std::move(Identity)};return S_OK;
+        Out={R,std::move(O),std::move(Identity),{}};return S_OK;
     }
     TComPtr<FApi> Api;FGameInputDiscovery* Discovery;
     V2::FDesktopInputSource Source;const std::thread::id Thread;
@@ -338,6 +356,7 @@ private:
     std::uint64_t NextId=0,Generation=0,RegistryRevision=0,Arrival=0;
     HRESULT LastError=S_OK;
     EStatus SetupStatus=EStatus::Rejected;
+    bool Capturing=false;
     bool NeedsFresh=true,RecoverNotices=false,Overflow=false,CallbackInvalid=false,Stopping=false;
 };
 }

@@ -3,6 +3,8 @@
 #include "InputProducerV2.h"
 #include "DesktopPublicationValidation.h"
 #include <mutex>
+#include <atomic>
+#include <memory>
 #include <limits>
 #include <thread>
 #include <exception>
@@ -107,8 +109,15 @@ class FRawAcquisitionJournal final : public IRawInputSource, public IInputProduc
 public:
 	IInputProducerPollFence* PollFence() noexcept override { return this; }
 	static constexpr std::size_t Capacity = 256;
-	explicit FRawAcquisitionJournal(std::uint64_t Session, FFrameNumber FirstFrame = 0)
-		: SessionId(Session), NextFrame(FirstFrame) { Closed = !Session; }
+	// Shared by the native collector and its optional transport wrapper only.
+    // No widget, UObject or game-thread callback crosses into acquisition.
+    using FKeyboardFocus = std::shared_ptr<std::atomic<bool>>;
+    const FKeyboardFocus& KeyboardFocus() const noexcept { return TextEntry; }
+    void CaptureKeyboard(bool Capture) const noexcept { TextEntry->store(Capture,std::memory_order_release); }
+    bool KeyboardCaptured() const noexcept { return TextEntry->load(std::memory_order_acquire); }
+    explicit FRawAcquisitionJournal(std::uint64_t Session, FFrameNumber FirstFrame = 0,
+        FKeyboardFocus Focus={})
+        : TextEntry(Focus ? std::move(Focus) : std::make_shared<std::atomic<bool>>(false)), SessionId(Session), NextFrame(FirstFrame) { Closed = !Session; }
 	~FRawAcquisitionJournal() override
 	{
 		// A live physical reservation cannot be released on a destructor's
@@ -387,6 +396,7 @@ private:
 	std::recursive_mutex PollWindowGate;
 	std::unique_lock<std::recursive_mutex> FrozenLease;
 	std::thread::id FrozenOwner;
+	const FKeyboardFocus TextEntry;
 	const std::uint64_t SessionId;
 	std::array<FAcquiredRawState, Capacity> History{};
 	std::optional<FAcquiredRawState> LastAcquired;
