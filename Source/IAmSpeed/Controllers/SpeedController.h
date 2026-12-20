@@ -182,11 +182,11 @@ protected:
 	// Keep these reflected names when moving saved game-specific action assets
 	// to the common controller; the six bindings exist only in this base.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Input)
-	UInputAction* StartBackCameraAction = nullptr;
+	TObjectPtr<UInputAction> StartBackCameraAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Input)
-	UInputAction* CamYawAction = nullptr;
+	TObjectPtr<UInputAction> CamYawAction = nullptr;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Input)
-	UInputAction* CamPitchAction = nullptr;
+	TObjectPtr<UInputAction> CamPitchAction = nullptr;
 
 private:
 	std::shared_ptr<Speed::Input::V2::FInputHostSession> InputSessionV2;

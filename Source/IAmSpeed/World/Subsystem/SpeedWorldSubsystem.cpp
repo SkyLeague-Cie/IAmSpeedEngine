@@ -330,9 +330,8 @@ namespace
 
 void USpeedWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
-	if (Speed::ReplayIsolation::IsInertReplayWorld(&InWorld)) return;
-
 	Super::OnWorldBeginPlay(InWorld);
+	if (Speed::ReplayIsolation::IsInertReplayWorld(&InWorld)) return;
 	SimulationWorld.ResetStaticCollisionWorld();
 	AnalyticWorldData.Reset();
 	AnalyticSourceComponents.Reset();
