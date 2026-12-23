@@ -225,7 +225,7 @@ bool FIAmSpeedSweeperCandidatesTest::RunTest(const FString& Parameters)
 		Sphere->Initialize(SphereOwner.Get());
 		EarlyBox->Initialize(EarlyOwner.Get());
 		LaterBox->Initialize(LaterOwner.Get());
-		EarlyBox->SetMobility(EComponentMobility::Movable);
+		Sphere->SetMobility(EComponentMobility::Movable);
 		Sphere->SetRadiusForConfiguration(9.99f);
 		EarlyBox->SetBoxExtent(FVector(10.0));
 		LaterBox->SetBoxExtent(FVector(10.0));
