@@ -211,6 +211,66 @@ bool FIAmSpeedSweeperCandidatesTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("reset peer is the selected real box"), Hit.Component.Get() == ConsumedPeer.Get());
 		TestEqual(TEXT("reset overlap retains exact zero TOI"), TOI, 0.0f);
 	}
+
+	// At 120 Hz, a sphere-side sweep must see the box resolver's directional
+	// exclusion before an already consumed overlap can hide a later hit.
+	{
+		constexpr float Delta = 1.0f / 120.0f;
+		TStrongObjectPtr<USpeedWheeledComponent> SphereOwner(NewObject<USpeedWheeledComponent>());
+		TStrongObjectPtr<USpeedWheeledComponent> EarlyOwner(NewObject<USpeedWheeledComponent>());
+		TStrongObjectPtr<USpeedWheeledComponent> LaterOwner(NewObject<USpeedWheeledComponent>());
+		TStrongObjectPtr<USphereSubBody> Sphere(NewObject<USphereSubBody>());
+		TStrongObjectPtr<UBoxSubBody> EarlyBox(NewObject<UBoxSubBody>());
+		TStrongObjectPtr<UBoxSubBody> LaterBox(NewObject<UBoxSubBody>());
+		Sphere->Initialize(SphereOwner.Get());
+		EarlyBox->Initialize(EarlyOwner.Get());
+		LaterBox->Initialize(LaterOwner.Get());
+		EarlyBox->SetMobility(EComponentMobility::Movable);
+		Sphere->SetRadiusForConfiguration(9.99f);
+		EarlyBox->SetBoxExtent(FVector(10.0));
+		LaterBox->SetBoxExtent(FVector(10.0));
+
+		SKinematic Moving, Early, Later;
+		Moving.Velocity = FVector(6000.0, 0.0, 0.0);
+		Early.Location = FVector(15.0, 0.0, 0.0);
+		Later.Location = FVector(40.0, 0.0, 0.0);
+		Sphere->SetKinematicState(Moving);
+		EarlyBox->SetKinematicState(Early);
+		LaterBox->SetKinematicState(Later);
+		Sphere->AddExternalSubBodies({ EarlyBox.Get(), LaterBox.Get() });
+
+		SHitResult Hit;
+		float TOI = -1.0f;
+		TestTrue(TEXT("initial sphere-box overlap is detected"), Sphere->SweepVsBoxes(nullptr, Hit, Delta, TOI));
+		TestTrue(TEXT("the early box wins before either pair is consumed"),
+			Hit.SubBody.Get() == EarlyBox.Get());
+		TestEqual(TEXT("initial overlap occurs at zero TOI"), TOI, 0.0f);
+
+		SHitResult ConsumedHit;
+		ConsumedHit.Component = Sphere.Get();
+		ConsumedHit.SubBody = Sphere.Get();
+		ConsumedHit.bBlockingHit = true;
+		EarlyBox->SetFutureHit(ConsumedHit);
+		EarlyBox->AcceptHit();
+		TestTrue(TEXT("box acceptance consumes the sphere for this frame"), EarlyBox->ComponentHasBeenIgnored(*Sphere));
+		TestFalse(TEXT("box acceptance leaves the sphere's local exclusion asymmetric"),
+			Sphere->ComponentHasBeenIgnored(*EarlyBox));
+
+		TestTrue(TEXT("an independent later box remains visible"), Sphere->SweepVsBoxes(nullptr, Hit, Delta, TOI));
+		TestTrue(TEXT("the sphere sweep skips the reverse-ignored overlap"),
+			Hit.SubBody.Get() == LaterBox.Get());
+		TestTrue(TEXT("the later contact is strictly within the 120 Hz step"), TOI > 0.0f && TOI < Delta);
+
+		Sphere->RemoveExternalSubBodies({ LaterBox.Get() });
+		TestFalse(TEXT("the consumed pair alone does not publish a sweep hit"),
+			Sphere->SweepVsBoxes(nullptr, Hit, Delta, TOI));
+		EarlyBox->ResetForFrame(Delta);
+		TestTrue(TEXT("the consumed overlap is eligible again in the following frame"),
+			Sphere->SweepVsBoxes(nullptr, Hit, Delta, TOI));
+		TestTrue(TEXT("the sphere sees the early box after the reset"),
+			Hit.SubBody.Get() == EarlyBox.Get());
+		TestEqual(TEXT("frame reset restores the exact zero-TOI contact"), TOI, 0.0f);
+	}
 	return true;
 }
 #endif
