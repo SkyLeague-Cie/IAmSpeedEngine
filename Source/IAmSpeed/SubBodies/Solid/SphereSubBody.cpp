@@ -1579,13 +1579,6 @@ bool USphereSubBody::ShouldMaintainSphereBoxContact(
 
 bool USphereSubBody::ShouldSkipBoxSweep(const UBoxSubBody& Box) const
 {
-	// The box resolves sphere-box pairs first and can consume the pair for
-	// this frame without changing the sphere's own ignored-component list.
-	if (Box.USSubBody::ComponentHasBeenIgnored(*this))
-	{
-		return true;
-	}
-
 	UWorld* World = GetWorld();
 	const USpeedWorldSubsystem* SpeedWorld = World
 		? World->GetSubsystem<USpeedWorldSubsystem>()
