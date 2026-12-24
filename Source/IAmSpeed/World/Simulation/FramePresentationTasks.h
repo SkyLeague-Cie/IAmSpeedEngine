@@ -63,8 +63,26 @@ inline bool ProduceFramePresentationWithOwnerValidationAndObservation(
     bool bHasIndependentOwnerWork,
     TFunctionRef<bool()> ValidateOwner,
     TFunctionRef<void(const ISimulationPresentationProducer&)> BeginOnOwner,
-    TFunctionRef<void(bool)> EndOnOwner)
+    TFunctionRef<void(bool)> EndOnOwner,
+    const Speed::SimulationBoundary::FSnapshotBuffer* Committed = nullptr)
 {
+    const auto SelectPrior = [&](const ISimulationPresentationProducer& Producer)
+        -> TOptional<FSimulationCameraPredecessor>
+    {
+        if (!Committed || !Producer.WantsCommittedCameraPredecessor())
+            return {};
+        return Committed->ReadLatestCameraPredecessor(Snapshot.NumFrame,
+            Producer.OwnerStableId(), Producer.Channel());
+    };
+    const auto Produce = [&Snapshot](ISimulationPresentationProducer& Producer,
+        const TOptional<FSimulationCameraPredecessor>& Prior, FSimulationPresentationOutput& Out)
+    {
+        if (Prior.IsSet())
+            Producer.ProduceWithCommittedCameraPredecessor(Snapshot, Prior.GetValue(), Out);
+        else
+            Producer.Produce(Snapshot, Out);
+    };
+
     const auto AppendOutput = [&Snapshot](
         const TSharedRef<ISimulationPresentationProducer, ESPMode::ThreadSafe>& Producer,
         FSimulationPresentationOutput&& Output)
@@ -95,8 +113,9 @@ inline bool ProduceFramePresentationWithOwnerValidationAndObservation(
         for (const auto& Producer : Producers)
         {
             FSimulationPresentationOutput Output;
+            const auto Prior = SelectPrior(Producer.Get());
             FPresentationOwnerObservation Observation(Producer.Get(), BeginOnOwner, EndOnOwner);
-            Producer->Produce(Snapshot, Output);
+            Produce(Producer.Get(), Prior, Output);
             Observation.MarkReturned();
             AppendOutput(Producer, MoveTemp(Output));
         }
@@ -105,6 +124,8 @@ inline bool ProduceFramePresentationWithOwnerValidationAndObservation(
 
     // This retained handle protects endpoint lifetime even if GT registration changes.
     const auto Producer = Producers[0];
+    // Capture on the canonical owner before dispatch; the worker reads only values.
+    const auto Prior = SelectPrior(Producer.Get());
     FSimulationPresentationOutput Output;
     std::exception_ptr ProducerFailure, ValidationFailure;
     bool bValidated = false;
@@ -119,7 +140,7 @@ inline bool ProduceFramePresentationWithOwnerValidationAndObservation(
         // that serial entry and decline migration rather than run unsafe FP.
         RecordFrameParallelStage(EFrameParallelStage::Camera, 1, 1, 1,
             EFrameParallelFallback::NumericEnvironmentUnavailable);
-        Producer->Produce(Snapshot, Output);
+        Produce(Producer.Get(), Prior, Output);
         Observation.MarkReturned();
         AppendOutput(Producer, MoveTemp(Output));
         return ValidateOwner();
@@ -132,7 +153,7 @@ inline bool ProduceFramePresentationWithOwnerValidationAndObservation(
     try
     {
         Backend = Speed::DispatchPrivateFramePair(
-            [&Snapshot, Producer, &Output, &WorkerThreadId, &ProducerNumericExit, &bProducerReturned, OwnerNumericContext]()
+            [&Produce, &Prior, Producer, &Output, &WorkerThreadId, &ProducerNumericExit, &bProducerReturned, OwnerNumericContext]()
             {
                 Speed::FScopedFrameParallelTask WorkerTaskScope(OwnerNumericContext);
                 WorkerThreadId = FPlatformTLS::GetCurrentThreadId();
@@ -141,7 +162,7 @@ inline bool ProduceFramePresentationWithOwnerValidationAndObservation(
                 {
                     if (!WorkerTaskScope.IsNumericContextApplied())
                         throw std::runtime_error("IAmSpeed camera worker numeric context unavailable");
-                    Producer->Produce(Snapshot, Output);
+                    Produce(Producer.Get(), Prior, Output);
                     bProducerReturned = true;
                 }
                 catch (...) { Failure = std::current_exception(); }
@@ -198,10 +219,11 @@ inline bool ProduceFramePresentationWithOwnerValidationAndObservation(
 inline bool ProduceFramePresentationWithOwnerValidation(
     FSimulationSnapshot& Snapshot,
     TConstArrayView<TSharedRef<ISimulationPresentationProducer, ESPMode::ThreadSafe>> Producers,
-    int32 LaneLimit, bool bHasIndependentOwnerWork, TFunctionRef<bool()> ValidateOwner)
+    int32 LaneLimit, bool bHasIndependentOwnerWork, TFunctionRef<bool()> ValidateOwner,
+    const Speed::SimulationBoundary::FSnapshotBuffer* Committed = nullptr)
 {
     return ProduceFramePresentationWithOwnerValidationAndObservation(Snapshot, Producers,
         LaneLimit, bHasIndependentOwnerWork, ValidateOwner,
-        [](const ISimulationPresentationProducer&) {}, [](bool) {});
+        [](const ISimulationPresentationProducer&) {}, [](bool) {}, Committed);
 }
 }

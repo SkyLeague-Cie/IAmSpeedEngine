@@ -206,6 +206,50 @@ namespace Speed::SimulationBoundary
 		return true;
 	}
 
+	TOptional<FSimulationCameraPredecessor> FSnapshotBuffer::ReadLatestCameraPredecessor(
+		uint64 NextFrame, uint64 OwnerStableId, uint32 Channel) const
+	{
+		if (!NextFrame || NextFrame == MAX_uint64 || !OwnerStableId || !Channel)
+			return {};
+
+		FScopeLock Lock(&Mutex);
+		if (PublishedSlot == INDEX_NONE)
+			return {};
+
+		const FSimulationSnapshot& Latest = Slots[PublishedSlot];
+		if (Latest.NumFrame != NextFrame - 1 || !Latest.PublicationSerial ||
+			Latest.PublicationSerial != PublicationSerial)
+			return {};
+
+		const FSimulationPresentationBody* SelectedOwner = nullptr;
+		for (const FSimulationPresentationBody& Body : Latest.PresentationBodies)
+		{
+			if (Body.StableId != OwnerStableId)
+				continue;
+			if (SelectedOwner)
+				return {};
+			SelectedOwner = &Body;
+		}
+		if (!SelectedOwner)
+			return {};
+
+		const FSimulationPresentationOutput* SelectedOutput = nullptr;
+		for (const FSimulationPresentationOutput& Output : Latest.PresentationOutputs)
+		{
+			if (Output.OwnerStableId != OwnerStableId || Output.Channel != Channel)
+				continue;
+			if (SelectedOutput)
+				return {};
+			SelectedOutput = &Output;
+		}
+		if (!SelectedOutput || SelectedOutput->NumFrame != Latest.NumFrame ||
+			SelectedOutput->PublicationSerial != Latest.PublicationSerial ||
+			SelectedOutput->Payload.IsEmpty() || SelectedOutput->StatePayload.IsEmpty())
+			return {};
+
+		return FSimulationCameraPredecessor{SelectedOwner->COMState.Velocity, *SelectedOutput};
+	}
+
 	uint64 FSnapshotBuffer::PublishedFrame() const
 	{
 		FScopeLock Lock(&Mutex);

@@ -62,6 +62,13 @@ struct IAMSPEED_API FSimulationPresentationOutput
 	TArray<uint8> StatePayload;
 };
 
+/** Owner velocity and camera state from the same predecessor publication. */
+struct FSimulationCameraPredecessor
+{
+	FVector OwnerCOMVelocity;
+	FSimulationPresentationOutput Output;
+};
+
 struct IAMSPEED_API FSimulationSnapshot
 {
 	uint64 NumFrame = 0;
@@ -116,6 +123,9 @@ public:
 	/** Values-only category; the normal replay contract remains unchanged. */
 	virtual bool IsCameraPresentation() const { return false; }
 	virtual void Produce(const FSimulationSnapshot& Bodies, FSimulationPresentationOutput& Out) = 0;
+	virtual bool WantsCommittedCameraPredecessor() const { return false; }
+	virtual void ProduceWithCommittedCameraPredecessor(const FSimulationSnapshot& Bodies,
+		const FSimulationCameraPredecessor&, FSimulationPresentationOutput& Out) { Produce(Bodies, Out); }
 	/** Explicit values-only/private-state contract. One joined task per frame;
 	 * lifecycle, restore, physical commit and retirement never overlap Produce. */
 	virtual bool SupportsIndependentFrameProduction() const { return false; }
@@ -243,6 +253,13 @@ namespace Speed::SimulationBoundary
 		explicit FSnapshotBuffer(uint32 InMaxPayloadBytes = 64 * 1024);
 		bool Publish(const FSimulationSnapshot& Snapshot);
 		bool ReadLatest(FSimulationSnapshot& OutSnapshot) const;
+
+		// Read frame NextFrame - 1 only if it is still the latest committed slot. The owner
+		// body and addressed pose/checkpoint must both be present once in that publication.
+		// The camera interprets the opaque payload and verifies its lifecycle.
+		[[nodiscard]] TOptional<FSimulationCameraPredecessor> ReadLatestCameraPredecessor(uint64 NextFrame,
+			uint64 OwnerStableId, uint32 Channel) const;
+
 		uint64 PublishedFrame() const;
 		uint64 PublishedSerial() const;
 #if !UE_BUILD_SHIPPING
