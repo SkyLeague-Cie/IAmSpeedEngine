@@ -200,6 +200,10 @@
       "minimum": 5
     }
   ],
+  "netcode": {
+    "suites": 4,
+    "faults": 5
+  },
   "not_run": {
     "Tests/GameInputHardwareProbe.cpp": "Needs Windows and the GameInput SDK.",
     "Tests/InputHostSessionProbe.cpp": "Includes headers of the private game module.",
