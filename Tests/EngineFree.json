@@ -2,21 +2,21 @@
   "cpp": [
     {
       "file": "Tests/ActionFamiliesProbe.cpp",
-      "minimum": 1,
+      "minimum": 3121,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
     },
     {
       "file": "Tests/ActionMappingProbe.cpp",
-      "minimum": 1,
+      "minimum": 196,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
     },
     {
       "file": "Tests/ActionStreamProbe.cpp",
-      "minimum": 1,
+      "minimum": 4921,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
@@ -30,99 +30,99 @@
     },
     {
       "file": "Tests/DesktopInputSourceProbe.cpp",
-      "minimum": 1
+      "minimum": 593
     },
     {
       "file": "Tests/DesktopParticipantProbe.cpp",
-      "minimum": 1,
+      "minimum": 273,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
     },
     {
       "file": "Tests/DeviceActivityProbe.cpp",
-      "minimum": 1
+      "minimum": 193
     },
     {
       "file": "Tests/DeviceDiscoveryProbe.cpp",
-      "minimum": 1,
+      "minimum": 315,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
     },
     {
       "file": "Tests/InputActionContractProbe.cpp",
-      "minimum": 1,
+      "minimum": 46,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
     },
     {
       "file": "Tests/InputProducerProbe.cpp",
-      "minimum": 1,
+      "minimum": 946,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
     },
     {
       "file": "Tests/InputTransactionProbe.cpp",
-      "minimum": 1,
+      "minimum": 316,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
     },
     {
       "file": "Tests/KeyboardDiagnosticModelProbe.cpp",
-      "minimum": 1
+      "minimum": 137
     },
     {
       "file": "Tests/RawAcquisitionProbe.cpp",
-      "minimum": 1,
+      "minimum": 164,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
     },
     {
       "file": "Tests/RawInputIngressEnvelopeProbe.cpp",
-      "minimum": 1
+      "minimum": 83
     },
     {
       "file": "Tests/SameFrameInputOwnerProbe.cpp",
-      "minimum": 1,
+      "minimum": 1278,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
     },
     {
       "file": "Tests/SessionLifecycleProbe.cpp",
-      "minimum": 1
+      "minimum": 561
     },
     {
       "file": "Tests/Standalone/CarBumpState/CarBumpStateTests.cpp",
-      "minimum": 1
+      "minimum": 635
     },
     {
       "file": "Tests/Standalone/ContactTimeBracket/ContactTimeBracketTests.cpp",
-      "minimum": 1
+      "minimum": 396
     },
     {
       "file": "Tests/Standalone/LinearContactWindow/LinearContactWindowTests.cpp",
-      "minimum": 1
+      "minimum": 439
     },
     {
       "file": "Tests/SyntheticSessionProbe.cpp",
-      "minimum": 1
+      "minimum": 267
     },
     {
       "file": "Tests/TestInputProducerProbe.cpp",
-      "minimum": 1,
+      "minimum": 17557,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
     },
     {
       "file": "Tests/WheeledTestProfileProbe.cpp",
-      "minimum": 1,
+      "minimum": 1311,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
@@ -131,19 +131,19 @@
   "python": [
     {
       "file": "HostProject/Scripts/TestCadenceDebt.py",
-      "minimum": 1
+      "minimum": 19
     },
     {
       "file": "HostProject/Scripts/TestCollisionMatrix042.py",
-      "minimum": 1
+      "minimum": 26
     },
     {
       "file": "HostProject/Scripts/TestCollisionMatrixDebt.py",
-      "minimum": 1
+      "minimum": 24
     },
     {
       "file": "HostProject/Scripts/TestDockerContracts.py",
-      "minimum": 1
+      "minimum": 44
     },
     {
       "file": "Tests/test_action_mapping_source.py",
@@ -151,27 +151,27 @@
     },
     {
       "file": "Tests/test_action_stream_source.py",
-      "minimum": 1
+      "minimum": 3
     },
     {
       "file": "Tests/test_contact_point_precision.py",
-      "minimum": 1
+      "minimum": 5
     },
     {
       "file": "Tests/test_controller_input_test_access.py",
-      "minimum": 1
+      "minimum": 2
     },
     {
       "file": "Tests/test_produced_device_lifecycle_source.py",
-      "minimum": 1
+      "minimum": 6
     },
     {
       "file": "Tests/test_produced_input_worker_source.py",
-      "minimum": 1
+      "minimum": 9
     },
     {
       "file": "Tests/test_run_engine_free.py",
-      "minimum": 1
+      "minimum": 3
     }
   ],
   "not_run": {
