@@ -1,0 +1,2 @@
+# These records are checked by sha256 of their exact bytes; a Windows checkout must not change their line endings.
+HostProject/Scripts/*.json text eol=lf

@@ -1,0 +1,204 @@
+{
+  "cpp": [
+    {
+      "file": "Tests/ActionFamiliesProbe.cpp",
+      "minimum": 3121,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/ActionMappingProbe.cpp",
+      "minimum": 196,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/ActionStreamProbe.cpp",
+      "minimum": 4921,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/BooleanCapacityProbe.cpp",
+      "minimum": 840,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/DesktopInputSourceProbe.cpp",
+      "minimum": 593
+    },
+    {
+      "file": "Tests/DesktopParticipantProbe.cpp",
+      "minimum": 273,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/DeviceActivityProbe.cpp",
+      "minimum": 193
+    },
+    {
+      "file": "Tests/DeviceDiscoveryProbe.cpp",
+      "minimum": 315,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/InputActionContractProbe.cpp",
+      "minimum": 46,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/InputProducerProbe.cpp",
+      "minimum": 946,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/InputTransactionProbe.cpp",
+      "minimum": 316,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/KeyboardDiagnosticModelProbe.cpp",
+      "minimum": 137
+    },
+    {
+      "file": "Tests/RawAcquisitionProbe.cpp",
+      "minimum": 164,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/RawInputIngressEnvelopeProbe.cpp",
+      "minimum": 83
+    },
+    {
+      "file": "Tests/SameFrameInputOwnerProbe.cpp",
+      "minimum": 1278,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/SessionLifecycleProbe.cpp",
+      "minimum": 561
+    },
+    {
+      "file": "Tests/Standalone/CarBumpState/CarBumpStateTests.cpp",
+      "minimum": 635
+    },
+    {
+      "file": "Tests/Standalone/ContactTimeBracket/ContactTimeBracketTests.cpp",
+      "minimum": 396
+    },
+    {
+      "file": "Tests/Standalone/LinearContactWindow/LinearContactWindowTests.cpp",
+      "minimum": 439
+    },
+    {
+      "file": "Tests/SyntheticSessionProbe.cpp",
+      "minimum": 267
+    },
+    {
+      "file": "Tests/TestInputProducerProbe.cpp",
+      "minimum": 17557,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/WheeledTestProfileProbe.cpp",
+      "minimum": 1311,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    }
+  ],
+  "python": [
+    {
+      "file": "HostProject/Scripts/TestCadenceDebt.py",
+      "minimum": 19
+    },
+    {
+      "file": "HostProject/Scripts/TestCollisionMatrix042.py",
+      "minimum": 26
+    },
+    {
+      "file": "HostProject/Scripts/TestCollisionMatrixDebt.py",
+      "minimum": 24
+    },
+    {
+      "file": "HostProject/Scripts/TestDockerContracts.py",
+      "minimum": 44
+    },
+    {
+      "file": "Tests/test_action_mapping_source.py",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/test_action_stream_source.py",
+      "minimum": 3
+    },
+    {
+      "file": "Tests/test_contact_point_precision.py",
+      "minimum": 5
+    },
+    {
+      "file": "Tests/test_controller_input_test_access.py",
+      "minimum": 2
+    },
+    {
+      "file": "Tests/test_produced_device_lifecycle_source.py",
+      "minimum": 6
+    },
+    {
+      "file": "Tests/test_produced_input_worker_source.py",
+      "minimum": 9
+    },
+    {
+      "file": "Tests/test_run_engine_free.py",
+      "minimum": 5
+    }
+  ],
+  "netcode": {
+    "suites": 4,
+    "faults": 5
+  },
+  "not_run": {
+    "Tests/GameInputHardwareProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/InputHostSessionProbe.cpp": "Includes headers of the private game module.",
+    "Tests/InputSessionRegistryProbe.cpp": "Includes headers of the private game module.",
+    "Tests/WindowsActivitySourceProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsCallbackReadingsProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsDesktopSourceProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsDeviceDiscoveryProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsGameInputProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsKeyboardDiagnostic.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsRawReadBatchProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsSelectedKeyboardDiagnostic.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsSelectedKeyboardProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsSelectedObservationProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsSelectedSourceProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsShadowHostProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsWarmCatalogueProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/test_controller_input_lifecycle_source.py": "Stale: it searches SpeedSimulation.cpp for functions that no longer have that signature or place.",
+    "Tests/test_input_source_boundary.py": "Stale: one test searches SpeedSimulation.cpp for StepCanonicalFrame, which has moved.",
+    "Tests/WheeledPhaseContractProbe.cpp": "Its header WheeledPhaseContractModel.h was removed from this repository.",
+    "Tests/LegacyRemotePreSlewProbe.cpp": "Stale: it calls Poll and ReadLatest, which its class no longer has.",
+    "Tests/Standalone/ReciprocalBoxContact/ContactTransformTests.cpp": "Stale: SHitResult.h now includes Unreal headers that its small stand-in for CoreMinimal.h does not replace."
+  }
+}
