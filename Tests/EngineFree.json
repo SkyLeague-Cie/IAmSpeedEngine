@@ -76,6 +76,10 @@
       "minimum": 137
     },
     {
+      "file": "Tests/LegacyRemotePreSlewProbe.cpp",
+      "minimum": 220
+    },
+    {
       "file": "Tests/RawAcquisitionProbe.cpp",
       "minimum": 164,
       "sources": [
@@ -110,12 +114,26 @@
       "minimum": 439
     },
     {
+      "file": "Tests/Standalone/ReciprocalBoxContact/ContactTransformTests.cpp",
+      "minimum": 576,
+      "includes": [
+        "Tests/Standalone/ReciprocalBoxContact"
+      ]
+    },
+    {
       "file": "Tests/SyntheticSessionProbe.cpp",
       "minimum": 267
     },
     {
       "file": "Tests/TestInputProducerProbe.cpp",
       "minimum": 17557,
+      "sources": [
+        "Source/IAmSpeed/Input/InputPresentationScope.cpp"
+      ]
+    },
+    {
+      "file": "Tests/WheeledPhaseContractProbe.cpp",
+      "minimum": 1245,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
@@ -158,8 +176,16 @@
       "minimum": 5
     },
     {
+      "file": "Tests/test_controller_input_lifecycle_source.py",
+      "minimum": 9
+    },
+    {
       "file": "Tests/test_controller_input_test_access.py",
       "minimum": 2
+    },
+    {
+      "file": "Tests/test_input_source_boundary.py",
+      "minimum": 10
     },
     {
       "file": "Tests/test_produced_device_lifecycle_source.py",
@@ -194,11 +220,6 @@
     "Tests/WindowsSelectedObservationProbe.cpp": "Needs Windows and the GameInput SDK.",
     "Tests/WindowsSelectedSourceProbe.cpp": "Needs Windows and the GameInput SDK.",
     "Tests/WindowsShadowHostProbe.cpp": "Needs Windows and the GameInput SDK.",
-    "Tests/WindowsWarmCatalogueProbe.cpp": "Needs Windows and the GameInput SDK.",
-    "Tests/test_controller_input_lifecycle_source.py": "Stale: it searches SpeedSimulation.cpp for functions that no longer have that signature or place.",
-    "Tests/test_input_source_boundary.py": "Stale: one test searches SpeedSimulation.cpp for StepCanonicalFrame, which has moved.",
-    "Tests/WheeledPhaseContractProbe.cpp": "Its header WheeledPhaseContractModel.h was removed from this repository.",
-    "Tests/LegacyRemotePreSlewProbe.cpp": "Stale: it calls Poll and ReadLatest, which its class no longer has.",
-    "Tests/Standalone/ReciprocalBoxContact/ContactTransformTests.cpp": "Stale: SHitResult.h now includes Unreal headers that its small stand-in for CoreMinimal.h does not replace."
+    "Tests/WindowsWarmCatalogueProbe.cpp": "Needs Windows and the GameInput SDK."
   }
 }
