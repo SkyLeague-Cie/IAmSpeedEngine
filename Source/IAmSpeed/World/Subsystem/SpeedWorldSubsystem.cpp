@@ -3122,6 +3122,10 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     };
 
     int32 Iter = 0;
+    // Reported when the iteration limit is reached: what was left unswept, and which adapters shortened the pieces.
+    float UnsweptSeconds = 0.f;
+    int32 SupportCuts = 0;
+    const ISpeedComponent* LastSupportCutter = nullptr;
 	while (TimePassed < Dt)
     {
         float Remaining = Dt - TimePassed;
@@ -3148,6 +3152,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		if (Iter >= MaxIter)
 		{
 			LastStepDiagnostics.bIterationLimitReached = true;
+			UnsweptSeconds = Remaining;
             InstallAngularAcceleration(Remaining);
 			IntegrateAll(Remaining);
 			break;
@@ -3161,13 +3166,17 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		LastStepDiagnostics.IterationCount = Iter;
 		// A material stop is a real temporal boundary just like a TOI. Never
 		// sweep a trajectory that decelerates past zero and reverses its slip.
+        const ISpeedComponent* SupportCutter = nullptr;
         for(const ISpeedComponent* Comp:SimulationWorld.GetOrderedAdapters())
             if(Comp)
             {
                 const float before=Remaining;const float actual=Comp->GetMaximumCanonicalSupportInterval(Remaining);
+                if(actual<before)SupportCutter=Comp;
                 Remaining=FMath::Min(Remaining,actual);
                 PhysicalStep.ObserveTerminalRsSupportInterval(Comp,before,actual);
             }
+
+        if(SupportCutter){++SupportCuts;LastSupportCutter=SupportCutter;}
 
         InstallAngularAcceleration(Remaining);
 
@@ -3749,14 +3758,16 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 	if (LastStepDiagnostics.bIterationLimitReached)
 	{
 		UE_LOG(LogTemp, Error,
-			TEXT("[SpeedSolverIterationLimit] Frame=%u Iterations=%d MaxIterations=%d ComponentSweeps=%d StaticQueries=%u AuthorityAttempts=%u ResolvedEvents=%d TimePassed=%.9g Dt=%.9g StepMs=%.6f"),
+			TEXT("[SpeedSolverIterationLimit] Frame=%u Iterations=%d MaxIterations=%d ComponentSweeps=%d StaticQueries=%u AuthorityAttempts=%u ResolvedEvents=%d TimePassed=%.9g Dt=%.9g StepMs=%.6f UnsweptMs=%.6f SupportCuts=%d LastSupportCutter=%llu"),
 			Frame, LastStepDiagnostics.IterationCount,
 			LastStepDiagnostics.MaximumIterationCount,
 			LastStepDiagnostics.ComponentSweepCount,
 			LastStepDiagnostics.StaticQueryCount,
 			LastStepDiagnostics.AuthorityAttemptCount,
 			LastStepDiagnostics.ResolvedEventCount,
-			TimePassed, Dt, LastStepDiagnostics.TotalMilliseconds);
+			TimePassed, Dt, LastStepDiagnostics.TotalMilliseconds,
+			UnsweptSeconds * 1000.f, SupportCuts,
+			static_cast<unsigned long long>(LastSupportCutter ? SimulationWorld.FindStableId(*LastSupportCutter) : 0));
 	}
 }
 
