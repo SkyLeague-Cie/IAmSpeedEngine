@@ -70,7 +70,7 @@ def run_cpp(item: dict, compiler: str, out: Path) -> tuple[str | None, str]:
 
 
 def run_python(item: dict, out: Path) -> tuple[str | None, str]:
-    code, text = execute([sys.executable, "-I", "-B", item["file"]], out / f"{item['file'].replace('/', '-')}.run.log")
+    code, text = execute([sys.executable, "-B", item["file"]], out / f"{item['file'].replace('/', '-')}.run.log")
     return verdict(code, text, item["minimum"]), text
 
 
