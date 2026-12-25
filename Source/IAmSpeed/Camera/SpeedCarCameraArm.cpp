@@ -73,12 +73,19 @@ FSpeedCarCameraNominalFrame FSpeedCarCameraArm::AdvanceNominalPrepared(FSpeedCar
     S.TargetArmLength += PreviousOffset;
     if (S.bHasToDampenOffset)
     {
-        constexpr float DampingSpeed = 5.0f;
-        // Match the historical decay over the same elapsed time.
-        static const float DampingDelta120 =
-            (1.0f - FMath::Pow(1.0f - Delta * DampingSpeed, 2.5f)) / DampingSpeed;
-        const float DampingDelta = P.bManualSwivel120Hz ? DampingDelta120 : Delta;
-        S.RotOffset = FMath::RInterpTo(S.RotOffset, FRotator::ZeroRotator, DampingDelta, DampingSpeed);
+        if (P.bManualSwivel120Hz)
+        {
+            // Rocket League's own return: 5.8 per second, cut down to whole rotator units on every step.
+            // The cut is what brings the view back exactly behind the car in finite time.
+            constexpr double ReturnFactor = 1.0 - 5.8 / 120.0;
+            constexpr double RotatorUnit = 360.0 / 65536.0;
+            const auto Return = [](double Angle) { return FMath::TruncToDouble(Angle * ReturnFactor / RotatorUnit) * RotatorUnit; };
+            S.RotOffset = FRotator(Return(S.RotOffset.Pitch), Return(S.RotOffset.Yaw), Return(S.RotOffset.Roll));
+        }
+        else
+        {
+            S.RotOffset = FMath::RInterpTo(S.RotOffset, FRotator::ZeroRotator, Delta, 5.0f);
+        }
     }
     auto Aim = P.Aim;
     Aim.Stiffness = S.Stiffness;
