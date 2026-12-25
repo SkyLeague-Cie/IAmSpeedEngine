@@ -1,5 +1,11 @@
 #include "SpeedWheeledComponent.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/ScopeLock.h"
+
+static TAutoConsoleVariable<int32> CVarSpeedDrivingInputStep(
+	TEXT("p.IAmSpeed.Input.DrivingStepPerFrame"),
+	0,
+	TEXT("Maximum change per physics frame for throttle, brake and steering. 0, the default, applies an input on the frame it is read. 16 restores the former ramp."));
 
 bool USpeedWheeledComponent::ClaimLegacyRemoteInputAuthority()
 {
@@ -37,7 +43,8 @@ bool USpeedWheeledComponent::PrepareLegacyWheeledInput(uint64 Frame)
 	if (!LegacyWheeledOwner)
 	{
 		std::array<uint16, ActionCount> Steps{};
-		Steps[Throttle] = Steps[Brake] = Steps[Steering] = 16;
+		Steps[Throttle] = Steps[Brake] = Steps[Steering] =
+			uint16(FMath::Clamp(CVarSpeedDrivingInputStep.GetValueOnAnyThread(), 0, 65535));
 		FActionValues Initial{};
 		Initial[Throttle] = WheeledPhysicalInput.Throttle; Initial[Brake] = WheeledPhysicalInput.Brake; Initial[Steering] = WheeledPhysicalInput.Steer;
 		LegacyWheeledOwner = std::make_unique<FLegacyWheeledOwner>(Ingress, Frame, Steps, Initial);
