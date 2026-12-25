@@ -23,7 +23,7 @@
     },
     {
       "file": "Tests/BooleanCapacityProbe.cpp",
-      "minimum": 1,
+      "minimum": 840,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]
@@ -171,7 +171,7 @@
     },
     {
       "file": "Tests/test_run_engine_free.py",
-      "minimum": 3
+      "minimum": 5
     }
   ],
   "not_run": {
