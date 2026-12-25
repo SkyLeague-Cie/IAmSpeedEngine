@@ -1893,12 +1893,13 @@ bool ASpeedPhysicsSimulation::StepCanonicalFrame(const FCanonicalFrameContext& C
             {
                 if (bProducerReturned) OwnedCamera->MarkReturned();
                 OwnedCamera.Reset();
-            });
+            }, &SnapshotBuffer);
         OwnedPhases.Mark(Speed::OwnedFrameAudit::ECanonicalEdge::Presentation);
 #else
         const bool bInputComplete = Speed::FrameParallel::ProduceFramePresentationWithOwnerValidation(
             Snapshot, Producers, ParallelPresentationSettings.bParallelCamera ? ParallelPresentationSettings.LaneLimit : 1,
-            bHasInputSessions, [&] { return !bHasInputSessions || InputSessionRegistry->ValidateComplete(); });
+            bHasInputSessions, [&] { return !bHasInputSessions || InputSessionRegistry->ValidateComplete(); },
+            &SnapshotBuffer);
 #endif
 		ExceptionStage = TEXT("InputValidateComplete");
 		if (!bInputComplete)
