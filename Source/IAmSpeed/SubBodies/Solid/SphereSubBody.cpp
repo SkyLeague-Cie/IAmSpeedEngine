@@ -43,6 +43,12 @@ namespace
 	TAutoConsoleVariable<int32> CVarIAmSpeedSphereWorldProjection(
 		TEXT("p.IAmSpeed.Collision.SphereWorldProjection"), 1,
 		TEXT("Enforces positional sphere/world-static non-penetration."));
+	TAutoConsoleVariable<int32> CVarIAmSpeedSphereCurvedProjectionKeepsVelocity(
+		TEXT("p.IAmSpeed.Collision.SphereCurvedProjectionKeepsVelocity"), 0,
+		TEXT("1: on a curved static surface, the sphere projection corrects only the position. ")
+		TEXT("The next swept contact owns the velocity change, with its restitution. ")
+		TEXT("0: the projection also removes the inward velocity. Must match on every simulating peer."),
+		ECVF_Default);
 	TAutoConsoleVariable<int32> CVarIAmSpeedSphereBoxProjection(
 		TEXT("p.IAmSpeed.Collision.SphereBoxProjection"), 1,
 		TEXT("Enforces positional sphere/box non-penetration."));
@@ -1368,7 +1374,9 @@ bool USphereSubBody::ProjectOutOfWorldStatic()
         Center = ProjectedCenter;
         const float InwardSpeed = FVector::DotProduct(
             CorrectedVelocity, ProjectionNormal);
-        if (InwardSpeed < 0.0f)
+        const bool bSweptContactOwnsVelocity = bVariableAnalyticNormal &&
+            CVarIAmSpeedSphereCurvedProjectionKeepsVelocity.GetValueOnAnyThread() != 0;
+        if (InwardSpeed < 0.0f && !bSweptContactOwnsVelocity)
         {
             CorrectedVelocity -= InwardSpeed * ProjectionNormal;
         }
