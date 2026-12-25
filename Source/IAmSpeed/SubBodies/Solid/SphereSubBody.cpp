@@ -44,7 +44,7 @@ namespace
 		TEXT("p.IAmSpeed.Collision.SphereWorldProjection"), 1,
 		TEXT("Enforces positional sphere/world-static non-penetration."));
 	TAutoConsoleVariable<int32> CVarIAmSpeedSphereCurvedProjectionKeepsVelocity(
-		TEXT("p.IAmSpeed.Collision.SphereCurvedProjectionKeepsVelocity"), 0,
+		TEXT("p.IAmSpeed.Collision.SphereCurvedProjectionKeepsVelocity"), 1,
 		TEXT("1: on a curved static surface, the sphere projection corrects only the position. ")
 		TEXT("The next swept contact owns the velocity change, with its restitution. ")
 		TEXT("0: the projection also removes the inward velocity. Must match on every simulating peer."),
