@@ -1,0 +1,170 @@
+{
+  "cpp": [
+    {
+      "file": "Tests/ActionFamiliesProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/ActionMappingProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/ActionStreamProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/BooleanCapacityProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/DesktopInputSourceProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/DesktopParticipantProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/DeviceActivityProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/DeviceDiscoveryProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/InputActionContractProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/InputProducerProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/InputTransactionProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/KeyboardDiagnosticModelProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/LegacyRemotePreSlewProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/RawAcquisitionProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/RawInputIngressEnvelopeProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/SameFrameInputOwnerProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/SessionLifecycleProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/Standalone/CarBumpState/CarBumpStateTests.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/Standalone/ContactTimeBracket/ContactTimeBracketTests.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/Standalone/LinearContactWindow/LinearContactWindowTests.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/Standalone/ReciprocalBoxContact/ContactTransformTests.cpp",
+      "minimum": 1,
+      "includes": [
+        "Tests/Standalone/ReciprocalBoxContact"
+      ]
+    },
+    {
+      "file": "Tests/SyntheticSessionProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/TestInputProducerProbe.cpp",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/WheeledTestProfileProbe.cpp",
+      "minimum": 1
+    }
+  ],
+  "python": [
+    {
+      "file": "HostProject/Scripts/TestCadenceDebt.py",
+      "minimum": 1
+    },
+    {
+      "file": "HostProject/Scripts/TestCollisionMatrix042.py",
+      "minimum": 1
+    },
+    {
+      "file": "HostProject/Scripts/TestCollisionMatrixDebt.py",
+      "minimum": 1
+    },
+    {
+      "file": "HostProject/Scripts/TestDockerContracts.py",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/test_action_mapping_source.py",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/test_action_stream_source.py",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/test_contact_point_precision.py",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/test_controller_input_test_access.py",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/test_produced_device_lifecycle_source.py",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/test_produced_input_worker_source.py",
+      "minimum": 1
+    },
+    {
+      "file": "Tests/test_run_engine_free.py",
+      "minimum": 1
+    }
+  ],
+  "not_run": {
+    "Tests/GameInputHardwareProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/InputHostSessionProbe.cpp": "Includes headers of the private game module.",
+    "Tests/InputSessionRegistryProbe.cpp": "Includes headers of the private game module.",
+    "Tests/WindowsActivitySourceProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsCallbackReadingsProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsDesktopSourceProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsDeviceDiscoveryProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsGameInputProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsKeyboardDiagnostic.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsRawReadBatchProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsSelectedKeyboardDiagnostic.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsSelectedKeyboardProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsSelectedObservationProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsSelectedSourceProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsShadowHostProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/WindowsWarmCatalogueProbe.cpp": "Needs Windows and the GameInput SDK.",
+    "Tests/test_controller_input_lifecycle_source.py": "Stale: it searches SpeedSimulation.cpp for functions that no longer have that signature or place.",
+    "Tests/test_input_source_boundary.py": "Stale: one test searches SpeedSimulation.cpp for StepCanonicalFrame, which has moved.",
+    "Tests/WheeledPhaseContractProbe.cpp": "Its header WheeledPhaseContractModel.h was removed from this repository."
+  }
+}
