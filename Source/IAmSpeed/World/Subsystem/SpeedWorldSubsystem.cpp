@@ -48,6 +48,7 @@
 #include "IAmSpeed/SubBodies/Solid/SolidSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/RingSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
+#include "IAmSpeed/SubBodies/Solid/SWheelSubBody.h"
 #include "GameFramework/Actor.h"
 #include "Engine/World.h"
 #include "PhysicsEngine/BodyInstance.h"
@@ -289,6 +290,12 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnAtEndOfStepRate(
 	-1,
 	TEXT("How far a car driving on its wheels turns in a step. 0: at the mean of the angular velocities at the start and at the end of the step. ")
 	TEXT("1: at the angular velocity of the end of the step, from its start. Negative: each car's own value."),
+	ECVF_Default);
+static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnContactAtImpactTime(
+	TEXT("p.IAmSpeed.WheelFrame.GroundTurnContactAtImpactTime"),
+	-1,
+	TEXT("Angular velocity with which a car that turns at the end-of-step rate meets a sphere. ")
+	TEXT("1: the one it has at the time of the impact. 0: the one it has at the end of the step. Negative: each car's own value."),
 	ECVF_Default);
 
 namespace
@@ -2956,6 +2963,9 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 	const Speed::FFrameParallelSettings ParallelPreparationSettings = Speed::CaptureFrameParallelSettings();
     // Before any sub-body copies the state of its car. All forces and the angular speed limit are already applied.
     const int32 ForcedGroundTurn = CVarIAmSpeedGroundTurnAtEndOfStepRate.GetValueOnAnyThread();
+    const int32 ForcedContactTurn = CVarIAmSpeedGroundTurnContactAtImpactTime.GetValueOnAnyThread();
+    // The change of angular velocity each of these cars received at the start of the step.
+    TArray<TPair<ISpeedComponent*, FVector>, TInlineAllocator<8>> StepTurns;
 #if !UE_BUILD_SHIPPING
     static std::atomic<int32> ReportedTurnSetting{MIN_int32};
     if (const int32 Setting = ForcedGroundTurn; ReportedTurnSetting.exchange(Setting, std::memory_order_relaxed) != Setting)
@@ -2968,8 +2978,11 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             if (!Comp || !TurnsAtEndOfStepRate(*Comp, ForcedGroundTurn)) continue;
             SKinematic State = Comp->GetKinematicState();
             Speed::TurnAtEndOfStepRate(State, Dt);
+            const FVector Opening = Comp->GetPhysAngularVelocity();
             Comp->SetPhysAngularVelocity(State.AngularVelocity);
             Comp->SetPhysAngularAcceleration(State.AngularAcceleration);
+            if (ForcedContactTurn < 0 ? Comp->AsWheeledPhysicsComponent()->bGroundTurnContactAtImpactTime : ForcedContactTurn != 0)
+                StepTurns.Emplace(Comp, Comp->GetPhysAngularVelocity() - Opening);
 #if !UE_BUILD_SHIPPING
             // The setting alone does not prove that a car ever met the conditions.
             const uint64 Car = SimulationWorld.FindStableId(*Comp);
@@ -3673,9 +3686,64 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             auto MatrixResolution042 = Speed::CollisionMatrix042::FObserver::Before(
                 Frame, TimePassed, *Resolver, Hit.Hit);
 #endif
+            ISpeedComponent* TurningCar = nullptr;
+            ISpeedComponent* MetSphere = nullptr;
+            USolidSubBody* SphereBody = nullptr;
+            FVector TurnToCome = FVector::ZeroVector, Approach = FVector::ZeroVector;
+            // Not filtered by bIgnored: accepting a hit always ignores the other body for the rest of the step, and the response still runs.
+            if (!StepTurns.IsEmpty() && RollingBodyA && RollingBodyB)
+            {
+                USolidSubBody* Bodies[] = { RollingBodyA, RollingBodyB };
+                for (int32 Side = 0; Side < 2 && !TurningCar; ++Side)
+                {
+                    SphereBody = Bodies[1 - Side];
+                    if (!Cast<USphereSubBody>(SphereBody) || Cast<USWheelSubBody>(SphereBody)) continue;
+                    ISpeedComponent* Car = Bodies[Side]->GetParentComponent();
+                    MetSphere = SphereBody->GetParentComponent();
+                    if (!Car || !MetSphere || Car == MetSphere) continue;
+                    for (const TPair<ISpeedComponent*, FVector>& Turn : StepTurns)
+                    {
+                        if (Turn.Key != Car) continue;
+                        // Pointing from the car to the sphere, whichever of the two answers the contact.
+                        Approach = Hit.Hit.ImpactNormal.GetSafeNormal();
+                        if (FVector::DotProduct(Approach, MetSphere->GetPhysCOM() - Hit.Hit.ImpactPoint) < 0.0) Approach = -Approach;
+                        const double Closing = FVector::DotProduct(Car->GetPhysVelocityAtPoint(Hit.Hit.ImpactPoint)
+                            - MetSphere->GetPhysVelocityAtPoint(Hit.Hit.ImpactPoint), Approach);
+                        const FVector Before = Car->GetPhysAngularVelocity();
+                        Car->SetPhysAngularVelocity(Before - Speed::TurnStillToCome(Turn.Value, Dt - TimePassed, Dt,
+                            Hit.Hit.ImpactPoint - Car->GetPhysCOM(), Approach, Closing));
+                        TurnToCome = Before - Car->GetPhysAngularVelocity();
+                        Car->UpdateSubBodiesKinematics();
+                        TurningCar = Car;
+                    }
+                }
+            }
             PhysicalStep.BeginOrdinaryResponseCall(2);
             if(!PhysicalStep.DispatchNativeResponse(2,*Resolver,Hit.Hit,SubDelta,SimTime))Resolver->ResolveCurrentHit(SubDelta, SimTime);
             PhysicalStep.EndOrdinaryResponseCall(2);
+            if (TurningCar)
+            {
+                // The car keeps turning at the end-of-step rate, plus what the response gave it, within its angular speed limit.
+                // The sub-body caches are refreshed below.
+                const FVector Before = TurningCar->GetPhysAngularVelocity();
+                TurningCar->SetPhysAngularVelocity(Before + TurnToCome);
+                const FVector GivenBack = TurningCar->GetPhysAngularVelocity() - Before;
+                const double Added = FVector::DotProduct(FVector::CrossProduct(GivenBack, Hit.Hit.ImpactPoint - TurningCar->GetPhysCOM()), Approach);
+                // The inertia of the whole car, also when one of its wheels met the sphere.
+                const FVector Push = Speed::PushOfTurnGivenBack(Hit.Hit.ImpactPoint, Approach, Added,
+                    TurningCar->GetKinematicState(), TurningCar->GetPhysMass(), TurningCar->ComputeWorldInvInertiaTensor(),
+                    MetSphere->GetKinematicState(), MetSphere->GetPhysMass(), SphereBody->ComputeWorldInvInertiaTensor());
+                if (!Push.IsZero())
+                {
+                    MetSphere->AddPhysImpulseAtPoint(Push, Hit.Hit.ImpactPoint, SphereBody);
+                    TurningCar->AddPhysImpulseAtPoint(-Push, Hit.Hit.ImpactPoint);
+                }
+#if !UE_BUILD_SHIPPING
+                UE_LOG(LogTemp, Verbose, TEXT("[ContactTurn] Frame=%u Iter=%d Time=%.6f Taken=%.6f Added=%.4f Push=%.4f Limited=%d Left=%.4f"),
+                    Frame, Iter, TimePassed, TurnToCome.Size(), Added, Push.Size() / MetSphere->GetPhysMass(), GivenBack.Equals(TurnToCome, 1.e-9) ? 0 : 1,
+                    FVector::DotProduct(TurningCar->GetPhysVelocityAtPoint(Hit.Hit.ImpactPoint) - MetSphere->GetPhysVelocityAtPoint(Hit.Hit.ImpactPoint), Approach));
+#endif
+            }
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
             Speed::CollisionMatrix042::FObserver::After(MatrixResolution042);
 #endif
