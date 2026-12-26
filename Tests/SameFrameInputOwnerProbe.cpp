@@ -315,6 +315,10 @@ static void BoundariesAndMalformedEvidence()
     Check(Step(*O,0)->Snapshot->Applied[Steering] == 127, "initial held baseline bypasses slew");
     Check(Step(*O,1)->Snapshot->Applied[Steering] == 111, "negative reversal shaped before same step");
     Check(Step(*O,2)->Snapshot->Applied[Steering] == 127, "policy copied not mutable caller data");
+    // Without a step, a full reversal is applied on the very frame it is read.
+    auto Direct = FSameFrameInputOwner::Create(std::make_unique<FFencedFixture>(C,Frames),Bind(C),0);
+    for (FFrameNumber N = 0; N < 3; ++N)
+        Check(Step(*Direct,N)->Snapshot->Applied[Steering] == (N == 1 ? -127 : 127), "zero step applies the requested value at once");
     auto P = std::make_unique<FFencedFixture>(C,Timeline(C)); auto* Observe = P.get();
     auto Q = FSameFrameInputOwner::Create(std::move(P),Bind(C),10); Step(*Q,10);
     Check(Q->PauseAtBoundary() && Q->ResumeAtBoundary(), "fresh required fixture boundary");
