@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include "IAmSpeed/World/Collision/PreparedSweepEvidence.h"
 #include "IAmSpeed/SubBodies/Solid/SolidSubBody.h"
+#include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
+#include "HAL/IConsoleManager.h"
 #include "IAmSpeed/World/Analytic/AnalyticWorldData.h"
 #include "Misc/ScopeExit.h"
 #include "IAmSpeed/World/Simulation/CcdPoseAudit.h"
@@ -26,6 +28,24 @@ namespace
 	constexpr int32 ConstraintProjectionPasses = 4;
 	constexpr float ConstraintPersistSignedDistCm = 5.0f;
 	constexpr float ConstraintPersistSeparatingSpeed = 50.0f;
+
+	TAutoConsoleVariable<int32> CVarIAmSpeedSphereStaticContactKeepsSpin(
+		TEXT("p.IAmSpeed.Collision.SphereStaticContactKeepsSpin"), 1,
+		TEXT("1: static contacts never cancel the torque of a continuous force on a sphere centred on its owner's centre of mass. ")
+		TEXT("0: the contact point recorded before the sphere moved cancels any friction torque turning toward it. ")
+		TEXT("Must match on every simulating peer."),
+		ECVF_Default);
+
+	// Turning a sphere about its own centre moves no part of it into a surface. Its true
+	// lever is parallel to the normal; only the age of the recorded point says otherwise.
+	bool IsCentredSphereOnStatic(const ISpeedComponent& Owner, const FPhysicalContactConstraint& Constraint)
+	{
+		const USphereSubBody* Sphere = Cast<USphereSubBody>(Constraint.SourceSubBody.Get());
+		const UPrimitiveComponent* Other = Constraint.OtherComponent.Get();
+		return Sphere && Sphere->IsMainSubBody() && Sphere->GetLocalOffset().IsZero() &&
+			Owner.GetPhysCenterOfMassLocal().IsZero() &&
+			Other && Other->GetCollisionObjectType() == ECC_WorldStatic;
+	}
 
 	// A call-local view shares the origin formulas without reconstructing fields
 	// that a single-field getter will discard. No state is cached across calls.
@@ -1074,7 +1094,44 @@ void ISpeedComponent::AddPhysForceAtPoint(const FVector& Force, const FVector& W
 	const FMatrix WorldInvInertiaTensor = SubBody? SubBody->ComputeWorldInvInertiaTensor() : ComputeWorldInvInertiaTensor();
     FVector DeltaAlpha = WorldInvInertiaTensor.TransformVector(FVector::CrossProduct(R, Force));
 
+	const FVector RequestedA = DeltaA;
+	const FVector RequestedAlpha = DeltaAlpha;
 	ProjectPointDeltaAgainstConstraints(DeltaA, DeltaAlpha);
+	if ((DeltaAlpha != RequestedAlpha || DeltaA != RequestedA) &&
+		CVarIAmSpeedSphereStaticContactKeepsSpin.GetValueOnAnyThread() != 0)
+	{
+		bool bOnlyCentredSphereOnStatic = true;
+		for (const FPhysicalContactConstraint& Constraint : PhysicalConstraints)
+		{
+			if (IsPhysicalConstraintStillRelevant(Constraint) && !IsCentredSphereOnStatic(*this, Constraint))
+			{
+				bOnlyCentredSphereOnStatic = false;
+				break;
+			}
+		}
+		if (bOnlyCentredSphereOnStatic)
+		{
+			// Force and torque stay together: cutting only one of them would create energy.
+			// A second surface may only answer with a push along its own normal, and only
+			// while the sphere is not leaving it, so that this push never adds energy.
+			DeltaA = RequestedA;
+			DeltaAlpha = RequestedAlpha;
+			const FVector Velocity = GetPhysCOMVelocity();
+			for (int32 PassIdx = 0; PassIdx < ConstraintProjectionPasses; ++PassIdx)
+			{
+				for (const FPhysicalContactConstraint& Constraint : PhysicalConstraints)
+				{
+					const FVector N = Constraint.Normal.GetSafeNormal();
+					const double IntoSurface = FVector::DotProduct(DeltaA, N);
+					if (IntoSurface < 0.0 && FVector::DotProduct(Velocity, N) <= 0.0 &&
+						IsPhysicalConstraintStillRelevant(Constraint))
+					{
+						DeltaA -= IntoSurface * N;
+					}
+				}
+			}
+		}
+	}
     SetPhysAcceleration(GetPhysAcceleration() + DeltaA);
 	SetPhysAngularAcceleration(GetPhysAngularAcceleration() + DeltaAlpha);
 }
