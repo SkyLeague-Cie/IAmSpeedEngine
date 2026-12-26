@@ -3,6 +3,7 @@
 // USpeedWorldSubsystem.cpp
 
 #include "SpeedWorldSubsystem.h"
+#include "StepTurnRate.h"
 #include "IAmSpeed/Base/CanonicalAngularPreparation.h"
 #include "HAL/CriticalSection.h"
 #include "Misc/ScopeLock.h"
@@ -282,6 +283,33 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedSkipContactsOfDestroyedBodies(
 	TEXT("1: a contact with a body destroyed during the step is not selected. ")
 	TEXT("0: it is selected on every pass without any effect, which uses the whole iteration budget and leaves the rest of the step unswept."),
 	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnAtEndOfStepRate(
+	TEXT("p.IAmSpeed.WheelFrame.GroundTurnAtEndOfStepRate"),
+	-1,
+	TEXT("How far a car driving on its wheels turns in a step. 0: at the mean of the angular velocities at the start and at the end of the step. ")
+	TEXT("1: at the angular velocity of the end of the step, from its start. Negative: each car's own value."),
+	ECVF_Default);
+
+namespace
+{
+bool TurnsAtEndOfStepRate(ISpeedComponent& Owner, const int32 Forced)
+{
+	const USpeedWheeledComponent* Wheeled = Owner.AsWheeledPhysicsComponent();
+	if (!Wheeled || !(Forced < 0 ? Wheeled->bGroundTurnAtEndOfStepRate : Forced != 0)) return false;
+	if (Wheeled->NumWheelsOnGround() < 3 || Owner.IsFrozen() || Owner.IsPhysicsSleeping() || Owner.IsPrescribedMotion())
+		return false;
+	// The support of a hitbox touching the ground or a wall cancels an angular acceleration, so that car must keep one.
+	for (const auto& Constraint : Owner.GetPhysicalConstraints())
+	{
+		const UPrimitiveComponent* Other = Constraint.OtherComponent.Get();
+		if (!Other || Other->GetCollisionObjectType() == ECC_WorldStatic) return false;
+	}
+	for (const USSubBody* Body : Owner.GetSubBodies())
+		if (const UBoxSubBody* Box = Cast<UBoxSubBody>(Body); Box && Box->HasPersistentGroundContact()) return false;
+	return true;
+}
+}
 
 #if !UE_BUILD_SHIPPING
 static TAutoConsoleVariable<int32> CVarIAmSpeedSolverEventTraceFrame(
@@ -2926,6 +2954,30 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		Speed::Analytic::FStaticWorldQueryAudit::IsSurfaceAnalyticBackend()
 			? SimulationWorld.GetStaticCollisionWorld() : nullptr;
 	const Speed::FFrameParallelSettings ParallelPreparationSettings = Speed::CaptureFrameParallelSettings();
+    // Before any sub-body copies the state of its car. All forces and the angular speed limit are already applied.
+    const int32 ForcedGroundTurn = CVarIAmSpeedGroundTurnAtEndOfStepRate.GetValueOnAnyThread();
+#if !UE_BUILD_SHIPPING
+    static std::atomic<int32> ReportedTurnSetting{MIN_int32};
+    if (const int32 Setting = ForcedGroundTurn; ReportedTurnSetting.exchange(Setting, std::memory_order_relaxed) != Setting)
+        UE_LOG(LogTemp, Display, TEXT("[GroundTurnSwitch] Frame=%u GroundTurnAtEndOfStepRate=%d"), Frame, Setting);
+#endif
+    if (ForcedGroundTurn != 0 && !bPreparedIntervalRouteRequested)
+    {
+        for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
+        {
+            if (!Comp || !TurnsAtEndOfStepRate(*Comp, ForcedGroundTurn)) continue;
+            SKinematic State = Comp->GetKinematicState();
+            Speed::TurnAtEndOfStepRate(State, Dt);
+            Comp->SetPhysAngularVelocity(State.AngularVelocity);
+            Comp->SetPhysAngularAcceleration(State.AngularAcceleration);
+#if !UE_BUILD_SHIPPING
+            // The setting alone does not prove that a car ever met the conditions.
+            const uint64 Car = SimulationWorld.FindStableId(*Comp);
+            if (const uint32 Steps = ++GroundTurnStepsForTesting.FindOrAdd(Car); Steps == 1 || Steps % 60 == 0)
+                UE_LOG(LogTemp, Display, TEXT("[GroundTurnApplied] Frame=%u Car=%llu Steps=%u"), Frame, static_cast<unsigned long long>(Car), Steps);
+#endif
+        }
+    }
     Speed::FrameParallel::FJoinedActorKinematics1213 JoinedActors1213;
     if(Speed::FrameParallel::IsJoinedActorKinematicWaveEnabled1213())
         JoinedActors1213.CaptureAndCompute(SimulationWorld.GetOrderedAdapters(),

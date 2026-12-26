@@ -229,6 +229,10 @@ private:
 	bool bCanonicalFrameActive = false; // owned by the simulation lane
 	Speed::FSimulationWorld SimulationWorld;
 	uint64 StepSerial = 0;
+#if !UE_BUILD_SHIPPING
+	// Steps taken with the end-of-step turn rate, per car. Never read by physics.
+	TMap<uint64, uint32> GroundTurnStepsForTesting;
+#endif
 	FSpeedStepDiagnostics LastStepDiagnostics;
 #if !UE_BUILD_SHIPPING
 	uint64 StaticProjectionWatchFrame = MAX_uint64;

@@ -481,6 +481,9 @@ public:
     // Zero preserves the pre-existing law; set only at an unadmitted/reset boundary.
     UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly, meta = (ClampMin = "0", ClampMax = "1"))
     int32 RocketSimGroundHandlingVersion = 0;
+	// Per car: turn a step driven on the wheels at the angular velocity of its end. See p.IAmSpeed.WheelFrame.GroundTurnAtEndOfStepRate.
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
+	bool bGroundTurnAtEndOfStepRate = false;
     void ConfigureRocketSimGroundHandlingDefaults();
     // Derived gameplay owners expose their recorded raw boost request and actual fuel.
     virtual bool HasBoostThrottleForRocketSimGroundHandling() const { return false; }
