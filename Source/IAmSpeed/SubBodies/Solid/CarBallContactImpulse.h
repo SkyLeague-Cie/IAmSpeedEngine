@@ -8,6 +8,20 @@
 // Rejection leaves the original coupled impulse unchanged.
 namespace Speed::CarBallContact
 {
+// p.IAmSpeed.Collision.AerialShotSpinCapCompensation, read by both contact routes.
+bool IsSpinCapCompensationEnabled();
+// 0 unless the switch is 2: share of the friction limit over which the compensation fades out before the cone rejects it.
+double SpinCapConeFadeShare();
+// p.IAmSpeed.Collision.AerialShotCorrectionFade: fades the entries of the Aerial correction block instead of cutting them.
+bool IsAerialShotCorrectionFadeEnabled();
+// p.IAmSpeed.Collision.AerialShotSlipFriction: friction only along the initial slip direction, without compensation or correction.
+bool IsAerialShotSlipFrictionEnabled();
+inline double FadeStep(const double Value)
+{
+    const double T = FMath::Clamp(Value, 0.0, 1.0);
+    return T * T * (3.0 - 2.0 * T);
+}
+
 struct FCapAware576Diagnostic
 {
     int32 Reason = 0; // 1 no clipping; 2 invalid; 3 nonclosing; 4 singular;
@@ -21,6 +35,8 @@ struct FCapAware576Diagnostic
     double RequiredMu = -1.0;
     double CarLimitUsed = -1.0;
     double BallLimitUsed = -1.0;
+    double Applied = 0.0;    // share of the compensation kept, 0 when rejected
+    double ClipShare = 0.0;  // 0 at the onset of clipping, 1 from 0.5 rad/s of clipped spin
 };
 
 static bool SolveColumns576(const FVector (&Columns)[3], const FVector& B, FVector& Out)
@@ -66,6 +82,51 @@ static FVector RadialDerivative576(const FVector& Unclipped, const double Limit,
     const double Size = Unclipped.Size();
     if (Size <= Limit) return Delta;
     return (Limit / Size) * (Delta - Unclipped * (FVector::DotProduct(Unclipped, Delta) / (Size * Size)));
+}
+
+// Rocket League rubs only along the initial slip direction: an off-centre hit gets no side friction from the turn of the car.
+// Below 300 cm/s of slip that direction fades to the given full-plane impulse, so it never flips on a small offset.
+// The 300 is chosen for smoothness, it is not a Rocket League value.
+// InOutBallImpulse is that full-plane impulse on the ball. False leaves it unchanged.
+static bool SlipDirectionFriction(
+    const SKinematic& Car, const double CarMass, const FMatrix& CarInvI,
+    const SKinematic& Ball, const double BallMass, const FMatrix& BallInvI,
+    const FVector& Point, const FVector& NormalBoxToSphere,
+    const double Restitution, const double Mu, FVector& InOutBallImpulse)
+{
+    const FVector N = NormalBoxToSphere.GetSafeNormal();
+    if (!(CarMass > 0.0 && BallMass > 0.0 && Mu >= 0.0) || Restitution != 0.0 || N.IsNearlyZero()) return false;
+    const FVector RC = Point - Car.Location, RB = Point - Ball.Location;
+    const FVector Relative = Ball.Velocity + FVector::CrossProduct(Ball.AngularVelocity, RB) -
+        Car.Velocity - FVector::CrossProduct(Car.AngularVelocity, RC);
+    const double Approach = -FVector::DotProduct(Relative, N);
+    const FVector Slip = Relative + N * Approach;
+    const double SlipSpeed = Slip.Size();
+    if (!(Approach > 0.0) || !(SlipSpeed > 1.e-6)) return false;
+    const FVector T = Slip / -SlipSpeed;
+    const auto Response = [&](const FVector& J)
+    {
+        return (1.0 / CarMass + 1.0 / BallMass) * J +
+            FVector::CrossProduct(FVector(CarInvI.TransformVector(FVector::CrossProduct(RC, J))), RC) +
+            FVector::CrossProduct(FVector(BallInvI.TransformVector(FVector::CrossProduct(RB, J))), RB);
+    };
+    const FVector Kn = Response(N), Kt = Response(T);
+    const double A = FVector::DotProduct(N, Kn), B = FVector::DotProduct(N, Kt), C = FVector::DotProduct(T, Kt);
+    const double Det = A * C - B * B;
+    if (!(A > 0.0) || !(Det > 1.e-10 * A * C)) return false;
+    double Jn = (Approach * C - B * SlipSpeed) / Det;
+    double Jt = (A * SlipSpeed - B * Approach) / Det;
+    if (!(Jn > 0.0) || FMath::Abs(Jt) > Mu * Jn)
+    {
+        const double Side = Jt > 0.0 ? Mu : -Mu;
+        if (!(A + Side * B > 0.0)) return false;
+        Jn = Approach / (A + Side * B);
+        Jt = Side * Jn;
+    }
+    const FVector Result = InOutBallImpulse + FadeStep(SlipSpeed / 300.0) * (N * Jn + T * Jt - InOutBallImpulse);
+    if (Result.ContainsNaN()) return false;
+    InOutBallImpulse = Result;
+    return true;
 }
 
 static bool CapAwareFullStick576(
@@ -115,6 +176,7 @@ static bool CapAwareFullStick576(
     D.Reason = 1;
     // Preserve the old impulse BIT FOR BIT when no angular clipping is predicted.
     if (S.UC.SizeSquared() <= CarLimit * CarLimit && S.UB.SizeSquared() <= BallLimit * BallLimit) return false;
+    D.ClipShare = FadeStep(FMath::Max(S.UC.Size() - CarLimit, S.UB.Size() - BallLimit) / 0.5);
     const FVector Axes[3] = { FVector(1,0,0), FVector(0,1,0), FVector(0,0,1) };
     D.NumericTolerance = 256.0 * DBL_EPSILON * FMath::Max(1.0, PreRelativeSpeed);
     for (int32 Iteration = 0; Iteration < 8 && S.Relative.Size() > D.NumericTolerance; ++Iteration)
@@ -162,7 +224,17 @@ static bool CapAwareFullStick576(
     const double EnergyRoundoff = 256.0 * DBL_EPSILON * FMath::Max(1.0, D.EnergyBefore);
     if (!FMath::IsFinite(D.EnergyBefore) || !FMath::IsFinite(D.EnergyAfter) || D.EnergyAfter > D.EnergyBefore + EnergyRoundoff) return false;
     // Only this accepted physical impulse is changed; no body setter is used.
-    InOutBallImpulse = J; D.Reason = 8;
+    const double FadeShare = SpinCapConeFadeShare();
+    D.Applied = 1.0;
+    if (FadeShare > 0.0 && Mu > 0.0)
+    {
+        // Reaches zero with zero slope at the friction limit, where the test above rejects the compensation.
+        D.Applied = 1.0 - FadeStep((D.RequiredMu / Mu - (1.0 - FadeShare)) / FadeShare);
+        InOutBallImpulse += D.Applied * (J - InOutBallImpulse);
+    }
+    else
+        InOutBallImpulse = J;
+    D.Reason = 8;
     return true;
 }
 

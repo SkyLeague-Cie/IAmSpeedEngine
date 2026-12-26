@@ -2732,7 +2732,19 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
     if (!ok)
         return;
 
-    if (bAerialContact && ParentComponent && Sphere.GetParentComponent())
+    const bool bFadeCorrection = bAerialContact && Speed::CarBallContact::IsAerialShotCorrectionFadeEnabled();
+    const FVector UncappedImpThis = ImpThis;
+    double CapReplacesCorrection = 0.0;
+    const bool bSlipFriction = bAerialContact && Speed::CarBallContact::IsAerialShotSlipFrictionEnabled();
+    if (bSlipFriction && Speed::CarBallContact::SlipDirectionFriction(
+        ImpulseBoxKS, GetMass(), ComputeWorldInvInertiaTensor(),
+        ImpulseSphereKS, Sphere.GetMass(), Sphere.ComputeWorldInvInertiaTensor(),
+        CurrentHit.ImpactPoint, -CurrentHit.ImpactNormal, MixedRestitution, MixedFriction, ImpOther))
+    {
+        ImpThis = -ImpOther;
+    }
+    if (!bSlipFriction && bAerialContact && Speed::CarBallContact::IsSpinCapCompensationEnabled() &&
+        ParentComponent && Sphere.GetParentComponent())
     {
         Speed::CarBallContact::FCapAware576Diagnostic Diagnostic;
         if (Speed::CarBallContact::CapAwareFullStick576(
@@ -2744,10 +2756,11 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
             MixedRestitution, MixedFriction, ImpOther, Diagnostic))
         {
             ImpThis = -ImpOther;
+            CapReplacesCorrection = Diagnostic.Applied * Diagnostic.ClipShare;
         }
     }
 
-    if (bAerialContact && ParentComponent && Sphere.GetParentComponent())
+    if (!bSlipFriction && bAerialContact && ParentComponent && Sphere.GetParentComponent())
     {
         const FVector N = CurrentHit.ImpactNormal.GetSafeNormal();
         const FVector Up = ImpulseBoxKS.Rotation.GetUpVector();
@@ -2768,7 +2781,9 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
             return InvMass * Impulse + FVector::CrossProduct(BoxAngular, BoxArm) +
                 FVector::CrossProduct(SphereAngular, SphereArm);
         };
-        const FVector Stock = ImpThis;
+        // The faded correction starts from the sticking impulse; the compensation is added back at the end.
+        const FVector Stock = bFadeCorrection ? UncappedImpThis : ImpThis;
+        const FVector CapChange = ImpThis - Stock;
         const FVector StockResponse = ApplyEffectiveMass(Stock);
         const double NativeNormalChange = FVector::DotProduct(N, StockResponse);
         const double IncomingNormal = FVector::DotProduct(N, Relative);
@@ -2918,8 +2933,18 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
                 if (!Difference.ContainsNaN() && FMath::Abs(NormalError) <= NumericalSlip &&
                     Difference.SizeSquared() > 1.e-12)
                 {
-                    ImpThis = Qualified;
-                    ImpOther = -Qualified;
+                    if (bFadeCorrection)
+                    {
+                        const double StockNormal = FVector::DotProduct(N, Stock);
+                        const double Sticking = (Stock - N * StockNormal).Size() / FMath::Max(Mu * StockNormal, UE_DOUBLE_SMALL_NUMBER);
+                        const double FadeWeight = (1.0 - CapReplacesCorrection) *
+                            Speed::CarBallContact::FadeStep((-IncomingNormal - MinNormalApproachCmS) / 150.0) *
+                            (1.0 - Speed::CarBallContact::FadeStep((Sticking - 0.8) / 0.2));
+                        ImpThis = Stock + FadeWeight * Difference + CapChange;
+                    }
+                    else
+                        ImpThis = Qualified;
+                    ImpOther = -ImpThis;
                 }
             }
         }
