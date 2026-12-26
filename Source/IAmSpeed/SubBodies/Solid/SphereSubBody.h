@@ -40,6 +40,9 @@ class IAMSPEED_API USphereSubBody : public USolidSubBody, public ISphereSweeper,
 {
     GENERATED_UCLASS_BODY()
     friend class Speed::PreparedExecution::FNativeWheelProbeScope;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FIAmSpeedSweeperCandidatesTest;
+#endif
 	
 public:
     const USolidSubBody* GetSolidSweepBody() const override { return this; }
