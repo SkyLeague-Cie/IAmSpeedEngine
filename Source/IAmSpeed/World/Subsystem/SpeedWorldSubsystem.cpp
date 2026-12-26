@@ -3126,6 +3126,9 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     float UnsweptSeconds = 0.f;
     int32 SupportCuts = 0;
     const ISpeedComponent* LastSupportCutter = nullptr;
+    TWeakObjectPtr<const UObject> LastEventBody, LastEventOther;
+    float LastEventTime = -1.f;
+    float LastEventNormalZ = 0.f;
 	while (TimePassed < Dt)
     {
         float Remaining = Dt - TimePassed;
@@ -3572,6 +3575,10 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 			LastStepDiagnostics.ResolveMilliseconds +=
 				(FPlatformTime::Seconds() - ResolveStartSeconds) * 1000.0;
 			++LastStepDiagnostics.ResolvedEventCount;
+			LastEventBody = Resolver;
+			LastEventOther = Hit.Hit.Component.Get();
+			LastEventTime = TimePassed;
+			LastEventNormalZ = static_cast<float>(Hit.Hit.ImpactNormal.Z);
             // A resolved exact time-zero vertex is an initial event, not a
             // repeat. Seed its identity only now, so a later positive return
             // can use an actual-time progress certificate; the legacy generation
@@ -3758,7 +3765,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 	if (LastStepDiagnostics.bIterationLimitReached)
 	{
 		UE_LOG(LogTemp, Error,
-			TEXT("[SpeedSolverIterationLimit] Frame=%u Iterations=%d MaxIterations=%d ComponentSweeps=%d StaticQueries=%u AuthorityAttempts=%u ResolvedEvents=%d TimePassed=%.9g Dt=%.9g StepMs=%.6f UnsweptMs=%.6f SupportCuts=%d LastSupportCutter=%llu"),
+			TEXT("[SpeedSolverIterationLimit] Frame=%u Iterations=%d MaxIterations=%d ComponentSweeps=%d StaticQueries=%u AuthorityAttempts=%u ResolvedEvents=%d TimePassed=%.9g Dt=%.9g StepMs=%.6f UnsweptMs=%.6f SupportCuts=%d LastSupportCutter=%llu LastEventBody=%s LastEventOther=%s LastEventTime=%.9g LastEventNormalZ=%.4f"),
 			Frame, LastStepDiagnostics.IterationCount,
 			LastStepDiagnostics.MaximumIterationCount,
 			LastStepDiagnostics.ComponentSweepCount,
@@ -3767,7 +3774,8 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 			LastStepDiagnostics.ResolvedEventCount,
 			TimePassed, Dt, LastStepDiagnostics.TotalMilliseconds,
 			UnsweptSeconds * 1000.f, SupportCuts,
-			static_cast<unsigned long long>(LastSupportCutter ? SimulationWorld.FindStableId(*LastSupportCutter) : 0));
+			static_cast<unsigned long long>(LastSupportCutter ? SimulationWorld.FindStableId(*LastSupportCutter) : 0),
+			*GetNameSafe(LastEventBody.Get()), *GetNameSafe(LastEventOther.Get()), LastEventTime, LastEventNormalZ);
 	}
 }
 
