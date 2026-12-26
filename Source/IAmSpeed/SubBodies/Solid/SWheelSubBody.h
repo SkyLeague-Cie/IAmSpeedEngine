@@ -217,6 +217,8 @@ public:
     float GetSuspensionOffset() const;
     FVector GetHitContactNormal() const;
     FVector GetHitContactPoint() const;
+    /** Where the suspension axis through the wheel centre meets the contact plane. False without a contact, or when the axis is nearly parallel to the plane. */
+    bool TryGetSuspensionAxisContactPoint(FVector& OutPoint) const;
     void SetHitContactNormal(const FVector& ImpactNormal);
     const SWheelRenderData& GetRenderData() const;
     void SetRollAngle(const float& angle);

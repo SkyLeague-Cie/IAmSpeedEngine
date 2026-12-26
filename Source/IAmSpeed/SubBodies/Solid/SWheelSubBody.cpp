@@ -1793,6 +1793,18 @@ FVector USWheelSubBody::GetHitContactNormal() const
     }
 }
 
+bool USWheelSubBody::TryGetSuspensionAxisContactPoint(FVector& OutPoint) const
+{
+    if (!ParentComponent || !IsOnGround()) return false;
+    const FVector Up = ParentComponent->GetPhysUpVector().GetSafeNormal();
+    const FVector Normal = GetHitContactNormal().GetSafeNormal();
+    const double Slope = FVector::DotProduct(Up, Normal);
+    if (Slope < 0.1) return false;
+    const FVector Hub = WorldPos();
+    OutPoint = Hub - Up * (FVector::DotProduct(Hub - GetHitContactPoint(), Normal) / Slope);
+    return true;
+}
+
 FVector USWheelSubBody::GetHitContactPoint() const
 {
     if (IsOnGround())
