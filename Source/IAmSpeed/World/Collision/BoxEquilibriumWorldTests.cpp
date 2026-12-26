@@ -7,6 +7,7 @@
 #include "IAmSpeed/Components/ISpeedComponent.h"
 #include "IAmSpeed/SubBodies/Configs/SubBodyConfig.h"
 #include "IAmSpeed/SubBodies/Solid/BoxSubBody.h"
+#include "IAmSpeed/SubBodies/Sensor/SphereSensor.h"
 #include "IAmSpeed/World/Subsystem/SpeedWorldSubsystem.h"
 #include "IAmSpeed/World/Simulation/CanonicalFrameContext.h"
 #include "IAmSpeed/World/Simulation/CcdPoseAudit.h"
@@ -256,6 +257,52 @@ bool FIAmSpeedBoxEquilibriumWorldTest::RunTest(const FString& Parameters)
 	Floor->SetCollisionObjectType(ECC_WorldStatic);
 	Floor->SetCollisionResponseToAllChannels(ECR_Block);
 	Bridge->AnalyticSourceComponents.Add(1, Floor);
+    // A sensor destroyed by the game while the step runs still overlaps a box at
+    // time zero, and can no longer answer. The box reaches the floor in this step.
+    if (SelectedCell.IsEmpty())
+    {
+        IConsoleVariable* Skip = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.Collision.SkipContactsOfDestroyedBodies"));
+        if (!TestNotNull(TEXT("destroyed body switch exists"), Skip)) return false;
+        const int32 OldSkip = Skip->GetInt();
+        ON_SCOPE_EXIT { Skip->Set(OldSkip, ECVF_SetByCode); };
+        TestEqual(TEXT("destroyed bodies are skipped by default"), OldSkip, 1);
+        AddExpectedError(TEXT("SpeedSolverIteration"), EAutomationExpectedErrorFlags::Contains, 0);
+        for (const int32 Value : { 0, 1 })
+        {
+            Skip->Set(Value, ECVF_SetByCode);
+            AActor* MovingActor = World->SpawnActor<AActor>();
+            AActor* GoneActor = World->SpawnActor<AActor>();
+            FBoxLawBody Moving(*MovingActor), Gone(*GoneActor);
+            Moving.State.Location = FVector(0, 0, Moving.Config.BoxExtent.Z + 10);
+            Moving.State.Velocity = FVector(1200, 0, -4000);
+            Gone.State.Location = Moving.State.Location;
+            USphereSensor* Sensor = NewObject<USphereSensor>(GoneActor);
+            Sensor->SetRadius(50); Gone.Bodies = { Sensor };
+            Sensor->Initialize(&Gone); GoneActor->AddInstanceComponent(Sensor);
+            for (FBoxLawBody* Body : { &Moving, &Gone })
+            {
+                Body->PreviousRotation = Body->State.Rotation; Body->UpdateSubBodiesKinematics(); Bridge->AddComponent(*Body);
+            }
+            ON_SCOPE_EXIT { Bridge->RemoveComponent(Moving); Bridge->RemoveComponent(Gone); MovingActor->Destroy(); GoneActor->Destroy(); };
+            const FCanonicalFrameContext Context(0); Bridge->PrepareCanonicalFrame(Context);
+            Sensor->MarkAsGarbage();
+            Bridge->Step(Context.PhysicalDeltaTime, Context.SimTime, 0);
+            const auto& Diagnostics = Bridge->GetLastStepDiagnostics();
+            AddInfo(FString::Printf(TEXT("[DestroyedBodyStep] Skip=%d Limit=%d Iterations=%d Resolved=%d LowestClearance=%.17g"), Value,
+                Diagnostics.bIterationLimitReached ? 1 : 0, Diagnostics.IterationCount, Diagnostics.ResolvedEventCount, Moving.MinimumClearance));
+            if (Value == 0)
+            {
+                TestTrue(TEXT("the old selection uses the whole iteration budget"), Diagnostics.bIterationLimitReached);
+                TestEqual(TEXT("the old selection answers no contact"), Diagnostics.ResolvedEventCount, 0);
+            }
+            else
+            {
+                TestFalse(TEXT("a destroyed body no longer uses the iteration budget"), Diagnostics.bIterationLimitReached);
+                TestTrue(TEXT("the floor impact of the same step is still answered"), Diagnostics.ResolvedEventCount > 0);
+                TestTrue(TEXT("the box does not enter the floor"), Moving.MinimumClearance > -0.01);
+            }
+        }
+    }
     // A real late-drop state reproduces a resolved vertex at time zero,
     // another arriving vertex, then a positive-time return of the first one.
     // Observe actual World dispatch, not a duplicate call to the pair helper.
