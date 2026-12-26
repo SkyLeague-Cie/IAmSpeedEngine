@@ -3191,6 +3191,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		if (Iter >= MaxIter)
 		{
 			LastStepDiagnostics.bIterationLimitReached = true;
+			UnsweptSeconds = Remaining;
             InstallAngularAcceleration(Remaining);
 			IntegrateAll(Remaining);
 			break;
@@ -3204,13 +3205,17 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		LastStepDiagnostics.IterationCount = Iter;
 		// A material stop is a real temporal boundary just like a TOI. Never
 		// sweep a trajectory that decelerates past zero and reverses its slip.
+        const ISpeedComponent* SupportCutter = nullptr;
         for(const ISpeedComponent* Comp:SimulationWorld.GetOrderedAdapters())
             if(Comp)
             {
                 const float before=Remaining;const float actual=Comp->GetMaximumCanonicalSupportInterval(Remaining);
+                if(actual<before)SupportCutter=Comp;
                 Remaining=FMath::Min(Remaining,actual);
                 PhysicalStep.ObserveTerminalRsSupportInterval(Comp,before,actual);
             }
+
+        if(SupportCutter){++SupportCuts;LastSupportCutter=SupportCutter;}
 
         InstallAngularAcceleration(Remaining);
 
