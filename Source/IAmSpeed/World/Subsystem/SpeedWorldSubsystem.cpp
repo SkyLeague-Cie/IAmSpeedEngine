@@ -276,7 +276,6 @@ static TAutoConsoleVariable<float> CVarIAmSpeedAnalyticLandscapeFlatnessToleranc
 	0.001f,
 	TEXT("Maximum full-source height residual accepted by the shadow-only flat Landscape adapter."));
 
-#if !UE_BUILD_SHIPPING
 static TAutoConsoleVariable<int32> CVarIAmSpeedSkipContactsOfDestroyedBodies(
 	TEXT("p.IAmSpeed.Collision.SkipContactsOfDestroyedBodies"),
 	1,
@@ -284,6 +283,7 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedSkipContactsOfDestroyedBodies(
 	TEXT("0: it is selected and refused on every pass, which uses the whole iteration budget and leaves the rest of the step unswept."),
 	ECVF_Default);
 
+#if !UE_BUILD_SHIPPING
 static TAutoConsoleVariable<int32> CVarIAmSpeedSolverEventTraceFrame(
 	TEXT("p.IAmSpeed.Collision.SolverEventTraceFrame"),
 	-1,
