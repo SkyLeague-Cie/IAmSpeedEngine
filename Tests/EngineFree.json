@@ -77,7 +77,7 @@
     },
     {
       "file": "Tests/LegacyRemotePreSlewProbe.cpp",
-      "minimum": 220
+      "minimum": 232
     },
     {
       "file": "Tests/RawAcquisitionProbe.cpp",
