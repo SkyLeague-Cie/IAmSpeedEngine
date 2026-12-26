@@ -8,6 +8,7 @@
 #include "IAmSpeed/SubBodies/Configs/SubBodyConfig.h"
 #include "IAmSpeed/SubBodies/Solid/BoxSubBody.h"
 #include "IAmSpeed/SubBodies/Sensor/SphereSensor.h"
+#include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
 #include "IAmSpeed/World/Subsystem/SpeedWorldSubsystem.h"
 #include "IAmSpeed/World/Simulation/CanonicalFrameContext.h"
 #include "IAmSpeed/World/Simulation/CcdPoseAudit.h"
@@ -249,8 +250,9 @@ bool FIAmSpeedDestroyedBodyStepTest::RunTest(const FString&)
 	Floor->SetCollisionObjectType(ECC_WorldStatic);
 	Floor->SetCollisionResponseToAllChannels(ECR_Block);
 	Bridge->AnalyticSourceComponents.Add(1, Floor);
-    // A sensor destroyed by the game while the step runs still overlaps a box at
-    // time zero, and can no longer answer. The box reaches the floor in this step.
+    // Two bodies destroyed by the game while the step runs. The sensor overlaps the box
+    // at time zero and can no longer answer. The sphere is reached 1 cm later: the box is
+    // the one that answers, and finds nobody. The box reaches the floor in this step.
     {
         IConsoleVariable* Skip = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.Collision.SkipContactsOfDestroyedBodies"));
         if (!TestNotNull(TEXT("destroyed body switch exists"), Skip)) return false;
@@ -258,6 +260,7 @@ bool FIAmSpeedDestroyedBodyStepTest::RunTest(const FString&)
         ON_SCOPE_EXIT { Skip->Set(OldSkip, ECVF_SetByCode); };
         TestEqual(TEXT("destroyed bodies are skipped by default"), OldSkip, 1);
         AddExpectedError(TEXT("SpeedSolverIteration"), EAutomationExpectedErrorFlags::Contains, 0);
+        for (const bool bSphere : { false, true })
         for (const int32 Value : { 0, 1 })
         {
             Skip->Set(Value, ECVF_SetByCode);
@@ -267,24 +270,37 @@ bool FIAmSpeedDestroyedBodyStepTest::RunTest(const FString&)
             Moving.State.Location = FVector(0, 0, Moving.Config.BoxExtent.Z + 10);
             Moving.State.Velocity = FVector(1200, 0, -4000);
             Gone.State.Location = Moving.State.Location;
-            USphereSensor* Sensor = NewObject<USphereSensor>(GoneActor);
-            Sensor->SetRadius(50); Gone.Bodies = { Sensor };
-            Sensor->Initialize(&Gone); GoneActor->AddInstanceComponent(Sensor);
+            USSubBody* Destroyed = nullptr;
+            if (bSphere)
+            {
+                Gone.Config.Radius = 30;
+                Gone.State.Location = FVector(Moving.Config.BoxExtent.X + Gone.Config.Radius + 1, 0, Moving.State.Location.Z);
+                USphereSubBody* Sphere = NewObject<USphereSubBody>(GoneActor);
+                Sphere->SetRadiusForConfiguration(Gone.Config.Radius); Destroyed = Sphere;
+            }
+            else
+            {
+                USphereSensor* Sensor = NewObject<USphereSensor>(GoneActor);
+                Sensor->SetRadius(50); Destroyed = Sensor;
+            }
+            Gone.Bodies = { Destroyed };
+            Destroyed->Initialize(&Gone); GoneActor->AddInstanceComponent(Destroyed);
             for (FBoxLawBody* Body : { &Moving, &Gone })
             {
                 Body->PreviousRotation = Body->State.Rotation; Body->UpdateSubBodiesKinematics(); Bridge->AddComponent(*Body);
             }
             ON_SCOPE_EXIT { Bridge->RemoveComponent(Moving); Bridge->RemoveComponent(Gone); MovingActor->Destroy(); GoneActor->Destroy(); };
             const FCanonicalFrameContext Context(0); Bridge->PrepareCanonicalFrame(Context);
-            Sensor->MarkAsGarbage();
+            Destroyed->MarkAsGarbage();
             Bridge->Step(Context.PhysicalDeltaTime, Context.SimTime, 0);
             const auto& Diagnostics = Bridge->GetLastStepDiagnostics();
-            AddInfo(FString::Printf(TEXT("[DestroyedBodyStep] Skip=%d Limit=%d Iterations=%d Resolved=%d LowestClearance=%.17g"), Value,
+            AddInfo(FString::Printf(TEXT("[DestroyedBodyStep] Sphere=%d Skip=%d Limit=%d Iterations=%d Resolved=%d LowestClearance=%.17g"), bSphere ? 1 : 0, Value,
                 Diagnostics.bIterationLimitReached ? 1 : 0, Diagnostics.IterationCount, Diagnostics.ResolvedEventCount, Moving.MinimumClearance));
             if (Value == 0)
             {
                 TestTrue(TEXT("the old selection uses the whole iteration budget"), Diagnostics.bIterationLimitReached);
-                TestEqual(TEXT("the old selection answers no contact"), Diagnostics.ResolvedEventCount, 0);
+                if (!bSphere) TestEqual(TEXT("the old selection answers no contact"), Diagnostics.ResolvedEventCount, 0);
+                TestTrue(TEXT("the old selection lets the box enter the floor"), Moving.MinimumClearance < -1);
             }
             else
             {

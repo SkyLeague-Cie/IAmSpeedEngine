@@ -279,8 +279,8 @@ static TAutoConsoleVariable<float> CVarIAmSpeedAnalyticLandscapeFlatnessToleranc
 static TAutoConsoleVariable<int32> CVarIAmSpeedSkipContactsOfDestroyedBodies(
 	TEXT("p.IAmSpeed.Collision.SkipContactsOfDestroyedBodies"),
 	1,
-	TEXT("1: a contact whose answering body was destroyed during the step is not selected. ")
-	TEXT("0: it is selected and refused on every pass, which uses the whole iteration budget and leaves the rest of the step unswept."),
+	TEXT("1: a contact with a body destroyed during the step is not selected. ")
+	TEXT("0: it is selected on every pass without any effect, which uses the whole iteration budget and leaves the rest of the step unswept."),
 	ECVF_Default);
 
 #if !UE_BUILD_SHIPPING
@@ -3157,6 +3157,12 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     };
 #endif
     int32 RefusedContacts = 0;
+    const bool bSkipContactsOfDestroyedBodies = CVarIAmSpeedSkipContactsOfDestroyedBodies.GetValueOnAnyThread() != 0;
+#if !UE_BUILD_SHIPPING
+    static std::atomic<int32> ReportedSkipSetting{INDEX_NONE};
+    if (const int32 Setting = bSkipContactsOfDestroyedBodies ? 1 : 0; ReportedSkipSetting.exchange(Setting, std::memory_order_relaxed) != Setting)
+        UE_LOG(LogTemp, Display, TEXT("[DestroyedBodySwitch] Frame=%u SkipContactsOfDestroyedBodies=%d"), Frame, Setting);
+#endif
     bool bLastRefusedHadBody = false;
     TWeakObjectPtr<const UObject> LastRefusedBody, LastRefusedOther;
 	while (TimePassed < Dt)
@@ -3435,10 +3441,22 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                     WorldFilter.Allowed=ResolvedPairs.CanResolve(Ctoi.PairKey,bEligibleExactReacquisition);
                 }
             }
-            // Nobody can answer this contact, so stopping time for it would only
-            // repeat the same pass and hide the impacts of every other body.
-            if (!WorldFilter.ResolverValid && CVarIAmSpeedSkipContactsOfDestroyedBodies.GetValueOnAnyThread() != 0)
+            // A body destroyed during the step stays registered until its end and still
+            // sweeps. Either nobody can answer its contact, or the other body answers it
+            // without finding anyone. Living bodies never find a destroyed one, so this
+            // hides none of their impacts. Selecting it would only repeat the same pass.
+            const bool bWithDestroyedBody = !WorldFilter.ResolverValid ||
+                Ctoi.Hit.SubBody.IsStale(true) || Ctoi.Hit.Component.IsStale(true);
+            if (bWithDestroyedBody && bSkipContactsOfDestroyedBodies)
+            {
                 WorldFilter.Allowed = false;
+#if !UE_BUILD_SHIPPING
+                static std::atomic<int32> ReportedSkips{0};
+                if (ReportedSkips.fetch_add(1, std::memory_order_relaxed) < 64)
+                    UE_LOG(LogTemp, Display, TEXT("[DestroyedBodyContact] Frame=%u Iteration=%d Answering=%s Time=%.9g Skipped=1"),
+                        Frame, Iter, *GetNameSafe(Ctoi.Resolver.Get()), TimePassed + Ctoi.TOI);
+#endif
+            }
             if (!WorldFilter.Allowed)
 			{
 #if !UE_BUILD_SHIPPING
