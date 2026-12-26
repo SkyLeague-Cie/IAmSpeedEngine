@@ -276,6 +276,13 @@ static TAutoConsoleVariable<float> CVarIAmSpeedAnalyticLandscapeFlatnessToleranc
 	0.001f,
 	TEXT("Maximum full-source height residual accepted by the shadow-only flat Landscape adapter."));
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedSkipContactsOfDestroyedBodies(
+	TEXT("p.IAmSpeed.Collision.SkipContactsOfDestroyedBodies"),
+	1,
+	TEXT("1: a contact with a body destroyed during the step is not selected. ")
+	TEXT("0: it is selected on every pass without any effect, which uses the whole iteration budget and leaves the rest of the step unswept."),
+	ECVF_Default);
+
 #if !UE_BUILD_SHIPPING
 static TAutoConsoleVariable<int32> CVarIAmSpeedSolverEventTraceFrame(
 	TEXT("p.IAmSpeed.Collision.SolverEventTraceFrame"),
@@ -3122,6 +3129,42 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     };
 
     int32 Iter = 0;
+    // Reported when the iteration limit is reached: what was left unswept, and which adapters shortened the pieces.
+    float UnsweptSeconds = 0.f;
+    int32 SupportCuts = 0;
+    const ISpeedComponent* LastSupportCutter = nullptr;
+    TWeakObjectPtr<const UObject> LastEventBody, LastEventOther;
+    float LastEventTime = -1.f;
+    float LastEventNormalZ = 0.f;
+#if !UE_BUILD_SHIPPING
+    // Written only when the iteration limit is reached; never read by physics.
+    struct FAnsweredContact
+    {
+        TWeakObjectPtr<const USSubBody> Body;
+        TWeakObjectPtr<const UPrimitiveComponent> Other;
+        int32 Iteration = 0, Corner = INDEX_NONE;
+        uint64 Surface = 0, Feature = 0;
+        float Time = 0.f, TOI = 0.f;
+        FVector Point = FVector::ZeroVector, Normal = FVector::ZeroVector;
+        double SpeedBefore = 0.0, SpeedAfter = 0.0;
+        bool bIgnored = false;
+    };
+    TArray<FAnsweredContact, TInlineAllocator<32>> AnsweredContacts;
+    const auto SpeedAlongNormal = [](const USSubBody& Body, const SHitResult& Hit)
+    {
+        const ISpeedComponent* Owner = Body.GetParentComponent();
+        return Owner ? FVector::DotProduct(Owner->GetPhysVelocityAtPoint(Hit.ImpactPoint), Hit.ImpactNormal) : 0.0;
+    };
+#endif
+    int32 RefusedContacts = 0;
+    const bool bSkipContactsOfDestroyedBodies = CVarIAmSpeedSkipContactsOfDestroyedBodies.GetValueOnAnyThread() != 0;
+#if !UE_BUILD_SHIPPING
+    static std::atomic<int32> ReportedSkipSetting{INDEX_NONE};
+    if (const int32 Setting = bSkipContactsOfDestroyedBodies ? 1 : 0; ReportedSkipSetting.exchange(Setting, std::memory_order_relaxed) != Setting)
+        UE_LOG(LogTemp, Display, TEXT("[DestroyedBodySwitch] Frame=%u SkipContactsOfDestroyedBodies=%d"), Frame, Setting);
+#endif
+    bool bLastRefusedHadBody = false;
+    TWeakObjectPtr<const UObject> LastRefusedBody, LastRefusedOther;
 	while (TimePassed < Dt)
     {
         float Remaining = Dt - TimePassed;
@@ -3393,6 +3436,22 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                     WorldFilter.Allowed=ResolvedPairs.CanResolve(Ctoi.PairKey,bEligibleExactReacquisition);
                 }
             }
+            // A body destroyed during the step stays registered until its end and still
+            // sweeps. Either nobody can answer its contact, or the other body answers it
+            // without finding anyone. Living bodies never find a destroyed one, so this
+            // hides none of their impacts. Selecting it would only repeat the same pass.
+            const bool bWithDestroyedBody = !WorldFilter.ResolverValid ||
+                Ctoi.Hit.SubBody.IsStale(true) || Ctoi.Hit.Component.IsStale(true);
+            if (bWithDestroyedBody && bSkipContactsOfDestroyedBodies)
+            {
+                WorldFilter.Allowed = false;
+#if !UE_BUILD_SHIPPING
+                static std::atomic<int32> ReportedSkips{0};
+                if (ReportedSkips.fetch_add(1, std::memory_order_relaxed) < 64)
+                    UE_LOG(LogTemp, Display, TEXT("[DestroyedBodyContact] Frame=%u Iteration=%d Answering=%s Time=%.9g Skipped=1"),
+                        Frame, Iter, *GetNameSafe(Ctoi.Resolver.Get()), TimePassed + Ctoi.TOI);
+#endif
+            }
             if (!WorldFilter.Allowed)
 			{
 #if !UE_BUILD_SHIPPING
@@ -3510,6 +3569,10 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             PhysicalStep.ObserveOrdinaryResponseDecision(HitIndex,Hit,Resolver,bEligibleExactReacquisition,bResponseAllowed,ResolvedPairs);
             if (!bResponseAllowed)
 			{
+				++RefusedContacts;
+				bLastRefusedHadBody = Resolver != nullptr;
+				LastRefusedBody = Resolver;
+				LastRefusedOther = Hit.Hit.Component.Get();
 #if !UE_BUILD_SHIPPING
 				const int32 Generation = ResolvedPairs.GetGeneration(Hit.PairKey);
 				TraceEvent(TEXT("ResolveDecision"), Resolver ? TEXT("Filtered") : TEXT("Ineligible"),
@@ -3541,6 +3604,9 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 			USolidSubBody* RollingBodyB =
 				Cast<USolidSubBody>(Resolver->GetHit().SubBody.Get());
 
+#if !UE_BUILD_SHIPPING
+			const double AnsweredSpeedBefore = SpeedAlongNormal(*Resolver, Hit.Hit);
+#endif
 			const double ResolveStartSeconds = FPlatformTime::Seconds();
 #if WITH_DEV_AUTOMATION_TESTS
     Speed::Testing::ObserveCcdPose(this,Frame,Speed::Testing::ECcdPoseAuditStage::BeforeResolve,TimePassed,SubDelta);
@@ -3563,6 +3629,23 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 			LastStepDiagnostics.ResolveMilliseconds +=
 				(FPlatformTime::Seconds() - ResolveStartSeconds) * 1000.0;
 			++LastStepDiagnostics.ResolvedEventCount;
+			LastEventBody = Resolver;
+			LastEventOther = Hit.Hit.Component.Get();
+			LastEventTime = TimePassed;
+			LastEventNormalZ = static_cast<float>(Hit.Hit.ImpactNormal.Z);
+#if !UE_BUILD_SHIPPING
+			if (AnsweredContacts.Num() < 64)
+			{
+				FAnsweredContact& Answered = AnsweredContacts.AddDefaulted_GetRef();
+				Answered.Body = Resolver; Answered.Other = Hit.Hit.Component.Get();
+				Answered.Iteration = Iter; Answered.Corner = Hit.Hit.ContactFeatureIndexThis;
+				Answered.Surface = Hit.Hit.SurfaceId; Answered.Feature = Hit.Hit.FeatureId;
+				Answered.Time = TimePassed; Answered.TOI = Hit.Hit.TOI;
+				Answered.Point = Hit.Hit.ImpactPoint; Answered.Normal = Hit.Hit.ImpactNormal;
+				Answered.SpeedBefore = AnsweredSpeedBefore; Answered.SpeedAfter = SpeedAlongNormal(*Resolver, Hit.Hit);
+				Answered.bIgnored = bIgnored;
+			}
+#endif
             // A resolved exact time-zero vertex is an initial event, not a
             // repeat. Seed its identity only now, so a later positive return
             // can use an actual-time progress certificate; the legacy generation
@@ -3749,14 +3832,31 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 	if (LastStepDiagnostics.bIterationLimitReached)
 	{
 		UE_LOG(LogTemp, Error,
-			TEXT("[SpeedSolverIterationLimit] Frame=%u Iterations=%d MaxIterations=%d ComponentSweeps=%d StaticQueries=%u AuthorityAttempts=%u ResolvedEvents=%d TimePassed=%.9g Dt=%.9g StepMs=%.6f"),
+			TEXT("[SpeedSolverIterationLimit] Frame=%u Iterations=%d MaxIterations=%d ComponentSweeps=%d StaticQueries=%u AuthorityAttempts=%u ResolvedEvents=%d TimePassed=%.9g Dt=%.9g StepMs=%.6f UnsweptMs=%.6f SupportCuts=%d LastSupportCutter=%llu LastEventBody=%s LastEventOther=%s LastEventTime=%.9g LastEventNormalZ=%.4f RefusedContacts=%d LastRefusedHadBody=%d LastRefusedBody=%s LastRefusedOther=%s"),
 			Frame, LastStepDiagnostics.IterationCount,
 			LastStepDiagnostics.MaximumIterationCount,
 			LastStepDiagnostics.ComponentSweepCount,
 			LastStepDiagnostics.StaticQueryCount,
 			LastStepDiagnostics.AuthorityAttemptCount,
 			LastStepDiagnostics.ResolvedEventCount,
-			TimePassed, Dt, LastStepDiagnostics.TotalMilliseconds);
+			TimePassed, Dt, LastStepDiagnostics.TotalMilliseconds,
+			UnsweptSeconds * 1000.f, SupportCuts,
+			static_cast<unsigned long long>(LastSupportCutter ? SimulationWorld.FindStableId(*LastSupportCutter) : 0),
+			*GetNameSafe(LastEventBody.Get()), *GetNameSafe(LastEventOther.Get()), LastEventTime, LastEventNormalZ,
+			RefusedContacts, bLastRefusedHadBody ? 1 : 0, *GetNameSafe(LastRefusedBody.Get()), *GetNameSafe(LastRefusedOther.Get()));
+#if !UE_BUILD_SHIPPING
+		for (const FAnsweredContact& Answered : AnsweredContacts)
+		{
+			const USSubBody* Body = Answered.Body.Get();
+			const UPrimitiveComponent* Other = Answered.Other.Get();
+			UE_LOG(LogTemp, Error, TEXT("[SpeedSolverIterationContact] Frame=%u Iteration=%d Body=%s.%s Other=%s.%s Corner=%d Surface=%llu Feature=%llu Time=%.9g TOI=%.9g Point=%s Normal=(%.6f,%.6f,%.6f) SpeedBefore=%.6g SpeedAfter=%.6g Ignored=%d"),
+				Frame, Answered.Iteration, Body ? *GetNameSafe(Body->GetOwner()) : TEXT("None"), *GetNameSafe(Body),
+				Other ? *GetNameSafe(Other->GetOwner()) : TEXT("None"), *GetNameSafe(Other), Answered.Corner,
+				static_cast<unsigned long long>(Answered.Surface), static_cast<unsigned long long>(Answered.Feature),
+				Answered.Time, Answered.TOI, *Answered.Point.ToString(), Answered.Normal.X, Answered.Normal.Y, Answered.Normal.Z,
+				Answered.SpeedBefore, Answered.SpeedAfter, Answered.bIgnored ? 1 : 0);
+		}
+#endif
 	}
 }
 
