@@ -86,7 +86,7 @@ static FVector RadialDerivative576(const FVector& Unclipped, const double Limit,
 
 // Rocket League rubs only along the initial slip direction: an off-centre hit gets no side friction from the turn of the car.
 // Below 300 cm/s of slip that direction fades to the given full-plane impulse, so it never flips on a small offset.
-// The 300 is a Sky League choice for smoothness, not a Rocket League value.
+// The 300 is chosen for smoothness, it is not a Rocket League value.
 // InOutBallImpulse is that full-plane impulse on the ball. False leaves it unchanged.
 static bool SlipDirectionFriction(
     const SKinematic& Car, const double CarMass, const FMatrix& CarInvI,
