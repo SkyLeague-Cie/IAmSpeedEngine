@@ -1,4 +1,5 @@
 #include "ISpeedComponent.h"
+#include "SpinRounding.h"
 #include "IAmSpeed/World/Collision/PreparedNativeOwnerPoseMutation.h"
 #include "IAmSpeed/World/Collision/PreparedNativeWheelProbe.h"
 #include "IAmSpeed/SubBodies/Common/SweepTOISelection.h"
@@ -519,8 +520,11 @@ void ISpeedComponent::IntegrateKinematics(const float& SubDelta)
         const auto& Begin = AngularProofStart.GetValue();
         const auto& End = AngularProofEnd.GetValue();
         const uint64 Actor = GetPublishedSimulationStableId();
-        if (Packet && Actor && Begin.AngularAcceleration.IsZero() && End.AngularAcceleration.IsZero()
-            && Begin.AngularVelocity == End.AngularVelocity && End.AngularVelocity == Final.AngularVelocity
+        using namespace Speed::Testing;
+        if (Packet && Actor && IsOnlySpinRounding(Begin.AngularAcceleration * double(TransportDelta), Begin.AngularVelocity)
+            && IsOnlySpinRounding(End.AngularAcceleration * double(TransportDelta), End.AngularVelocity)
+            && IsOnlySpinRounding(Begin.AngularVelocity - End.AngularVelocity, End.AngularVelocity)
+            && IsOnlySpinRounding(End.AngularVelocity - Final.AngularVelocity, End.AngularVelocity)
             && End.Rotation == Final.Rotation)
         {
             const auto& Input = Packet->Input.GetData();
