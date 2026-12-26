@@ -1,6 +1,17 @@
-# Current Docker CI — Human512
+# Current CI
 
-The repository workflow now runs the exact committed checkout inside an existing
+The repository workflow is `.github/workflows/engine-free.yml`. On every pull request, on `codex/common-*` and on
+`main`, it runs the tests listed in `Tests/EngineFree.json` on GitHub's own machines, without Unreal and without
+any secret. To add a test, list it there with its recorded number of checks; an unlisted test file makes the run red.
+
+This repository is public, so no job may use a self-hosted machine. The former workflow `physical-contracts.yml`, which
+built this host project in a private UE 5.8.2 image, was removed on 25 December 2026 and stays in the Git
+history. Its scripts are kept and can still be started by hand. The plugin is built and tested with UE 5.9 in the
+private game repository, on the exact commit that the game pins.
+
+# Docker contracts, UE 5.8.2 (manual) — Human512
+
+The Docker launcher runs the exact committed checkout inside an existing
 UE5.8.2 Linux Docker image. Configure only IAMSPEED_UE_IMAGE; no host Unreal
 installation, physical slot, private UBT manifest or host rules seed is required.
 See [Docker CI](DOCKER-CI.md) for invocation, image requirements and strict reports.

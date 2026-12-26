@@ -5,6 +5,8 @@
 #include "IAmSpeed/Input/InputFrame.h"
 #include <algorithm>
 #include <limits>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace WheeledPhaseContract

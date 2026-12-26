@@ -81,7 +81,8 @@ int main()
 		Check(Fresh.Reservation && Fresh.Frame->GetData().Reset && Fresh.Frame->GetData().Transitions.empty()
 			&& Fresh.Frame->GetData().Values[3] == 1, "fresh held resume without synthetic press");
 		Check(S->ConfirmPhysicalCommit(*Fresh.Reservation, true) && S->PublishCompleted(*Fresh.Reservation), "fresh resume completion");
-		Check(S->ReadPublishedSince({{11}, 0}).Status == EReadStatus::Overflow, "lifecycle barrier requires old observers to resync");
+		const auto Resumed = S->ReadPublishedSince({{11}, 0});
+		Check(Resumed.Status == EReadStatus::LifecycleBoundary && Resumed.LifecycleBaseline && Resumed.Frames.size() == 1, "old observers cross the pause with an explicit baseline");
 		const auto Current = S->ReadPublishedSince({{11}, 1});
 		Check(Current.Status == EReadStatus::Batch && Current.Frames.size() == 1 && Current.Frames[0].Frame.GetData().Reset, "up-to-date observer gets reset only");
 		Check(S->CancelSourceAtBoundary() == ELifecycleResult::Applied && S->GetState() == EStreamState::Stopped, "source cancellation separated from finalization");

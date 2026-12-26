@@ -1,3 +1,6 @@
+// LegacyRemotePreSlew.h uses these two without including them; without them GCC drops Poll and ReadLatest.
+#include <algorithm>
+#include <memory>
 #include "IAmSpeed/Input/LegacyRemotePreSlew.h"
 #include <iostream>
 #include <cstdlib>
