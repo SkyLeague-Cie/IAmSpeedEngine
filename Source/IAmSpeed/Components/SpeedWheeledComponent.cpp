@@ -2512,6 +2512,17 @@ void USpeedWheeledComponent::ConfigureRocketSimGroundHandlingDefaults()
     RocketSimGroundHandlingVersion = 1;
 }
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedGroundForceContactAlongSuspension(
+	TEXT("p.IAmSpeed.WheelFrame.GroundForceContactAlongSuspension"), -1,
+	TEXT("Where the reference ground handling applies tire forces. 0: at the swept contact point. 1: where the suspension axis through the wheel centre meets the contact plane. Negative: each car's own value."));
+
+static FVector GroundForceContactPoint(const USWheelSubBody& Wheel, const bool bCarValue)
+{
+    const int32 Forced = CVarIAmSpeedGroundForceContactAlongSuspension.GetValueOnAnyThread();
+    FVector Point;
+    return (Forced < 0 ? bCarValue : Forced != 0) && Wheel.TryGetSuspensionAxisContactPoint(Point) ? Point : Wheel.GetHitContactPoint();
+}
+
 void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Delta)
 {
     const float PhysicalMass = GetPhysMass();
@@ -2541,7 +2552,7 @@ void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Del
         FVector Axle = CurveAxle - FVector::DotProduct(CurveAxle, Normal) * Normal;
         if (!Axle.Normalize()) continue;
         const FVector Longitudinal = FVector::CrossProduct(Axle, Normal).GetSafeNormal();
-        const FVector Contact = Wheel->GetHitContactPoint();
+        const FVector Contact = GroundForceContactPoint(*Wheel, bGroundForceContactAlongSuspension);
         FVector HardVelocity = GetPhysVelocityAtPoint(Wheel->SteeringPos());
         FVector ContactVelocity = GetPhysVelocityAtPoint(Contact);
         FVector SupportVelocity;
@@ -2712,7 +2723,7 @@ void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
         FVector Axle = CurveAxle - FVector::DotProduct(CurveAxle, Normal) * Normal;
         if (!Axle.Normalize()) continue;
         const FVector Longitudinal = FVector::CrossProduct(Axle, Normal).GetSafeNormal();
-        const FVector Contact = Wheel->GetHitContactPoint();
+        const FVector Contact = GroundForceContactPoint(*Wheel, bGroundForceContactAlongSuspension);
         FVector HardVelocity = GetPhysVelocityAtPoint(Wheel->SteeringPos());
         FVector ContactVelocity = GetPhysVelocityAtPoint(Contact);
         FVector SupportVelocity;

@@ -484,6 +484,9 @@ public:
 	// Per car: turn a step driven on the wheels at the angular velocity of its end. See p.IAmSpeed.WheelFrame.GroundTurnAtEndOfStepRate.
 	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
 	bool bGroundTurnAtEndOfStepRate = false;
+	// Per car: apply the reference ground forces where the suspension axis meets the ground. See p.IAmSpeed.WheelFrame.GroundForceContactAlongSuspension.
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
+	bool bGroundForceContactAlongSuspension = false;
     void ConfigureRocketSimGroundHandlingDefaults();
     // Derived gameplay owners expose their recorded raw boost request and actual fuel.
     virtual bool HasBoostThrottleForRocketSimGroundHandling() const { return false; }
