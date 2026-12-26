@@ -63,17 +63,15 @@ class InputSourceBoundary(unittest.TestCase):
         self.assertIn("PresentationBindings.HandleInputs(Snapshot)", handler)
         self.assertNotIn("SpeedCar", handler)
 
-    def test_publication_follows_successful_physical_snapshot(self):
-        source = body("World/Simulation/SpeedSimulation.cpp", "bool ASpeedSimulation::StepCanonicalFrame(")
+    def check_publication(self, source, world):
         transaction = source.index("SpeedWorldSubsystem->PublishCanonicalFrame(Context.NumFrame")
-        publish = source.index("SnapshotBuffer.Publish(Snapshot)")
+        publish = source.index("SnapshotBuffer.Publish")  # Any overload: none may come before the transaction.
         completed = source.index("if (Publication != ECanonicalPublicationResult::Completed)")
         notify = source.index("NotifyCanonicalFramePublished(Context.NumFrame)")
         self.assertLess(transaction, publish)
         self.assertLess(publish, completed)
         self.assertLess(completed, notify)
-        self.assertIn("return false;", source[completed:notify])
-        world = body("World/Simulation/SimulationWorld.cpp", "FSimulationWorld::PublishCanonicalFrame(")
+        self.assertIn("return false;", source[completed:source.index("}", completed)])
         validate = world.index("ValidateCanonicalFrameCommit(Frame)")
         invoke = world.index("Published = Publish();")
         finalize = world.index("CommitCanonicalFrame(Frame)")
@@ -82,6 +80,22 @@ class InputSourceBoundary(unittest.TestCase):
         self.assertIn("return ECanonicalPublicationResult::ValidationFailed;", world[validate:invoke])
         self.assertIn("return ECanonicalPublicationResult::PublicationFailed;", world[invoke:finalize])
         self.assertIn("ECanonicalPublicationResult::CommitInvariantFailed", world[finalize:])
+
+    def test_publication_follows_successful_physical_snapshot(self):
+        source = body("World/Simulation/SpeedPhysicsSimulation.cpp", "bool ASpeedPhysicsSimulation::StepCanonicalFrame(")
+        world = body("World/Simulation/SimulationWorld.cpp", "FSimulationWorld::PublishCanonicalFrame(")
+        self.check_publication(source, world)
+        guard = source.index("if (Publication != ECanonicalPublicationResult::Completed)")
+        faults = {
+            "snapshot published before the transaction": ("SnapshotBuffer.Publish(Snapshot);\n" + source, world),
+            "bodies told before the result is known": ("NotifyCanonicalFramePublished(Context.NumFrame);\n" + source, world),
+            "failed publication carries on": (source[:guard] + source[guard:].replace("return false;", "", 1), world),
+            "published without validation": (source, world.replace("return ECanonicalPublicationResult::ValidationFailed;", "")),
+            "committed before publication": (source, "Body.Adapter->CommitCanonicalFrame(Frame);\n" + world),
+        }
+        for name, (step, publication) in faults.items():
+            with self.subTest(fault=name), self.assertRaises(AssertionError):
+                self.check_publication(step, publication)
         consume = body("Input/InputStream.h", "std::optional<FInputFrame> Consume(")
         self.assertNotIn("Latest =", consume)
 

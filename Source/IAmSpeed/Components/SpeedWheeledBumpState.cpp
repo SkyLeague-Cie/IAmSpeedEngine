@@ -39,6 +39,12 @@ void USpeedWheeledComponent::ResetCarBumpCooldown()
     WheeledPhysicsState.LastCarBumpVictim.Reset();
     WheeledPhysicsState.CarBumpCooldownFrames=0;
 }
+void USpeedWheeledComponent::ForgetCarBumpVictim(const USpeedWheeledComponent& Victim)
+{
+    if (WheeledPhysicsState.LastCarBumpVictim.HasSameIndexAndSerialNumber(TWeakObjectPtr<const USpeedWheeledComponent>(&Victim)))
+        ResetCarBumpCooldown();
+}
+
 void USpeedWheeledComponent::AppendSimulationSnapshot(TArray<uint8>& Out) const
 {
     USpeedWheeledComponent* Victim=WheeledPhysicsState.LastCarBumpVictim.Get();

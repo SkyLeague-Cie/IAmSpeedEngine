@@ -1,3 +1,6 @@
+// LegacyRemotePreSlew.h uses these two without including them; without them GCC drops Poll and ReadLatest.
+#include <algorithm>
+#include <memory>
 #include "IAmSpeed/Input/LegacyRemotePreSlew.h"
 #include <iostream>
 #include <cstdlib>
@@ -48,5 +51,31 @@ int main()
     const auto Pending=Owner.Poll(36); Check(bool(Pending),"next physical frame staged");
     Owner.Abort(); Check(!Owner.ReadLatest() && !Owner.Poll(36),"aborted input never retries or publishes");
     Ingress->Close(); Check(Ingress->Submit({91,7,51,37},Targets,Bytes)==ELegacyRemoteAdmission::Closed,"closed epoch rejects input");
+    // Startup: entries may be queued before the first frame is known.
+    auto Late=std::make_shared<TLegacyRemotePreSlewIngress<FWire>>(91,7,0);
+    Check(Late->Submit({91,7,1,0},Targets,Bytes)==ELegacyRemoteAdmission::Accepted,"entry queued before the first frame");
+    TLegacyRemotePreSlewOwner<FWire> LateOwner(Late,1,{});
+    const auto First=LateOwner.Poll(1);
+    Check(First && !First->Packet && !First->FreshPacket && First->Applied==FActionValues{},"older entry skipped on the first frame");
+    Check(LateOwner.Complete(1),"first frame completes");
+    Check(Late->Submit({91,7,2,1},Targets,Bytes)==ELegacyRemoteAdmission::Stale,"older entry refused after the first frame");
+    Check(Late->Submit({91,7,3,2},Targets,Bytes)==ELegacyRemoteAdmission::Accepted,"next entry admitted");
+    const auto Next=LateOwner.Poll(2);
+    Check(Next && Next->FreshPacket && Next->Applied==Targets,"next entry applied on its frame");
+    // Several older entries ahead of the one for the first frame.
+    auto Several=std::make_shared<TLegacyRemotePreSlewIngress<FWire>>(91,7,0);
+    for (FFrameNumber N=8;N<=10;++N)
+    {
+        Bytes[8]=static_cast<std::uint8_t>(N);
+        Check(Several->Submit({91,7,N,N},Targets,Bytes)==ELegacyRemoteAdmission::Accepted,"startup entry queued");
+    }
+    TLegacyRemotePreSlewOwner<FWire> SeveralOwner(Several,10,{});
+    const auto Exact=SeveralOwner.Poll(10);
+    Check(Exact && Exact->FreshPacket && Exact->Packet->Address.ActivationFrame==10 && Exact->Packet->Wire==Bytes,"first frame gets its own entry");
+    auto Shut=std::make_shared<TLegacyRemotePreSlewIngress<FWire>>(91,7,0);
+    Check(Shut->Submit({91,7,8,8},Targets,Bytes)==ELegacyRemoteAdmission::Accepted,"entry queued before closing");
+    Shut->Close();
+    TLegacyRemotePreSlewOwner<FWire> ShutOwner(Shut,10,{});
+    Check(!ShutOwner.Poll(10),"closed source still rejects its first frame");
     std::cout<<"PASS LegacyRemotePreSlewProbe checks="<<Checks<<" native_wire_serializer=not_executed\n";
 }

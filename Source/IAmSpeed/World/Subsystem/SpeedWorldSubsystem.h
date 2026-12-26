@@ -38,6 +38,12 @@ struct FSpeedStepDiagnostics
 	int32 IterationCount = 0;
 	int32 ComponentSweepCount = 0;
 	int32 ResolvedEventCount = 0;
+#if !UE_BUILD_SHIPPING
+	bool bObservedRollingPairs = false;
+	bool bMovedDuringDynamicProjection = false;
+	uint8 SelectedStaticProjectionChecks = 0;
+	bool bMovedDuringSelectedStaticProjection = false;
+#endif
 	uint32 StaticQueryCount = 0;
 	uint32 LegacySweepCount = 0;
 	uint32 AuthorityAttemptCount = 0;
@@ -78,6 +84,7 @@ class IAMSPEED_API USpeedWorldSubsystem : public UWorldSubsystem
 #endif
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FIAmSpeedBoxEquilibriumWorldTest;
+	friend class FIAmSpeedDestroyedBodyStepTest;
 	friend class FIAmSpeedLiveBoundary01621Test;
 	friend class FSkyReplayLiveFreeplayHelpers01621Test;
 	friend class FIAmSpeedProducedInputWorkerOrderTest;
@@ -154,6 +161,15 @@ public:
         check(IsInGameThread());
         return AnalyticWorldData;
     }
+    /** Register a validated, planes-only course before the standalone world begins.
+     * The authored static world must still pass its own normal admission. */
+    bool StageAuthoringPlanes(const USpeedAnalyticCollisionAsset& Course, FString& Reason);
+    /** Append finite surface providers in a standalone authoring session.
+     * The supplied base must still own the live ordinary query world. */
+    bool TryAppendAuthoringPlanes(ASpeedPhysicsSimulation& Host,
+        const Speed::Analytic::FAnalyticWorldData& Base,
+        const Speed::Analytic::FAnalyticWorldData& Addition,
+        uint64 NewSourceId, UPrimitiveComponent& Contact, FString& Reason);
 	const Speed::IStaticCollisionWorld* GetStaticCollisionWorld() const
 	{
 		return SimulationWorld.GetStaticCollisionWorld();
@@ -169,6 +185,14 @@ public:
 	{
 		return LastStepDiagnostics;
 	}
+#if !UE_BUILD_SHIPPING
+	void WatchStaticContactProjectionForTesting(uint64 Frame, uint64 First, uint64 Second)
+	{
+		StaticProjectionWatchFrame = Frame;
+		StaticProjectionWatchFirst = First;
+		StaticProjectionWatchSecond = Second;
+	}
+#endif
 	FSimulationSnapshot CaptureSimulationSnapshot(uint64 NumFrame, uint64 InputJournalHash, bool bIncludePresentation = false);
 	bool CaptureReplayStateFields(TArray<FSimulationReplayStateRecord>& Out, uint64& UnsupportedStableId) const;
 	void NotifyCanonicalFramePublished(uint64 NumFrame);
@@ -205,7 +229,16 @@ private:
 	bool bCanonicalFrameActive = false; // owned by the simulation lane
 	Speed::FSimulationWorld SimulationWorld;
 	uint64 StepSerial = 0;
+#if !UE_BUILD_SHIPPING
+	// Steps taken with the end-of-step turn rate, per car. Never read by physics.
+	TMap<uint64, uint32> GroundTurnStepsForTesting;
+#endif
 	FSpeedStepDiagnostics LastStepDiagnostics;
+#if !UE_BUILD_SHIPPING
+	uint64 StaticProjectionWatchFrame = MAX_uint64;
+	uint64 StaticProjectionWatchFirst = 0;
+	uint64 StaticProjectionWatchSecond = 0;
+#endif
 	mutable bool bLoggedRollingOwnershipState = false;
 	bool bLoggedRollingSolveState = false;
 	// Runtime data is immutable after validation. Baked assets already return a
@@ -216,7 +249,11 @@ private:
 	// legacy consumers receive their source component without coupling the
 	// generic query backend to UObjects.
 	TMap<uint64, TWeakObjectPtr<UPrimitiveComponent>> AnalyticSourceComponents;
-	uint8 AnalyticWorldBuildAttempt = 0;
+	// Only count appends made after publication of the immutable world. A city
+    // starts with thousands of fixed planes before the first road is drawn.
+    TSharedPtr<const Speed::Analytic::FAnalyticWorldData> StagedAuthoringPlanes;
+    int32 AuthoringAppendedPlanes = 0;
+    uint8 AnalyticWorldBuildAttempt = 0;
 	void BuildAnalyticWorldFromLoadedSources();
 
     void RebuildSortedIfNeeded();

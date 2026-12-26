@@ -3,6 +3,8 @@
 // USpeedWorldSubsystem.cpp
 
 #include "SpeedWorldSubsystem.h"
+#include "StepTurnRate.h"
+#include "IAmSpeed/Base/CanonicalAngularPreparation.h"
 #include "HAL/CriticalSection.h"
 #include "Misc/ScopeLock.h"
 #include <atomic>
@@ -11,6 +13,7 @@
 #include "HAL/PlatformTime.h"
 #include "HAL/IConsoleManager.h"
 #include "IAmSpeed/World/Collision/NativePreparationPrefix.h"
+#include "IAmSpeed/World/Collision/HostedGTStaticWorldLease.h"
 #include "IAmSpeed/World/Collision/PreparedPhysicalExecution.h"
 #include "IAmSpeed/World/Collision/PreparedNativeFrameConsumer.h"
 #include "IAmSpeed/World/Collision/PreparedNativeWheelProbe.h"
@@ -28,6 +31,7 @@
 #include "IAmSpeed/Input/InputSessionRegistry.h"
 #include "IAmSpeed/Actors/SpeedStaticActor.h"
 #include "IAmSpeed/Components/ISpeedComponent.h"
+#include "IAmSpeed/Components/SpeedWheeledComponent.h"
 #include "IAmSpeed/World/Simulation/CanonicalFrameContext.h"
 #include "IAmSpeed/World/Simulation/SpeedPhysicsSimulation.h"
 #include "IAmSpeed/World/Simulation/SimulationActorDiagnostics.h"
@@ -273,6 +277,40 @@ static TAutoConsoleVariable<float> CVarIAmSpeedAnalyticLandscapeFlatnessToleranc
 	0.001f,
 	TEXT("Maximum full-source height residual accepted by the shadow-only flat Landscape adapter."));
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedSkipContactsOfDestroyedBodies(
+	TEXT("p.IAmSpeed.Collision.SkipContactsOfDestroyedBodies"),
+	1,
+	TEXT("1: a contact with a body destroyed during the step is not selected. ")
+	TEXT("0: it is selected on every pass without any effect, which uses the whole iteration budget and leaves the rest of the step unswept."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnAtEndOfStepRate(
+	TEXT("p.IAmSpeed.WheelFrame.GroundTurnAtEndOfStepRate"),
+	-1,
+	TEXT("How far a car driving on its wheels turns in a step. 0: at the mean of the angular velocities at the start and at the end of the step. ")
+	TEXT("1: at the angular velocity of the end of the step, from its start. Negative: each car's own value."),
+	ECVF_Default);
+
+namespace
+{
+bool TurnsAtEndOfStepRate(ISpeedComponent& Owner, const int32 Forced)
+{
+	const USpeedWheeledComponent* Wheeled = Owner.AsWheeledPhysicsComponent();
+	if (!Wheeled || !(Forced < 0 ? Wheeled->bGroundTurnAtEndOfStepRate : Forced != 0)) return false;
+	if (Wheeled->NumWheelsOnGround() < 3 || Owner.IsFrozen() || Owner.IsPhysicsSleeping() || Owner.IsPrescribedMotion())
+		return false;
+	// The support of a hitbox touching the ground or a wall cancels an angular acceleration, so that car must keep one.
+	for (const auto& Constraint : Owner.GetPhysicalConstraints())
+	{
+		const UPrimitiveComponent* Other = Constraint.OtherComponent.Get();
+		if (!Other || Other->GetCollisionObjectType() == ECC_WorldStatic) return false;
+	}
+	for (const USSubBody* Body : Owner.GetSubBodies())
+		if (const UBoxSubBody* Box = Cast<UBoxSubBody>(Body); Box && Box->HasPersistentGroundContact()) return false;
+	return true;
+}
+}
+
 #if !UE_BUILD_SHIPPING
 static TAutoConsoleVariable<int32> CVarIAmSpeedSolverEventTraceFrame(
 	TEXT("p.IAmSpeed.Collision.SolverEventTraceFrame"),
@@ -327,12 +365,12 @@ namespace
 
 void USpeedWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
-	if (Speed::ReplayIsolation::IsInertReplayWorld(&InWorld)) return;
-
 	Super::OnWorldBeginPlay(InWorld);
+	if (Speed::ReplayIsolation::IsInertReplayWorld(&InWorld)) return;
 	SimulationWorld.ResetStaticCollisionWorld();
 	AnalyticWorldData.Reset();
 	AnalyticSourceComponents.Reset();
+    AuthoringAppendedPlanes=0;
 	AnalyticWorldBuildAttempt = 0;
     PreparedIntervalScene.Reset();PreparedIntervalAsset.Reset();StaticWorldPublicationDepth=0;bPreparedWorldResetComplete=true;
     bPreparedIntervalRouteRequested=FParse::Param(FCommandLine::Get(),TEXT("SpeedPreparedIntervalWorld"));
@@ -353,6 +391,88 @@ TWeakObjectPtr<UPrimitiveComponent> USpeedWorldSubsystem::FindAnalyticSourceComp
 		return *Component;
 	}
 	return nullptr;
+}
+
+
+bool USpeedWorldSubsystem::StageAuthoringPlanes(const USpeedAnalyticCollisionAsset& Course, FString& Reason)
+{
+    check(IsInGameThread());
+    const auto* World=GetWorld();
+    if (!World || !World->IsGameWorld() || World->HasBegunPlay() || World->GetNetMode()!=NM_Standalone ||
+        StagedAuthoringPlanes || AnalyticWorldData || PreparedIntervalScene || bPreparedIntervalRouteRequested ||
+        !Course.IsIn(World) || !Course.HasAnyFlags(RF_Transient) ||
+        !Course.AuthoredSources.IsEmpty() || !Course.MeshSources.IsEmpty() ||
+        Course.BoundedPlanes.IsEmpty() || Course.BoundedPlanes.Num()>16384 ||
+        !Course.Triangles.IsEmpty() || !Course.IndexedTriangles.IsEmpty() ||
+        !Course.TensorBezierPatches.IsEmpty() || !Course.PiecewiseTensorBezierPatches.IsEmpty() ||
+        !Course.ExtrudedQuinticPatches.IsEmpty())
+    {
+        Reason=TEXT("Invalid local construction surface set.");
+        return false;
+    }
+    const auto Data=Course.BuildRuntimeData(&Reason,false,true);
+    if (!Data || !Data->SourceHash || Data->Planes.Num()!=Course.BoundedPlanes.Num() ||
+        Data->Planes.ContainsByPredicate([](const auto& Plane)
+        {return !Plane.bAuthorityEligible || !Plane.bQueryCollisionEnabled || Plane.bRequiresCompactOptIn;}))
+    {
+        if(Reason.IsEmpty())Reason=TEXT("Only complete validated course planes can be staged.");
+        return false;
+    }
+    StagedAuthoringPlanes=Data;
+    return true;
+}
+
+bool USpeedWorldSubsystem::TryAppendAuthoringPlanes(ASpeedPhysicsSimulation& Host,
+    const Speed::Analytic::FAnalyticWorldData& Base,
+    const Speed::Analytic::FAnalyticWorldData& Addition,
+    uint64 NewSourceId, UPrimitiveComponent& Contact, FString& Reason)
+{
+    using namespace Speed;
+    if (!IsInGameThread() || !GetWorld() || GetWorld()->GetNetMode()!=NM_Standalone ||
+        !GetWorld()->IsGameWorld() || Host.GetWorld()!=GetWorld() || Contact.GetWorld()!=GetWorld() ||
+        !Contact.IsRegistered() || !Contact.IsQueryCollisionEnabled() || !NewSourceId ||
+        Host.IsOwnedSimulationPaused() || !Host.IsOwnedWorkerExecutionMode() ||
+        GetAnalyticWorldData()!=&Base || !GetStaticCollisionWorld() || PreparedIntervalScene ||
+        bPreparedIntervalRouteRequested || GetStaticCollisionWorld()->GetPreparedSnapshot() ||
+        GetStaticCollisionWorld()->GetBackend()!=EStaticCollisionBackend::SurfaceAnalytic ||
+        GetStaticCollisionWorld()->GetImmutableQueryIdentity1075().Data!=&Base ||
+        !Base.Triangles.IsEmpty() || !Base.Tori.IsEmpty() ||
+        (!Base.TensorBezierPatches.IsEmpty() && !StagedAuthoringPlanes) ||
+        !Base.ExtrudedQuinticPatches.IsEmpty() || !Base.PiecewiseTensorBezierPatches.IsEmpty() ||
+        AnalyticSourceComponents.Contains(NewSourceId) ||
+        Base.Planes.ContainsByPredicate([NewSourceId](const auto& Plane) { return Plane.SourceId==NewSourceId; }) ||
+        Addition.Planes.IsEmpty() || Addition.Planes.Num()>16 || AuthoringAppendedPlanes>2048-Addition.Planes.Num() ||
+        Base.Planes.Num()>16384-Addition.Planes.Num() ||
+        Addition.Planes.ContainsByPredicate([NewSourceId](const auto& Plane)
+            { return !Plane.bAuthorityEligible || !Plane.bQueryCollisionEnabled ||
+                Plane.bRequiresCompactOptIn || Plane.SourceId!=NewSourceId; }))
+    {
+        Reason=TEXT("The recording surface does not belong to the active standalone authoring world.");
+        return false;
+    }
+
+    // Validate and build the replacement before suspending the owner. Prior
+    // surfaces keep their identifiers so existing contact witnesses remain valid.
+    auto Candidate=MakeShared<Analytic::FAnalyticWorldData>(Base);
+    if (!Candidate->AppendFinalizedNonCompactPlanes(Addition.Planes,&Reason)) return false;
+    Candidate->SourceHash=Analytic::CombineStableIds(Base.SourceHash,Addition.StableHash());
+    const auto Parallel=CaptureFrameParallelSettings();
+    auto Provider=MakeUnique<FAnalyticStaticCollisionWorld>(
+        *Candidate,Parallel.LaneLimit,Parallel.MinQueryItems,Parallel.MinFacetItems);
+    {
+        auto Boundary=FHostedGTStaticWorldLease::TryAcquire(Host,*this);
+        if (!Boundary || !Boundary->HasNativeWorkerAtBoundary() || GetAnalyticWorldData()!=&Base)
+        {
+            Reason=TEXT("The recording could not publish support at a physical frame boundary.");
+            return false;
+        }
+        SimulationWorld.SetStaticCollisionWorld(MoveTemp(Provider));
+        AnalyticWorldData=MoveTemp(Candidate);
+        AnalyticSourceComponents.Add(NewSourceId,&Contact);
+        AuthoringAppendedPlanes+=Addition.Planes.Num();
+    }
+    Host.ResumeOwnedSimulation();
+    return true;
 }
 
 
@@ -949,7 +1069,30 @@ void USpeedWorldSubsystem::BuildAnalyticWorldFromLoadedSources()
 				this, &USpeedWorldSubsystem::BuildAnalyticWorldFromLoadedSources));
 		return;
 	}
-	if (!AdditionalLandscapePlanes.IsEmpty())
+	// Combine only after independent validation of the authored world. Never
+    // replace its source declarations, contacts or immutable stadium payload.
+    if (StagedAuthoringPlanes)
+    {
+        const auto& Course=*StagedAuthoringPlanes;
+        if(!BakedRuntimeWorld || !bUsesExplicitBake || !bMeshBakeLoaded || World->GetNetMode()!=NM_Standalone ||
+            // The transient plane set has no authored descriptors. Its runtime
+            // has no numeric requirement. Keep the stadium's stricter contract
+            // and let AppendFinalizedNonCompactPlanes revalidate every face in it.
+            BakedRuntimeWorld->NumericContract!=Speed::Analytic::EAnalyticNumericContract::Binary64NearestAllowFlush ||
+            Course.NumericContract!=Speed::Analytic::EAnalyticNumericContract::Unspecified ||
+            BakedRuntimeWorld->Planes.Num()+AdditionalLandscapePlanes.Num()+Course.Planes.Num()>16384 ||
+            Course.Planes.ContainsByPredicate([&](const auto& Plane)
+                {return PendingSourceComponents.Contains(Plane.SourceId);}))
+        {
+            REPLAY_ANALYTIC_LOG(LogTemp,Error,TEXT("[StudioPlanes] No compatible standalone base or overlapping source identifiers."));
+            return;
+        }
+        AdditionalLandscapePlanes.Append(Course.Planes);
+        CombinedSourceHash=Speed::Analytic::CombineStableIds(CombinedSourceHash,Course.SourceHash);
+        REPLAY_ANALYTIC_LOG(LogTemp,Display,TEXT("[StudioPlanes] Base=%d Tensors=%d Added=%d"),
+            BakedRuntimeWorld->Planes.Num(),BakedRuntimeWorld->TensorBezierPatches.Num(),Course.Planes.Num());
+    }
+    if (!AdditionalLandscapePlanes.IsEmpty())
 	{
 		if (BakedRuntimeWorld)
 		{
@@ -1227,6 +1370,7 @@ void USpeedWorldSubsystem::BuildAnalyticWorldFromLoadedSources()
         UE_LOG(LogTemp,Display,TEXT("[OrdinaryC2NominalIndex] Stage=startup_scope Attached=0"));
 #endif
     AnalyticWorldData = MoveTemp(FinalizedWorld);
+    AuthoringAppendedPlanes=0;
     AnalyticSourceComponents = MoveTemp(PendingSourceComponents);
     const Speed::FFrameParallelSettings ParallelSettings = Speed::CaptureFrameParallelSettings();
     auto OrdinaryProvider=MakeUnique<Speed::FAnalyticStaticCollisionWorld>(
@@ -1560,6 +1704,7 @@ void USpeedWorldSubsystem::SolveDynamicContactPairs(
 	unsigned int& CurrentStepFrame = SimulationWorld.GetCurrentStepFrame();
 	constexpr unsigned int MaxUnseenFrames = 2;
 #if !UE_BUILD_SHIPPING // IAmSpeed contact witness1075 BEGIN
+ LastStepDiagnostics.bObservedRollingPairs |= !DynamicContactPairs.IsEmpty();
 
  using CW=Speed::FFrameSolveWitnessScope;
  using CE=Speed::EFrameDynamicContactEvent;
@@ -2129,6 +2274,7 @@ void USpeedWorldSubsystem::ProjectDynamicContactPairs()
 	auto& DynamicContactPairs = SimulationWorld.GetDynamicContactPairs();
 	auto& PendingRollingContactPairs = SimulationWorld.GetPendingRollingContactPairs();
 #if !UE_BUILD_SHIPPING // IAmSpeed contact witness1075 BEGIN
+ LastStepDiagnostics.bObservedRollingPairs |= !DynamicContactPairs.IsEmpty() || !PendingRollingContactPairs.IsEmpty();
 
  using CW=Speed::FFrameSolveWitnessScope;
  using CE=Speed::EFrameDynamicContactEvent;
@@ -2149,7 +2295,11 @@ void USpeedWorldSubsystem::ProjectDynamicContactPairs()
 		return;
 	}
 
-	const auto ProjectPairs = [](TArray<FDynamicContactPair>& Pairs)
+	const auto ProjectPairs = [
+#if !UE_BUILD_SHIPPING
+        this
+#endif
+    ](TArray<FDynamicContactPair>& Pairs)
 	{
 #if !UE_BUILD_SHIPPING // IAmSpeed contact witness1075 BEGIN
 
@@ -2190,7 +2340,11 @@ void USpeedWorldSubsystem::ProjectDynamicContactPairs()
   WitnessIndex,Pair.PairKey,&Pair,Sphere,Box,CO::Completed);
 #endif // IAmSpeed contact witness1075 END
 
+#if !UE_BUILD_SHIPPING
+				LastStepDiagnostics.bMovedDuringDynamicProjection |= Sphere->ProjectOutOfBox(*Box);
+#else
 				Sphere->ProjectOutOfBox(*Box);
+#endif
 #if !UE_BUILD_SHIPPING // IAmSpeed contact witness1075 BEGIN
  if(WitnessProjectionPass)CW::RecordDynamicEvent(WitnessProjectionPass,CE::ProjectAfter,
   WitnessIndex,Pair.PairKey,&Pair,Sphere,Box,CO::Completed);
@@ -2246,7 +2400,11 @@ void USpeedWorldSubsystem::ProjectDynamicContactPairs()
   WitnessFreshProjectionIndex++,0,nullptr,Sphere,Box,CO::Completed);
 #endif // IAmSpeed contact witness1075 END
 
+#if !UE_BUILD_SHIPPING
+				LastStepDiagnostics.bMovedDuringDynamicProjection |= Sphere->ProjectOutOfBox(*Box);
+#else
 				Sphere->ProjectOutOfBox(*Box);
+#endif
 #if !UE_BUILD_SHIPPING // IAmSpeed contact witness1075 BEGIN
 
  if(ContactWitnessPass)CW::RecordDynamicEvent(ContactWitnessPass,CE::ProjectAfter,
@@ -2433,6 +2591,8 @@ void USpeedWorldSubsystem::PrepareCanonicalFrame(
                 Speed::PreparationPrefix::FEffectScope effect(Speed::PreparationPrefix::EEffect::PrepareOwner,Component,int32(bPrescribed));
                 Speed::PreparedExecution::FOrdinaryOwnerProbePhaseScope probes(
                     Speed::PreparedExecution::ENativeOwnerProbePhase::Prepare,*Component,Context.PhysicalDeltaTime);
+                Speed::FCanonicalAngularPreparation::FOwnerScope AngularOwner(
+                    this, Context.NumFrame, Context.PhysicalDeltaTime, Component);
                 if(!Speed::PreparedExecution::FCanonicalFramePreflight::DispatchNativePrepare(*Component,Context))Component->PrepareCanonicalFrame(Context);
                 probes.Returned();effect.Returned();
             }
@@ -2794,10 +2954,58 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		Speed::Analytic::FStaticWorldQueryAudit::IsSurfaceAnalyticBackend()
 			? SimulationWorld.GetStaticCollisionWorld() : nullptr;
 	const Speed::FFrameParallelSettings ParallelPreparationSettings = Speed::CaptureFrameParallelSettings();
+    // Before any sub-body copies the state of its car. All forces and the angular speed limit are already applied.
+    const int32 ForcedGroundTurn = CVarIAmSpeedGroundTurnAtEndOfStepRate.GetValueOnAnyThread();
+#if !UE_BUILD_SHIPPING
+    static std::atomic<int32> ReportedTurnSetting{MIN_int32};
+    if (const int32 Setting = ForcedGroundTurn; ReportedTurnSetting.exchange(Setting, std::memory_order_relaxed) != Setting)
+        UE_LOG(LogTemp, Display, TEXT("[GroundTurnSwitch] Frame=%u GroundTurnAtEndOfStepRate=%d"), Frame, Setting);
+#endif
+    if (ForcedGroundTurn != 0 && !bPreparedIntervalRouteRequested)
+    {
+        for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
+        {
+            if (!Comp || !TurnsAtEndOfStepRate(*Comp, ForcedGroundTurn)) continue;
+            SKinematic State = Comp->GetKinematicState();
+            Speed::TurnAtEndOfStepRate(State, Dt);
+            Comp->SetPhysAngularVelocity(State.AngularVelocity);
+            Comp->SetPhysAngularAcceleration(State.AngularAcceleration);
+#if !UE_BUILD_SHIPPING
+            // The setting alone does not prove that a car ever met the conditions.
+            const uint64 Car = SimulationWorld.FindStableId(*Comp);
+            if (const uint32 Steps = ++GroundTurnStepsForTesting.FindOrAdd(Car); Steps == 1 || Steps % 60 == 0)
+                UE_LOG(LogTemp, Display, TEXT("[GroundTurnApplied] Frame=%u Car=%llu Steps=%u"), Frame, static_cast<unsigned long long>(Car), Steps);
+#endif
+        }
+    }
     Speed::FrameParallel::FJoinedActorKinematics1213 JoinedActors1213;
     if(Speed::FrameParallel::IsJoinedActorKinematicWaveEnabled1213())
         JoinedActors1213.CaptureAndCompute(SimulationWorld.GetOrderedAdapters(),
             ParallelPreparationSettings.LaneLimit,ParallelPreparationSettings.MinPrepareItems);
+    const bool bScheduleAngularForce = !bPreparedIntervalRouteRequested &&
+        Speed::FCanonicalAngularPreparation::IsActive();
+    ISpeedComponent* AngularOwner = nullptr;
+    Speed::FAngularLimitPreparedForce AngularForce;
+    bool bMultipleAngularOwners = false;
+    TOptional<FVector> InstalledAngularAcceleration;
+    const auto RestoreAngularAcceleration = [&]()
+    {
+        if (AngularOwner && InstalledAngularAcceleration.IsSet() && !AngularOwner->IsFrozen() &&
+            !AngularOwner->IsPhysicsSleeping() && !AngularOwner->IsPrescribedMotion() &&
+            AngularOwner->GetPhysMaxAngularSpeed() == AngularForce.SpeedLimit &&
+            AngularOwner->GetPhysAngularAcceleration() == InstalledAngularAcceleration.GetValue())
+        {
+            AngularOwner->SetPhysAngularAcceleration(AngularForce.StoredAcceleration);
+            AngularOwner->UpdateSubBodiesKinematics();
+        }
+    };
+    ON_SCOPE_EXIT { RestoreAngularAcceleration(); };
+    const auto HasAngularSupport = [](ISpeedComponent& Owner)
+    {
+        const auto* Wheeled = Owner.AsWheeledPhysicsComponent();
+        return !Wheeled || Wheeled->NumWheelsOnGround() != 0 || Wheeled->HasPendingWheelContacts() ||
+            !Owner.GetPhysicalConstraints().IsEmpty();
+    };
     TerminalStepEntry.Returned();
 	for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
     {
@@ -2819,10 +3027,76 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
         Comp->ResetForFrame(Dt);
 		Comp->SetStaticCollisionWorldForFrame(RestingWorld, Dt);
         }
+        if (bScheduleAngularForce && !bMultipleAngularOwners && !Comp->IsFrozen() &&
+            !Comp->IsPhysicsSleeping() && !Comp->IsPrescribedMotion() && !HasAngularSupport(*Comp))
+        {
+            Speed::FAngularLimitPreparedForce Force;
+            if (Speed::FCanonicalAngularPreparation::TryReadActive(this, Frame, Dt, Comp,
+                    Comp->GetKinematicState(), Comp->GetPhysMaxAngularSpeed(), Force) &&
+                Speed::SBox::AdvanceAngularVelocity(Force.AngularVelocity, Force.RawAcceleration, Dt).SizeSquared() >
+                    FMath::Square(static_cast<double>(Force.SpeedLimit)))
+            {
+                bMultipleAngularOwners = AngularOwner != nullptr;
+                AngularOwner = Comp;
+                AngularForce = Force;
+            }
+        }
         TerminalOwnerSync.Returned();
     }
     if(Speed::PreparationPrefix::FCursor::FinishTerminalStepSync(*this))return;
     const bool TerminalRsCapture=Speed::PreparationPrefix::FCursor::IsCurrentRsNativeWindow(*this);
+    const auto HasNearbyNonpenetratingPair = [&](const ISpeedComponent& Owner)
+    {
+        const double Horizon = Dt;
+        for (const auto* Child : Owner.GetSubBodies())
+        {
+            const auto* BoxBody = Cast<UBoxSubBody>(Child);
+            if (!BoxBody || !BoxBody->UsesProductionNonpenetratingSphereContacts())
+            {
+                continue;
+            }
+
+            const SSBox Box = BoxBody->MakeBox();
+            const double AngularTravel = Box.AngVel.Size() * Horizon +
+                0.5 * AngularForce.RawAcceleration.Size() * Horizon * Horizon;
+            const double MaxRotatedDisplacement = Box.Extent().Size() * FMath::Min(2.0, AngularTravel);
+            for (const ISpeedComponent* Other : SimulationWorld.GetOrderedAdapters())
+            {
+                if (!Other || Other == &Owner)
+                {
+                    continue;
+                }
+
+                for (const auto* OtherChild : Other->GetSubBodies())
+                {
+                    const auto* SphereBody = Cast<USphereSubBody>(OtherChild);
+                    if (!SphereBody || !SphereBody->UsesProductionNonpenetratingBoxContacts())
+                    {
+                        continue;
+                    }
+
+                    const SSphere Sphere = SphereBody->MakeSphere();
+                    const double MaxRelativeTravel = (Box.Vel - Sphere.Vel).Size() * Horizon +
+                        0.5 * (Box.Accel - Sphere.Accel).Size() * Horizon * Horizon + MaxRotatedDisplacement;
+                    const float OpeningSeparation = Box.SphereOBBSeparation(
+                        Box.Rot, Box.WorldCenter, Sphere.Center, Sphere.Radius, nullptr, true);
+                    if (FMath::IsFinite(OpeningSeparation) && FMath::IsFinite(MaxRelativeTravel) &&
+                        OpeningSeparation <= MaxRelativeTravel)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+    // The finer trajectory is only needed before a plausible contact on the
+    // non-penetrating box/sphere path. Other pairs still use ordinary sweeps.
+    if (bMultipleAngularOwners || TerminalRsCapture ||
+        (AngularOwner && !HasNearbyNonpenetratingPair(*AngularOwner)))
+    {
+        AngularOwner = nullptr;
+    }
 
 	LastStepDiagnostics.ResetMilliseconds =
 		(FPlatformTime::Seconds() - ResetStartSeconds) * 1000.0;
@@ -2830,6 +3104,19 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     // Anti double-resolve (pair) on the frame
     Speed::Collision::FResolvedPairSet ResolvedPairs;
 
+#if !UE_BUILD_SHIPPING
+    bool bObserveSelectedWholeAdvance = false;
+    if constexpr (FCanonicalFrameContext::PhysicsFramesPerSecond == 120u)
+    {
+        for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
+        {
+            if (Comp)
+            {
+                Comp->ClearContactFreeAngularAdvanceForTesting(Frame);
+            }
+        }
+    }
+#endif
     float TimePassed = 0.f;
     float LastSubDelta = Dt;
 	const float CompletionTolerance = FMath::Max(1.0e-8f, Dt * 1.0e-6f);
@@ -2849,7 +3136,20 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             if (Comp)
             {
                 IAMSPEED_ACTOR_SCOPE(SimulationWorld, *Comp, Integrate);
-                if(!PhysicalStep.DispatchNativeIntegration(*Comp,SubDelta))Comp->IntegrateKinematics(SubDelta);
+#if !UE_BUILD_SHIPPING
+                if (bObserveSelectedWholeAdvance && Comp->WantsContactFreeAngularAdvanceForTesting(Frame))
+                {
+                    Comp->ObserveSelectedContactFreeAdvanceForTesting(SubDelta, [&]()
+                    {
+                        if (!PhysicalStep.DispatchNativeIntegration(*Comp, SubDelta))
+                            Comp->IntegrateKinematics(SubDelta);
+                    });
+                }
+                else
+#endif
+                {
+                    if(!PhysicalStep.DispatchNativeIntegration(*Comp,SubDelta))Comp->IntegrateKinematics(SubDelta);
+                }
             }
             PhysicalStep.EndOrdinaryIntegrationOwner(Comp,IntegrationIndex,Comp!=nullptr);
             ++IntegrationIndex;
@@ -2864,10 +3164,75 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 
 	};
 
+    const auto InstallAngularAcceleration = [&](float Horizon)
+    {
+        if (!AngularOwner || Horizon <= 0.f)
+        {
+            return;
+        }
+
+        const FVector Velocity = AngularOwner->GetPhysAngularVelocity();
+        const FVector Endpoint = Speed::SBox::AdvanceAngularVelocity(Velocity, AngularForce.RawAcceleration, Horizon)
+            .GetClampedToMaxSize(AngularForce.SpeedLimit);
+        const FVector Acceleration = (Endpoint - Velocity) / Horizon;
+        AngularOwner->SetPhysAngularAcceleration(Acceleration);
+        AngularOwner->UpdateSubBodiesKinematics();
+        InstalledAngularAcceleration = Acceleration;
+    };
+
     int32 Iter = 0;
+    // Reported when the iteration limit is reached: what was left unswept, and which adapters shortened the pieces.
+    float UnsweptSeconds = 0.f;
+    int32 SupportCuts = 0;
+    const ISpeedComponent* LastSupportCutter = nullptr;
+    TWeakObjectPtr<const UObject> LastEventBody, LastEventOther;
+    float LastEventTime = -1.f;
+    float LastEventNormalZ = 0.f;
+#if !UE_BUILD_SHIPPING
+    // Written only when the iteration limit is reached; never read by physics.
+    struct FAnsweredContact
+    {
+        TWeakObjectPtr<const USSubBody> Body;
+        TWeakObjectPtr<const UPrimitiveComponent> Other;
+        int32 Iteration = 0, Corner = INDEX_NONE;
+        uint64 Surface = 0, Feature = 0;
+        float Time = 0.f, TOI = 0.f;
+        FVector Point = FVector::ZeroVector, Normal = FVector::ZeroVector;
+        double SpeedBefore = 0.0, SpeedAfter = 0.0;
+        bool bIgnored = false;
+    };
+    TArray<FAnsweredContact, TInlineAllocator<32>> AnsweredContacts;
+    const auto SpeedAlongNormal = [](const USSubBody& Body, const SHitResult& Hit)
+    {
+        const ISpeedComponent* Owner = Body.GetParentComponent();
+        return Owner ? FVector::DotProduct(Owner->GetPhysVelocityAtPoint(Hit.ImpactPoint), Hit.ImpactNormal) : 0.0;
+    };
+#endif
+    int32 RefusedContacts = 0;
+    const bool bSkipContactsOfDestroyedBodies = CVarIAmSpeedSkipContactsOfDestroyedBodies.GetValueOnAnyThread() != 0;
+#if !UE_BUILD_SHIPPING
+    static std::atomic<int32> ReportedSkipSetting{INDEX_NONE};
+    if (const int32 Setting = bSkipContactsOfDestroyedBodies ? 1 : 0; ReportedSkipSetting.exchange(Setting, std::memory_order_relaxed) != Setting)
+        UE_LOG(LogTemp, Display, TEXT("[DestroyedBodySwitch] Frame=%u SkipContactsOfDestroyedBodies=%d"), Frame, Setting);
+#endif
+    bool bLastRefusedHadBody = false;
+    TWeakObjectPtr<const UObject> LastRefusedBody, LastRefusedOther;
 	while (TimePassed < Dt)
     {
         float Remaining = Dt - TimePassed;
+        if (AngularOwner)
+        {
+            const bool bOwnsAcceleration = InstalledAngularAcceleration.IsSet()
+                ? AngularOwner->GetPhysAngularAcceleration() == InstalledAngularAcceleration.GetValue()
+                : AngularForce.MatchesOpeningState(AngularOwner->GetKinematicState());
+            if (!bOwnsAcceleration || AngularOwner->IsFrozen() || AngularOwner->IsPhysicsSleeping() ||
+                AngularOwner->IsPrescribedMotion() || AngularOwner->GetPhysMaxAngularSpeed() != AngularForce.SpeedLimit ||
+                HasAngularSupport(*AngularOwner))
+            {
+                RestoreAngularAcceleration();
+                AngularOwner = nullptr;
+            }
+        }
         TUniquePtr<Speed::PreparationPrefix::FEffectScope> RsPrelude;
         if(TerminalRsCapture)RsPrelude.Reset(new Speed::PreparationPrefix::FEffectScope(Speed::PreparationPrefix::EEffect::BeginRsCaptureSweep));
 		if (Remaining <= CompletionTolerance&&!PhysicalStep.NativeConsumer)
@@ -2878,20 +3243,33 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		if (Iter >= MaxIter)
 		{
 			LastStepDiagnostics.bIterationLimitReached = true;
+			UnsweptSeconds = Remaining;
+            InstallAngularAcceleration(Remaining);
 			IntegrateAll(Remaining);
 			break;
 		}
+        if (AngularOwner && TimePassed == 0.f)
+        {
+            // Commit an opening interval for every collider before any live sweep.
+            Remaining = FMath::Min(Remaining, 1.f / 300.f);
+        }
 		++Iter;
 		LastStepDiagnostics.IterationCount = Iter;
 		// A material stop is a real temporal boundary just like a TOI. Never
 		// sweep a trajectory that decelerates past zero and reverses its slip.
+        const ISpeedComponent* SupportCutter = nullptr;
         for(const ISpeedComponent* Comp:SimulationWorld.GetOrderedAdapters())
             if(Comp)
             {
                 const float before=Remaining;const float actual=Comp->GetMaximumCanonicalSupportInterval(Remaining);
+                if(actual<before)SupportCutter=Comp;
                 Remaining=FMath::Min(Remaining,actual);
                 PhysicalStep.ObserveTerminalRsSupportInterval(Comp,before,actual);
             }
+
+        if(SupportCutter){++SupportCuts;LastSupportCutter=SupportCutter;}
+
+        InstallAngularAcceleration(Remaining);
 
         // ------------------------------------------------------------
 		// 2) Find every independent hit at the global earliest TOI. The
@@ -3115,6 +3493,22 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                     WorldFilter.Allowed=ResolvedPairs.CanResolve(Ctoi.PairKey,bEligibleExactReacquisition);
                 }
             }
+            // A body destroyed during the step stays registered until its end and still
+            // sweeps. Either nobody can answer its contact, or the other body answers it
+            // without finding anyone. Living bodies never find a destroyed one, so this
+            // hides none of their impacts. Selecting it would only repeat the same pass.
+            const bool bWithDestroyedBody = !WorldFilter.ResolverValid ||
+                Ctoi.Hit.SubBody.IsStale(true) || Ctoi.Hit.Component.IsStale(true);
+            if (bWithDestroyedBody && bSkipContactsOfDestroyedBodies)
+            {
+                WorldFilter.Allowed = false;
+#if !UE_BUILD_SHIPPING
+                static std::atomic<int32> ReportedSkips{0};
+                if (ReportedSkips.fetch_add(1, std::memory_order_relaxed) < 64)
+                    UE_LOG(LogTemp, Display, TEXT("[DestroyedBodyContact] Frame=%u Iteration=%d Answering=%s Time=%.9g Skipped=1"),
+                        Frame, Iter, *GetNameSafe(Ctoi.Resolver.Get()), TimePassed + Ctoi.TOI);
+#endif
+            }
             if (!WorldFilter.Allowed)
 			{
 #if !UE_BUILD_SHIPPING
@@ -3187,7 +3581,15 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 			bWillResolve ? EarliestTOI : Remaining, 0.0f, Remaining);
         PhysicalStep.FinishOrdinaryWorldSelection(MakeArrayView(EarliestHits),EarliestTOI,SubDelta,Remaining,TimePassed,Dt);
         const float TimeBeforeIntegration = TimePassed;
+#if !UE_BUILD_SHIPPING
+        bObserveSelectedWholeAdvance = FCanonicalFrameContext::PhysicsFramesPerSecond == 120u
+            && Iter == 1 && !bWillResolve && TimePassed == 0.f
+            && Remaining == Dt && SubDelta == Dt && SubDelta > 0.f;
+#endif
 		IntegrateAll(SubDelta,true,MakeArrayView(EarliestHits),Remaining);
+#if !UE_BUILD_SHIPPING
+        bObserveSelectedWholeAdvance = false;
+#endif
 #if !UE_BUILD_SHIPPING
 		if (bCaptureSolverEventTrace)
 		{
@@ -3224,6 +3626,10 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             PhysicalStep.ObserveOrdinaryResponseDecision(HitIndex,Hit,Resolver,bEligibleExactReacquisition,bResponseAllowed,ResolvedPairs);
             if (!bResponseAllowed)
 			{
+				++RefusedContacts;
+				bLastRefusedHadBody = Resolver != nullptr;
+				LastRefusedBody = Resolver;
+				LastRefusedOther = Hit.Hit.Component.Get();
 #if !UE_BUILD_SHIPPING
 				const int32 Generation = ResolvedPairs.GetGeneration(Hit.PairKey);
 				TraceEvent(TEXT("ResolveDecision"), Resolver ? TEXT("Filtered") : TEXT("Ineligible"),
@@ -3255,6 +3661,9 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 			USolidSubBody* RollingBodyB =
 				Cast<USolidSubBody>(Resolver->GetHit().SubBody.Get());
 
+#if !UE_BUILD_SHIPPING
+			const double AnsweredSpeedBefore = SpeedAlongNormal(*Resolver, Hit.Hit);
+#endif
 			const double ResolveStartSeconds = FPlatformTime::Seconds();
 #if WITH_DEV_AUTOMATION_TESTS
     Speed::Testing::ObserveCcdPose(this,Frame,Speed::Testing::ECcdPoseAuditStage::BeforeResolve,TimePassed,SubDelta);
@@ -3277,6 +3686,23 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 			LastStepDiagnostics.ResolveMilliseconds +=
 				(FPlatformTime::Seconds() - ResolveStartSeconds) * 1000.0;
 			++LastStepDiagnostics.ResolvedEventCount;
+			LastEventBody = Resolver;
+			LastEventOther = Hit.Hit.Component.Get();
+			LastEventTime = TimePassed;
+			LastEventNormalZ = static_cast<float>(Hit.Hit.ImpactNormal.Z);
+#if !UE_BUILD_SHIPPING
+			if (AnsweredContacts.Num() < 64)
+			{
+				FAnsweredContact& Answered = AnsweredContacts.AddDefaulted_GetRef();
+				Answered.Body = Resolver; Answered.Other = Hit.Hit.Component.Get();
+				Answered.Iteration = Iter; Answered.Corner = Hit.Hit.ContactFeatureIndexThis;
+				Answered.Surface = Hit.Hit.SurfaceId; Answered.Feature = Hit.Hit.FeatureId;
+				Answered.Time = TimePassed; Answered.TOI = Hit.Hit.TOI;
+				Answered.Point = Hit.Hit.ImpactPoint; Answered.Normal = Hit.Hit.ImpactNormal;
+				Answered.SpeedBefore = AnsweredSpeedBefore; Answered.SpeedAfter = SpeedAlongNormal(*Resolver, Hit.Hit);
+				Answered.bIgnored = bIgnored;
+			}
+#endif
             // A resolved exact time-zero vertex is an initial event, not a
             // repeat. Seed its identity only now, so a later positive return
             // can use an actual-time progress certificate; the legacy generation
@@ -3364,7 +3790,26 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             {
                 Speed::PreparedExecution::FOrdinaryOwnerProbePhaseScope probes(
                     Speed::PreparedExecution::ENativeOwnerProbePhase::FinalProjection,*Comp,Dt);
+#if !UE_BUILD_SHIPPING
+                const uint64 WatchId = StaticProjectionWatchFrame == Frame
+                    ? Comp->GetPublishedSimulationStableId() : 0u;
+                const bool bWatchProjection = WatchId != 0u &&
+                    (WatchId == StaticProjectionWatchFirst || WatchId == StaticProjectionWatchSecond);
+                const SKinematic BeforeProjection = bWatchProjection ? Comp->GetKinematicState() : SKinematic{};
+#endif
                 if(!PhysicalStep.DispatchNativeFinalOwner(*Comp,Dt,false))Comp->ProjectEstablishedStaticContacts(Dt);
+#if !UE_BUILD_SHIPPING
+                if (bWatchProjection)
+                {
+                    const SKinematic& AfterProjection = Comp->GetKinematicState();
+                    ++LastStepDiagnostics.SelectedStaticProjectionChecks;
+                    LastStepDiagnostics.bMovedDuringSelectedStaticProjection |=
+                        AfterProjection.Location != BeforeProjection.Location ||
+                        AfterProjection.Rotation != BeforeProjection.Rotation ||
+                        AfterProjection.Velocity != BeforeProjection.Velocity ||
+                        AfterProjection.AngularVelocity != BeforeProjection.AngularVelocity;
+                }
+#endif
                 probes.Returned();
             }
             PhysicalStep.EndNativeFinalOperation();
@@ -3444,14 +3889,31 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 	if (LastStepDiagnostics.bIterationLimitReached)
 	{
 		UE_LOG(LogTemp, Error,
-			TEXT("[SpeedSolverIterationLimit] Frame=%u Iterations=%d MaxIterations=%d ComponentSweeps=%d StaticQueries=%u AuthorityAttempts=%u ResolvedEvents=%d TimePassed=%.9g Dt=%.9g StepMs=%.6f"),
+			TEXT("[SpeedSolverIterationLimit] Frame=%u Iterations=%d MaxIterations=%d ComponentSweeps=%d StaticQueries=%u AuthorityAttempts=%u ResolvedEvents=%d TimePassed=%.9g Dt=%.9g StepMs=%.6f UnsweptMs=%.6f SupportCuts=%d LastSupportCutter=%llu LastEventBody=%s LastEventOther=%s LastEventTime=%.9g LastEventNormalZ=%.4f RefusedContacts=%d LastRefusedHadBody=%d LastRefusedBody=%s LastRefusedOther=%s"),
 			Frame, LastStepDiagnostics.IterationCount,
 			LastStepDiagnostics.MaximumIterationCount,
 			LastStepDiagnostics.ComponentSweepCount,
 			LastStepDiagnostics.StaticQueryCount,
 			LastStepDiagnostics.AuthorityAttemptCount,
 			LastStepDiagnostics.ResolvedEventCount,
-			TimePassed, Dt, LastStepDiagnostics.TotalMilliseconds);
+			TimePassed, Dt, LastStepDiagnostics.TotalMilliseconds,
+			UnsweptSeconds * 1000.f, SupportCuts,
+			static_cast<unsigned long long>(LastSupportCutter ? SimulationWorld.FindStableId(*LastSupportCutter) : 0),
+			*GetNameSafe(LastEventBody.Get()), *GetNameSafe(LastEventOther.Get()), LastEventTime, LastEventNormalZ,
+			RefusedContacts, bLastRefusedHadBody ? 1 : 0, *GetNameSafe(LastRefusedBody.Get()), *GetNameSafe(LastRefusedOther.Get()));
+#if !UE_BUILD_SHIPPING
+		for (const FAnsweredContact& Answered : AnsweredContacts)
+		{
+			const USSubBody* Body = Answered.Body.Get();
+			const UPrimitiveComponent* Other = Answered.Other.Get();
+			UE_LOG(LogTemp, Error, TEXT("[SpeedSolverIterationContact] Frame=%u Iteration=%d Body=%s.%s Other=%s.%s Corner=%d Surface=%llu Feature=%llu Time=%.9g TOI=%.9g Point=%s Normal=(%.6f,%.6f,%.6f) SpeedBefore=%.6g SpeedAfter=%.6g Ignored=%d"),
+				Frame, Answered.Iteration, Body ? *GetNameSafe(Body->GetOwner()) : TEXT("None"), *GetNameSafe(Body),
+				Other ? *GetNameSafe(Other->GetOwner()) : TEXT("None"), *GetNameSafe(Other), Answered.Corner,
+				static_cast<unsigned long long>(Answered.Surface), static_cast<unsigned long long>(Answered.Feature),
+				Answered.Time, Answered.TOI, *Answered.Point.ToString(), Answered.Normal.X, Answered.Normal.Y, Answered.Normal.Z,
+				Answered.SpeedBefore, Answered.SpeedAfter, Answered.bIgnored ? 1 : 0);
+		}
+#endif
 	}
 }
 

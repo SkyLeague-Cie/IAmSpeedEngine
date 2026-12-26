@@ -1,6 +1,7 @@
 #include "SpeedPhysicsSimulation.h"
 #include "IAmSpeed/World/Collision/NativePreparationPrefix.h"
 #include "NativeCanonicalFrameStream.h"
+#include "IAmSpeed/Base/CanonicalAngularPreparation.h"
 #include "ReplayPhysicalFrameScope.h"
 #include "ReplayLifecycleBoundary.h"
 #include "Engine/World.h"
@@ -393,6 +394,13 @@ TSharedPtr<ISimulationPresentationProducer, ESPMode::ThreadSafe> ASpeedPhysicsSi
 	Binding.OwnerStableId = SpeedWorldSubsystem->GetSimulationStableId(OwnerComponent);
 	Binding.TargetStableId = TargetComponent ? SpeedWorldSubsystem->GetSimulationStableId(*TargetComponent) : 0;
 	Binding.FirstFrame = CanonicalNumFrame;
+	if (bOwnedLane && Speed::CanonicalFrameDriver::IsEnabled() &&
+		!Speed::CanonicalFrameDriver::IsFastSimulationEnabled() &&
+		EngineFPS == FCanonicalFrameContext::PhysicsFramesPerSecond &&
+		RealDeltaTime == FCanonicalFrameContext::CanonicalPhysicalDeltaTime)
+	{
+		Binding.CanonicalPhysicsRateHz = FCanonicalFrameContext::PhysicsFramesPerSecond;
+	}
     ProbeOwner=Binding.OwnerStableId;ProbeTarget=Binding.TargetStableId;
 	if (!Binding.OwnerStableId || (TargetComponent && !Binding.TargetStableId) || Binding.OwnerStableId == Binding.TargetStableId)
 		return Refuse(__LINE__);
@@ -1680,6 +1688,9 @@ bool ASpeedPhysicsSimulation::StepCanonicalFrame(const FCanonicalFrameContext& C
 			const auto Installed = InputSessionRegistry->ReadInstalled();
             if (!Installed || !SpeedWorldSubsystem->InstallCanonicalInputs(*Installed))
                 throw std::runtime_error("canonical input installation rejected");
+            // A GT resume can permit Work after the boundary serviced a pause.
+            // Installed input is live again even if the registry version is unchanged.
+            bInputNeutralizedDuringPause = false;
             {
                 Speed::PreparationPrefix::FEffectScope effect(Speed::PreparationPrefix::EEffect::BeginInputRegistry);
                 const bool begun=InputSessionRegistry->BeginAll();effect.Returned(begun,begun);
@@ -1759,6 +1770,8 @@ bool ASpeedPhysicsSimulation::StepCanonicalFrame(const FCanonicalFrameContext& C
 #endif
 		IAMSPEED_FRAME_PHASE(Prepare);
 		ExceptionStage = TEXT("WorldPrepare");
+        Speed::FCanonicalAngularPreparation AngularPreparation(
+            SpeedWorldSubsystem, Context.NumFrame, Context.PhysicalDeltaTime);
         {
             Speed::PreparationPrefix::FEffectScope effect(Speed::PreparationPrefix::EEffect::PrepareWorld);
 #if !UE_BUILD_SHIPPING
@@ -1880,12 +1893,13 @@ bool ASpeedPhysicsSimulation::StepCanonicalFrame(const FCanonicalFrameContext& C
             {
                 if (bProducerReturned) OwnedCamera->MarkReturned();
                 OwnedCamera.Reset();
-            });
+            }, &SnapshotBuffer);
         OwnedPhases.Mark(Speed::OwnedFrameAudit::ECanonicalEdge::Presentation);
 #else
         const bool bInputComplete = Speed::FrameParallel::ProduceFramePresentationWithOwnerValidation(
             Snapshot, Producers, ParallelPresentationSettings.bParallelCamera ? ParallelPresentationSettings.LaneLimit : 1,
-            bHasInputSessions, [&] { return !bHasInputSessions || InputSessionRegistry->ValidateComplete(); });
+            bHasInputSessions, [&] { return !bHasInputSessions || InputSessionRegistry->ValidateComplete(); },
+            &SnapshotBuffer);
 #endif
 		ExceptionStage = TEXT("InputValidateComplete");
 		if (!bInputComplete)
@@ -1974,7 +1988,7 @@ bool ASpeedPhysicsSimulation::StepCanonicalFrame(const FCanonicalFrameContext& C
 #endif
 		// Optional replay observes only the successful full commit. Failure retires
 		// recording, never the live physics step or its canonical hash.
-		ServiceReplayCapture(Snapshot);
+		ServiceReplayCapture(Snapshot, Context.PhysicalDeltaTime);
 #if WITH_DEV_AUTOMATION_TESTS
     OwnedPhases.Mark(Speed::OwnedFrameAudit::ECanonicalEdge::PostCommit);
 #endif
@@ -2267,7 +2281,7 @@ bool ASpeedPhysicsSimulation::TryReplaceReplaySink(const ISimulationReplaySink* 
     return true; // Replacement retains the old sink until after lock release.
 }
 
-void ASpeedPhysicsSimulation::ServiceReplayCapture(const FSimulationSnapshot& Snapshot) noexcept
+void ASpeedPhysicsSimulation::ServiceReplayCapture(const FSimulationSnapshot& Snapshot, float PhysicalStepSeconds) noexcept
 {
     if (!bReplayCaptureRequested.Load()) return;
     TSharedPtr<ISimulationReplaySink, ESPMode::ThreadSafe> Sink;
@@ -2282,6 +2296,7 @@ void ASpeedPhysicsSimulation::ServiceReplayCapture(const FSimulationSnapshot& Sn
         if (SpeedWorldSubsystem->CaptureReplayStateFields(Frame.Records,UnsupportedStableId))
         {
             Frame.Snapshot=Snapshot;
+            Frame.PhysicalStepSeconds=PhysicalStepSeconds;
             Frame.Snapshot.PublicationSerial=SnapshotBuffer.PublishedSerial();
             Sink->Consume(MoveTemp(Frame));
             return;

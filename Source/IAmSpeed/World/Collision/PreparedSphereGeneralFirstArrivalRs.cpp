@@ -2525,7 +2525,7 @@ bool FReferenceSphereGeneralFirstArrivalRs::TryEvaluateImpl(FReferenceSphereStri
                             observed.SeamPreClear,observed.SeamPreClearUsed);
                     if((observed.Later||observed.Broad||observed.HighPrefixOnly||observed.SeamRs)&&spatial&&broadSpatial.Attempts)
                     {
-                        UE_LOG(LogTemp,Display,TEXT("[NativeSphereC2BroadSpatial] Frame=%u Provider=695 Attempts=%u Excluded=%u PrunedChildren=%u Status=%u Failure=%u SpatialCells=%u Later=%d"),
+                        UE_LOG(LogTemp,Display,TEXT("[NativeSphereC2BroadSpatial] Frame=%u Provider=695 Attempts=%u Excluded=%u PrunedChildren=%u Status=%u Failure=%u SpatialCells=%llu Later=%d"),
                             native->FrameClock.OwnerLocalFrame,broadSpatial.Attempts,broadSpatial.Excluded,
                             broadSpatial.PrunedChildren,uint32(out.Status),uint32(out.Failure),out.SpatialVisitedCells,int32(observed.Later));
                     }

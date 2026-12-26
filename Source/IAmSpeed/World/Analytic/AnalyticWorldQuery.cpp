@@ -30,6 +30,9 @@
 namespace
 {
 #if PLATFORM_WINDOWS && defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__) && !defined(_M_ARM64EC)
+TAutoConsoleVariable<int32> CVarTensorSphereDiagonalBounds(
+    TEXT("p.IAmSpeed.AnalyticWorld.TensorSphereDiagonalBounds"), 0,
+    TEXT("Prove both direct Tensor sphere triangle bounds from their shared diagonal. Startup1 prepares admissible providers and runtime0 keeps the stock tests."));
 TAutoConsoleVariable<int32> CVarTensorCollarNodeActive(
     TEXT("p.IAmSpeed.AnalyticWorld.TensorCollarNodeActive"),1,
     TEXT("Experimental four-collar moving wheel-Sphere node filter; supported Win64/MSVC Development/Shipping. Startup1 prepares; runtime0 retains native. Default1 on supported Win64/MSVC, computed CP theorem UNKNOWN."));
@@ -435,7 +438,8 @@ FWorldQueryService::FWorldQueryService(const FAnalyticWorldData& InWorld,
     bPreparePrefix=CVarTensorPanelPrefixBoundsActive.GetValueOnAnyThread()==1;
     bPrepareGeneric=CVarTensorGenericCellStripBounds.GetValueOnAnyThread()==1;
 #endif
-    TensorCellObliqueIndex=Private::BuildTensorCellObliqueIndex(World,bPreparePrefix,bPrepareGeneric,bPrepareCollarSphere);
+    const bool bPrepareSphereDiagonal = CVarTensorSphereDiagonalBounds.GetValueOnAnyThread() == 1;
+    TensorCellObliqueIndex=Private::BuildTensorCellObliqueIndex(World,bPreparePrefix,bPrepareGeneric,bPrepareCollarSphere,bPrepareSphereDiagonal);
     if(bPrepareCollarSphere)
         UE_LOG(LogTemp,Display,TEXT("[TensorCollarSphereNodeStartup] NodeRequested=1 NodeProviders=%d WorldHash=%016llx CPTheorem=UNKNOWN"),
             TensorCellObliqueIndex?TensorCellObliqueIndex->CollarSphereNodes.Num():0,uint64(World.SourceHash));
@@ -3724,6 +3728,10 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 #endif
 #if PLATFORM_WINDOWS && defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__) && !defined(_M_ARM64EC)
     const Private::FTensorCellObliqueIndex* LegacyObliqueIndex=CellObliqueIndex;
+    const bool bSphereDiagonalBinding = CellObliqueIndex && CellObliqueIndex->bUseSphereDiagonalBounds;
+    if (bSphereDiagonalBinding) LegacyObliqueIndex = CellObliqueIndex->LegacyAlias;
+    const bool bUseSphereDiagonalBounds = bSphereDiagonalBinding && Query.Shape == EQueryShape::Sphere &&
+        Private::TensorSphereDiagonalBounds::IsBoundedQuery(QueryBounds);
 #if !UE_BUILD_SHIPPING
     const auto* GenericProvider=CellObliqueIndex ? CellObliqueIndex->GenericBinding : nullptr;
     const auto* GenericContext=CellObliqueIndex ? CellObliqueIndex->GenericQuery : nullptr;
@@ -3777,6 +3785,10 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
         if(GenericProvider && GenericContext && GenericProvider->Supports.IsValidIndex(CellIndex) &&
             Private::TensorGenericCellStripBounds::IsMiss(GenericProvider->Supports[CellIndex],*GenericContext))return;
 #endif
+#if PLATFORM_WINDOWS && defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__) && !defined(_M_ARM64EC)
+        const bool bSkipTriangleBounds = bUseSphereDiagonalBounds &&
+            Private::TensorSphereDiagonalBounds::ProvesBothTriangles(Cell, QueryBounds);
+#endif
 		const FVector2d ParameterCorners[4] = {
 			FVector2d(Cell.MinimumU, Cell.MinimumV),
 			FVector2d(Cell.MinimumU, Cell.MaximumV),
@@ -3790,6 +3802,21 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 				const int32 SourceCorner = CornerIndices[TriangleIndex][Corner];
 				TriangleVertices[Corner] = Cell.Corners[SourceCorner];
 			}
+#if PLATFORM_WINDOWS && defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__) && !defined(_M_ARM64EC)
+			FBox3d TriangleBounds;
+			if (Query.Shape != EQueryShape::Sphere || !bSkipTriangleBounds)
+			{
+				TriangleBounds = FBox3d(EForceInit::ForceInit);
+				for (const FVector3d& Vertex : TriangleVertices)
+				{
+					TriangleBounds += Vertex;
+				}
+				if (!TriangleBounds.ExpandBy(Cell.MaximumErrorCm).Intersect(QueryBounds))
+				{
+					continue;
+				}
+			}
+#else
 			FBox3d TriangleBounds(EForceInit::ForceInit);
 			for (const FVector3d& Vertex : TriangleVertices)
 			{
@@ -3799,6 +3826,7 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 			{
 				continue;
 			}
+#endif
 			FWorldHit Candidate;
 			if (Query.Shape == EQueryShape::Box)
 			{
@@ -5041,6 +5069,9 @@ FWorldHit FWorldQueryService::SweepDetailed(
             GenericIndex=TensorCellObliqueIndex->GenericIndex.Get();
 #endif
 #if PLATFORM_WINDOWS && defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__) && !defined(_M_ARM64EC)
+        const bool bUseSphereDiagonalBounds = Query.Shape == EQueryShape::Sphere && TensorCellObliqueIndex &&
+            !TensorCellObliqueIndex->SphereDiagonalProviders.IsEmpty() &&
+            CVarTensorSphereDiagonalBounds.GetValueOnAnyThread() == 1;
         const bool UseCollarSphere=CVarTensorCollarNodeActive.GetValueOnAnyThread()==1&&
             TensorCellObliqueIndex&&!TensorCellObliqueIndex->CollarSphereNodes.IsEmpty();
         bool CollarSphereQueryKnown=false;
@@ -5072,6 +5103,10 @@ FWorldHit FWorldQueryService::SweepDetailed(
                 CellObliqueIndex=TensorCellObliqueIndex->Find(World,Patch);
 #endif
 #if PLATFORM_WINDOWS && defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__) && !defined(_M_ARM64EC)
+            // The provider loop always passes a member of the immutable world patch array.
+            const bool bSphereDiagonalBounds = bUseSphereDiagonalBounds &&
+                TensorCellObliqueIndex->SphereDiagonalProviders[static_cast<int32>(
+                    &Patch - World.TensorBezierPatches.GetData())] != 0;
             TOptional<Private::TensorCollarSphereNodeBounds::FScopedBinding> CollarSphereScope;
             if(UseCollarSphere&&Private::TensorCollarSphereNodeBounds::Selected(Patch))
                 for(const auto& P:TensorCellObliqueIndex->CollarSphereNodes)
@@ -5108,6 +5143,7 @@ FWorldHit FWorldQueryService::SweepDetailed(
                             // Local non-owning binding; no shared mutable query cache or public ABI.
                             Private::FTensorCellObliqueIndex Binding;
                             Binding.LegacyAlias=CellObliqueIndex;
+                            Binding.bUseSphereDiagonalBounds=bSphereDiagonalBounds;
                             Binding.GenericBinding=Provider;
                             Binding.GenericQuery=&GenericQuery.GetValue();
                             return SweepTensorBezier(Query,QueryBounds,Patch,CurrentMaximumSearchTime(),Selection,&Binding);
@@ -5115,10 +5151,16 @@ FWorldHit FWorldQueryService::SweepDetailed(
                     }
                 }
 #endif
+#if PLATFORM_WINDOWS && defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__) && !defined(_M_ARM64EC)
+                const auto* DiagonalBinding = bSphereDiagonalBounds
+                    ? (CellObliqueIndex ? CellObliqueIndex->SphereDiagonalLegacyBinding.Get()
+                                       : TensorCellObliqueIndex.Get())
+                    : nullptr;
+#endif
                 return SweepTensorBezier(
                     Query, QueryBounds, Patch, CurrentMaximumSearchTime(), Selection
 #if PLATFORM_WINDOWS && defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__) && !defined(_M_ARM64EC)
-                    , CellObliqueIndex
+                    , DiagonalBinding ? DiagonalBinding : CellObliqueIndex
 #endif
                     );
             }();

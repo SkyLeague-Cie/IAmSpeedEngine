@@ -8,6 +8,7 @@
 #include "ChaosVehicleWheel.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "PhysicsEngine/PhysicsSettings.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTLS.h"
 #include "Misc/AutomationTest.h"
@@ -82,6 +83,10 @@ bool FIAmSpeedProducedInputWorkerOrderTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("fixture setup runs on game thread"), IsInGameThread())) return false;
 	const uint32 FixtureThreadId = FPlatformTLS::GetCurrentThreadId();
 	constexpr uint32 FrameCount = 5;
+	constexpr uint32 ExpectedStepBits = 0x3C088889u; // float(1/120), independent of the configured default.
+	const float ConfiguredStep = UPhysicsSettings::Get()->AsyncFixedTimeStepSize;
+	uint32 ConfiguredStepBits = 0;
+	FMemory::Memcpy(&ConfiguredStepBits, &ConfiguredStep, sizeof(ConfiguredStepBits));
 	const int32 TargetThrottle[FrameCount] = {0, 255, 255, 128, 128};
 	const int32 PhysicalThrottle[FrameCount] = {0, 255, 255, 128, 128}; // Exact Test values; no component filter.
 	const auto Options = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false)
@@ -177,6 +182,7 @@ bool FIAmSpeedProducedInputWorkerOrderTest::RunTest(const FString& Parameters)
 
 	struct FCompletedFrame { bool bGlobal = false; uint64 GlobalFrame = 0; uint64 GlobalSerial = 0;
 		uint64 InputSerial = 0; int32 Target = 0; int32 Physical = 0; uint32 LocalFrame = 0;
+		uint64 NativeStepFrame = 0; uint32 NativeStepBits = 0; double NativeStepMilliseconds = 0.0;
 		uint16 CountdownBefore = 0; uint16 CountdownAfter = 0;
 		bool bCountdownStartedBefore = false; bool bCountdownStartedAfter = false;
 		bool bCanMoveBefore = false; bool bCanMoveAfter = false;
@@ -198,6 +204,11 @@ bool FIAmSpeedProducedInputWorkerOrderTest::RunTest(const FString& Parameters)
 		Result.bCountdownStartedBefore = Component->CountdownHasStarted();
 		Result.bCanMoveBefore = Component->CanMove();
 		if (!Driver->RunCanonicalFrames(1)) { bFailed = true; return ESimulationWorkerResult::Failed; }
+		const auto& NativeStep = Bridge->GetLastStepDiagnostics();
+		Result.NativeStepFrame = NativeStep.Frame;
+		Result.NativeStepMilliseconds = NativeStep.PhysicalDeltaTimeMilliseconds;
+		const float NativeStepSeconds = float(Result.NativeStepMilliseconds / 1000.0);
+		FMemory::Memcpy(&Result.NativeStepBits, &NativeStepSeconds, sizeof(Result.NativeStepBits));
 		FSimulationSnapshot Global;
 		Result.bGlobal = Driver->ReadLatestSimulationSnapshot(Global);
 		Result.GlobalFrame = Global.NumFrame; Result.GlobalSerial = Global.PublicationSerial;
@@ -228,6 +239,12 @@ bool FIAmSpeedProducedInputWorkerOrderTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("one producer request per canonical frame"), Counted->Calls, FrameCount);
 	TestEqual(TEXT("four ordered witnesses per frame"), Witnesses.Num(), int32(FrameCount * 4));
 	if (Steps != FrameCount || Witnesses.Num() != FrameCount * 4) return false;
+	TestEqual(TEXT("default project physics cadence is 120 Hz"), ConfiguredStepBits, ExpectedStepBits);
+	const double FirstTwoMilliseconds = Completed[0].NativeStepMilliseconds + Completed[1].NativeStepMilliseconds;
+	TestTrue(TEXT("two real commits cover one sixtieth of a second"),
+		FMath::Abs(FirstTwoMilliseconds - (1000.0 / 60.0)) < 0.00001);
+	AddInfo(FString::Printf(TEXT("[SLDefaultCadence120] ConfigBits=%08X FirstNativeBits=%08X TwoNativeStepsMs=%.9f CommitCount=%u"),
+		ConfiguredStepBits, Completed[0].NativeStepBits, FirstTwoMilliseconds, Steps));
 	for (uint32 C = 0; C < FrameCount; ++C)
 	{
 		const FString Label = FString::Printf(TEXT("C%u"), C);
@@ -247,6 +264,8 @@ bool FIAmSpeedProducedInputWorkerOrderTest::RunTest(const FString& Parameters)
 				TestEqual(Label + TEXT(" local origin from real prepare"), Seen.LocalFrame, C + 1);
 		}
 		const auto& Result = Completed[C];
+		TestEqual(Label + TEXT(" native solve used this commit ordinal"), Result.NativeStepFrame, uint64(C));
+		TestEqual(Label + TEXT(" native solver consumed 120 Hz step"), Result.NativeStepBits, ExpectedStepBits);
 		TestTrue(Label + TEXT(" global snapshot committed"), Result.bGlobal);
 		TestEqual(Label + TEXT(" global frame"), Result.GlobalFrame, uint64(C));
 		TestEqual(Label + TEXT(" global serial"), Result.GlobalSerial, uint64(C + 1));

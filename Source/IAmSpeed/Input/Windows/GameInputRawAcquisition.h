@@ -70,7 +70,7 @@ public:
         FGameInputDesktopSource::FPreparation DesktopPrepared;
         if(Desktop)
         {
-            DesktopPrepared=Desktop->Prepare(DesktopNeedsFresh||Journal->NeedsFreshResume());
+            DesktopPrepared=Desktop->Prepare(DesktopNeedsFresh||Journal->NeedsFreshResume(),Journal->KeyboardCaptured());
             auto Candidate=DesktopPrepared.Prepared?DesktopPrepared.Prepared->Inspect():LastDesktopPublication;
             if(DesktopPrepared.Status==FGameInputDesktopSource::EStatus::Unavailable
                 ||DesktopPrepared.Status==FGameInputDesktopSource::EStatus::Rejected)Candidate.reset();

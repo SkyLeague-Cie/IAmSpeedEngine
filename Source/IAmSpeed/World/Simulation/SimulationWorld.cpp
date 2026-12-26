@@ -8,6 +8,7 @@
 #include "SimulationActorDiagnostics.h"
 
 #include "IAmSpeed/Components/ISpeedComponent.h"
+#include "IAmSpeed/Components/SpeedWheeledComponent.h"
 #include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/BoxSubBody.h"
 #include <type_traits>
@@ -180,6 +181,17 @@ namespace Speed
 	{
 		const uint64 StableId = FindStableId(Adapter);
 		const int32 Removed = Adapters.Remove(&Adapter);
+		if (Removed > 0)
+		{
+			if (auto* Victim = Adapter.AsWheeledPhysicsComponent())
+			{
+				// Clear references before the registered victim loses its ID.
+				Victim->ResetCarBumpCooldown();
+				for (ISpeedComponent* Remaining : Adapters)
+					if (auto* Car = Remaining ? Remaining->AsWheeledPhysicsComponent() : nullptr)
+						Car->ForgetCarBumpVictim(*Victim);
+			}
+		}
 		StableIds.Remove(&Adapter);
 		AdaptersByStableId.Remove(StableId);
 		Adapter.PublishedSimulationStableId.Store(0);

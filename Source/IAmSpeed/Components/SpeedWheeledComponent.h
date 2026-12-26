@@ -179,6 +179,7 @@ public:
     bool IsCarBumpInCooldown(const USpeedWheeledComponent& Victim) const;
     bool TryBeginCarBump(USpeedWheeledComponent& Victim);
     void ResetCarBumpCooldown();
+    void ForgetCarBumpVictim(const USpeedWheeledComponent& Victim);
     void AppendSimulationSnapshot(TArray<uint8>& OutPayload) const override;
     bool CanRestoreSimulationSnapshot(TConstArrayView<uint8> Payload) const override;
     void RestoreSimulationSnapshotPayload(TConstArrayView<uint8> Payload) override;
@@ -256,6 +257,7 @@ public:
 	bool LeftWheelsAreOnGround() const;
 	bool RightWheelsAreOnGround() const;
 	unsigned char NumWheelsOnGround() const;
+	bool HasPendingWheelContacts() const { return !GetPendingWheelContacts().IsEmpty(); }
 	const TArray<TObjectPtr<USWheelSubBody>>& GetWheelSubBodies() const override;
 	// update wheel position, angular velocity etc. in Game Thread
 	virtual void UpdateWheelVisuals();
@@ -479,6 +481,12 @@ public:
     // Zero preserves the pre-existing law; set only at an unadmitted/reset boundary.
     UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly, meta = (ClampMin = "0", ClampMax = "1"))
     int32 RocketSimGroundHandlingVersion = 0;
+	// Per car: turn a step driven on the wheels at the angular velocity of its end. See p.IAmSpeed.WheelFrame.GroundTurnAtEndOfStepRate.
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
+	bool bGroundTurnAtEndOfStepRate = false;
+	// Per car: apply the reference ground forces where the suspension axis meets the ground. See p.IAmSpeed.WheelFrame.GroundForceContactAlongSuspension.
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
+	bool bGroundForceContactAlongSuspension = false;
     void ConfigureRocketSimGroundHandlingDefaults();
     // Derived gameplay owners expose their recorded raw boost request and actual fuel.
     virtual bool HasBoostThrottleForRocketSimGroundHandling() const { return false; }

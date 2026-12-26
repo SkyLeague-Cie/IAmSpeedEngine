@@ -9,7 +9,7 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
-#include <GameInput.h>
+#include <MicrosoftGameInput/GameInput.h>
 #include <wrl/client.h>
 #include <functional>
 #include <memory>

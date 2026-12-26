@@ -38,11 +38,59 @@
 
 DEFINE_LOG_CATEGORY(SphereSubBodyLog);
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedAerialShotSpinCapCompensation(
+    TEXT("p.IAmSpeed.Collision.AerialShotSpinCapCompensation"), 0,
+    TEXT("1: re-solve the Aerial car/ball impulse for zero slip after the angular speed limits.\n")
+    TEXT("0 (default): keep the coupled impulse; the angular limits are only applied afterwards.\n")
+    TEXT("2: like 1, faded out before the friction limit.\n")
+    TEXT("Startup-only: server and clients must use the same value."),
+    ECVF_ReadOnly);
+
+bool Speed::CarBallContact::IsSpinCapCompensationEnabled()
+{
+    return CVarIAmSpeedAerialShotSpinCapCompensation.GetValueOnAnyThread() != 0;
+}
+
+double Speed::CarBallContact::SpinCapConeFadeShare()
+{
+    return CVarIAmSpeedAerialShotSpinCapCompensation.GetValueOnAnyThread() == 2 ? 0.5 : 0.0;
+}
+
+static TAutoConsoleVariable<int32> CVarIAmSpeedAerialShotCorrectionFade(
+    TEXT("p.IAmSpeed.Collision.AerialShotCorrectionFade"), 1,
+    TEXT("0: the Aerial car/ball correction starts at once at 200 cm/s and stops at once at the sticking limit.\n")
+    TEXT("1 (default): it fades in and out there, and where the spin compensation starts.\n")
+    TEXT("Startup-only: server and clients must use the same value."),
+    ECVF_ReadOnly);
+
+bool Speed::CarBallContact::IsAerialShotCorrectionFadeEnabled()
+{
+    return CVarIAmSpeedAerialShotCorrectionFade.GetValueOnAnyThread() != 0;
+}
+
+static TAutoConsoleVariable<int32> CVarIAmSpeedAerialShotSlipFriction(
+    TEXT("p.IAmSpeed.Collision.AerialShotSlipFriction"), 0,
+    TEXT("0 (default): Aerial car/ball friction acts in the whole contact plane, with the spin compensation and the correction.\n")
+    TEXT("1: it acts only along the initial slip direction, as in Rocket League; no spin compensation, no correction.\n")
+    TEXT("Startup-only: server and clients must use the same value."),
+    ECVF_ReadOnly);
+
+bool Speed::CarBallContact::IsAerialShotSlipFrictionEnabled()
+{
+    return CVarIAmSpeedAerialShotSlipFriction.GetValueOnAnyThread() != 0;
+}
+
 namespace
 {
 	TAutoConsoleVariable<int32> CVarIAmSpeedSphereWorldProjection(
 		TEXT("p.IAmSpeed.Collision.SphereWorldProjection"), 1,
 		TEXT("Enforces positional sphere/world-static non-penetration."));
+	TAutoConsoleVariable<int32> CVarIAmSpeedSphereCurvedProjectionKeepsVelocity(
+		TEXT("p.IAmSpeed.Collision.SphereCurvedProjectionKeepsVelocity"), 1,
+		TEXT("1: on a curved static surface, the sphere projection corrects only the position. ")
+		TEXT("The next swept contact owns the velocity change, with its restitution. ")
+		TEXT("0: the projection also removes the inward velocity. Must match on every simulating peer."),
+		ECVF_Default);
 	TAutoConsoleVariable<int32> CVarIAmSpeedSphereBoxProjection(
 		TEXT("p.IAmSpeed.Collision.SphereBoxProjection"), 1,
 		TEXT("Enforces positional sphere/box non-penetration."));
@@ -823,7 +871,16 @@ void USphereSubBody::ResolveHitVsBox(UBoxSubBody& OtherBox, const float& delta, 
 
     if (ok)
     {
-        if (bAerialContact && ParentComponent && OtherBox.GetParentComponent())
+        const bool bSlipFriction = bAerialContact && Speed::CarBallContact::IsAerialShotSlipFrictionEnabled();
+        if (bSlipFriction && Speed::CarBallContact::SlipDirectionFriction(
+            ImpulseBoxKS, OtherBox.GetMass(), OtherBox.ComputeWorldInvInertiaTensor(),
+            ImpulseSphereKS, GetMass(), ComputeWorldInvInertiaTensor(),
+            CurrentHit.ImpactPoint, CurrentHit.ImpactNormal, MixedRestitution, MixedFriction, ImpThis))
+        {
+            ImpOther = -ImpThis;
+        }
+        if (!bSlipFriction && bAerialContact && Speed::CarBallContact::IsSpinCapCompensationEnabled() &&
+            ParentComponent && OtherBox.GetParentComponent())
         {
             Speed::CarBallContact::FCapAware576Diagnostic Diagnostic;
             if (Speed::CarBallContact::CapAwareFullStick576(
@@ -1368,7 +1425,9 @@ bool USphereSubBody::ProjectOutOfWorldStatic()
         Center = ProjectedCenter;
         const float InwardSpeed = FVector::DotProduct(
             CorrectedVelocity, ProjectionNormal);
-        if (InwardSpeed < 0.0f)
+        const bool bSweptContactOwnsVelocity = bVariableAnalyticNormal &&
+            CVarIAmSpeedSphereCurvedProjectionKeepsVelocity.GetValueOnAnyThread() != 0;
+        if (InwardSpeed < 0.0f && !bSweptContactOwnsVelocity)
         {
             CorrectedVelocity -= InwardSpeed * ProjectionNormal;
         }
@@ -1579,6 +1638,13 @@ bool USphereSubBody::ShouldMaintainSphereBoxContact(
 
 bool USphereSubBody::ShouldSkipBoxSweep(const UBoxSubBody& Box) const
 {
+	// The box resolves sphere-box pairs first and can consume the pair for
+	// this frame without changing the sphere's own ignored-component list.
+	if (Box.USSubBody::ComponentHasBeenIgnored(*this))
+	{
+		return true;
+	}
+
 	UWorld* World = GetWorld();
 	const USpeedWorldSubsystem* SpeedWorld = World
 		? World->GetSubsystem<USpeedWorldSubsystem>()

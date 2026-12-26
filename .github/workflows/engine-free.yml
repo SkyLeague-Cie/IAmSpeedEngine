@@ -1,0 +1,38 @@
+name: IAmSpeed engine-free tests
+
+# This repository is public. Every job here runs on GitHub's own machines, with a read-only token and no secret.
+# Never add a self-hosted runner: an outside pull request can edit this file. The Unreal build and the native
+# tests run in the private game repository, on the exact commit it pins.
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'codex/common-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-free-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  engine-free:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the test runner itself
+        run: python3 -I -B Tests/test_run_engine_free.py
+      - name: Run every listed engine-free test
+        run: python3 -I -B Tests/RunEngineFree.py --compiler g++-13 --out "$RUNNER_TEMP/engine-free"
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-free-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/engine-free/**/*.log
+          if-no-files-found: warn

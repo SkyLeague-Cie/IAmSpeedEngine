@@ -52,10 +52,16 @@ private:
     {
         std::lock_guard<std::mutex> Lock(Gate);
         if (Closed || Frame < MinimumFrame || Frame == UINT64_MAX) return false;
-        if (!Queue.empty() && Queue.front()->Address.ActivationFrame < Frame) return false;
+        // Submit learns the current frame from the first freeze. Entries queued
+        // before that may be older than it: skip them, as Submit does afterwards.
+        while (!Queue.empty() && Queue.front()->Address.ActivationFrame < Frame)
+        {
+            if (HasFrozen) return false;
+            Queue.pop_front();
+        }
         if (!Queue.empty() && Queue.front()->Address.ActivationFrame == Frame)
         { Packet = Queue.front(); Queue.pop_front(); }
-        MinimumFrame = Frame + 1;
+        MinimumFrame = Frame + 1; HasFrozen = true;
         return true;
     }
     const std::uint64_t Producer, Epoch;
@@ -63,7 +69,7 @@ private:
     std::deque<std::shared_ptr<const FPacket>> Queue;
     FFrameNumber MinimumFrame = 0, LastSource = 0, LastActivation = 0;
     const std::size_t Capacity;
-    bool HasAccepted = false, Closed = false;
+    bool HasAccepted = false, Closed = false, HasFrozen = false;
 };
 
 template<class TWirePayload> struct TLegacyRemotePreSlewSnapshot

@@ -29,7 +29,7 @@ class IAMSPEED_API ASpeedCar : public AWheeledVehiclePawn
 	/** Cast pointer to the Chaos Vehicle movement component */
 	TObjectPtr<USpeedWheeledComponent> SpeedWheeledComponent;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = Camera, meta = (AllowPrivateAccess = "true"))
-	USpeedArmComponent* CameraArm;
+	TObjectPtr<USpeedArmComponent> CameraArm;
 public:
 	ASpeedCar(const FObjectInitializer& ObjectInitializer);
 	USpeedArmComponent* GetSpeedCameraArm() const { return CameraArm; }

@@ -12,6 +12,7 @@ struct IAMSPEED_API FSpeedCarCameraArmParameters
     bool bRotationLag = true;
     float SupersonicSpeed = 2200.0f;
     FSpeedCarCameraAimSettings Aim;
+    bool bManualSwivel120Hz = false;
 };
 
 struct IAMSPEED_API FSpeedCarCameraFrameInput
