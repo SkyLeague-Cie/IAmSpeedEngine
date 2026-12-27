@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "IAmSpeed/Base/Kinematic.h"
+#include "IAmSpeed/Base/SUtils.h"
 #include <cfloat>
 
 // The bounded Aerial full-stick solve, including the existing angular limits.
@@ -16,10 +17,24 @@ double SpinCapConeFadeShare();
 bool IsAerialShotCorrectionFadeEnabled();
 // p.IAmSpeed.Collision.AerialShotSlipFriction: friction only along the initial slip direction, without compensation or correction.
 bool IsAerialShotSlipFrictionEnabled();
+// p.IAmSpeed.Collision.CarBallContactGapCm: distance at which the ball meets a car hitbox, 0 for every other pair.
+// bKeepLeaving false: a ball that leaves the car has no gap, so it is not touched again while it is still inside.
+IAMSPEED_API float ContactGapCm(const SSphere& Sphere, const SBox& Box, bool bKeepLeaving = true);
 inline double FadeStep(const double Value)
 {
     const double T = FMath::Clamp(Value, 0.0, 1.0);
     return T * T * (3.0 - 2.0 * T);
+}
+// Share of a contact that faces the roof of a hitbox: 1 within 20 degrees of its normal, 0 from 35 degrees.
+inline double RoofShare(const FVector& Normal, const FVector& BoxUp)
+{
+    constexpr double OuterCos = 0.8191520442889918, InnerCos = 0.9396926207859084;
+    return FadeStep((FVector::DotProduct(Normal, BoxUp) - OuterCos) / (InnerCos - OuterCos));
+}
+// 1 for a car that drives, 0 for a car that rises along its own up axis faster than 280 cm/s (a jump), smooth from 100 cm/s.
+inline double NotRisingShare(const FVector& CarVelocity, const FVector& BoxUp)
+{
+    return 1.0 - FadeStep((FVector::DotProduct(CarVelocity, BoxUp) - 100.0) / 180.0);
 }
 
 struct FCapAware576Diagnostic

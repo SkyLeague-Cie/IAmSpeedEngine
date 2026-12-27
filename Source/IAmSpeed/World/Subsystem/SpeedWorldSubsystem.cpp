@@ -49,6 +49,7 @@
 #include "IAmSpeed/SubBodies/Solid/RingSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/SWheelSubBody.h"
+#include "IAmSpeed/SubBodies/Solid/CarBallContactImpulse.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/WorldSettings.h"
 #include "Engine/World.h"
@@ -2008,8 +2009,9 @@ void USpeedWorldSubsystem::SolveDynamicContactPairs(
 		float ShapeSeparation = FVector::DotProduct(AnchorA - AnchorB, N);
 		if (Sphere && Box)
 		{
-			const SSphere SphereShape = Sphere->MakeSphere();
+			SSphere SphereShape = Sphere->MakeSphere();
 			const SSBox BoxShape = Box->MakeBox();
+			SphereShape.Radius += Speed::CarBallContact::ContactGapCm(SphereShape, BoxShape);
 			FVector ClosestPoint = FVector::ZeroVector;
 			ShapeSeparation = BoxShape.SphereOBBSeparation(
 				BoxShape.Rot,
@@ -3217,7 +3219,8 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                         continue;
                     }
 
-                    const SSphere Sphere = SphereBody->MakeSphere();
+                    SSphere Sphere = SphereBody->MakeSphere();
+                    Sphere.Radius += Speed::CarBallContact::ContactGapCm(Sphere, Box);
                     const double MaxRelativeTravel = (Box.Vel - Sphere.Vel).Size() * Horizon +
                         0.5 * (Box.Accel - Sphere.Accel).Size() * Horizon * Horizon + MaxRotatedDisplacement;
                     const float OpeningSeparation = Box.SphereOBBSeparation(

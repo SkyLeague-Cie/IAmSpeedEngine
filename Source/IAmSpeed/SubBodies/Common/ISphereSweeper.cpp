@@ -4,6 +4,7 @@
 #include "IAmSpeed/Base/SUtils.h"
 #include "IAmSpeed/SubBodies/Solid/BoxSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
+#include "IAmSpeed/SubBodies/Solid/CarBallContactImpulse.h"
 #include "IAmSpeed/SubBodies/Solid/SWheelSubBody.h"
 
 namespace
@@ -56,6 +57,8 @@ bool ISphereSweeper::SweepVsBoxes(UWorld* World, SHitResult& OutHit, const float
     // Preserve this sweep geometry and propagate only the subtype contact policy.
     ThisSphere.bProductionNonpenetratingBoxContacts = MakeSphere().bProductionNonpenetratingBoxContacts;
 
+    const float SurfaceRadius = ThisSphere.Radius;
+
     const uint8 NbSteps = SpeedConstants::NbCCDSubsteps;
 
     bool bHit = false;
@@ -77,6 +80,7 @@ bool ISphereSweeper::SweepVsBoxes(UWorld* World, SHitResult& OutHit, const float
             continue;
 
         SSBox BoxShape = Box->MakeBox();
+        ThisSphere.Radius = SurfaceRadius + Speed::CarBallContact::ContactGapCm(ThisSphere, BoxShape, false);
         if (!ThisSphere.TryIntersectNextFrame(BoxShape, DeltaTime, NbSteps, Hit)) continue;
 
         const float t = Hit.TOI;

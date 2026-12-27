@@ -46,6 +46,45 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedAerialShotSpinCapCompensation(
     TEXT("Startup-only: server and clients must use the same value."),
     ECVF_ReadOnly);
 
+static TAutoConsoleVariable<float> CVarCarBallContactGapCm(
+    TEXT("p.IAmSpeed.Collision.CarBallContactGapCm"), 0.0f,
+    TEXT("Distance in cm at which the ball meets a car hitbox. 0 (default): the surfaces touch. Startup-only."),
+    ECVF_ReadOnly);
+
+static TAutoConsoleVariable<float> CVarCarBallContactGapTickShare(
+    TEXT("p.IAmSpeed.Collision.CarBallContactGapTickShare"), 0.5f,
+    TEXT("Share of one 120 Hz step of closing motion taken off CarBallContactGapCm. 0: same gap at every speed. Startup-only."),
+    ECVF_ReadOnly);
+
+static TAutoConsoleVariable<int32> CVarCarBallContactGapRoofOnly(
+    TEXT("p.IAmSpeed.Collision.CarBallContactGapRoofOnly"), 0,
+    TEXT("1: CarBallContactGapCm acts in full within 20 degrees of the hitbox roof normal and fades to 0 at 35 degrees. 2: as 1, and fades to 0 while the car rises along its up axis at 100 to 280 cm/s (jump). 0 (default): on every face. Startup-only."),
+    ECVF_ReadOnly);
+
+float Speed::CarBallContact::ContactGapCm(const SSphere& Sphere, const SBox& Box, const bool bKeepLeaving)
+{
+    // Both flags are set only by the ball and by a car hitbox.
+    if (!Sphere.bProductionNonpenetratingBoxContacts || !Box.bProductionNonpenetratingSphereContacts) return 0.0f;
+    float Gap = FMath::Clamp(CVarCarBallContactGapCm.GetValueOnAnyThread(), 0.0f, 5.0f);
+    if (Gap <= 0.0f) return 0.0f;
+    // A ball that already is inside the gap touches where it is: no overlap, so nothing pushes it out.
+    FVector Surface = Box.WorldCenter;
+    const float Separation = Box.SphereOBBSeparation(Box.Rot, Box.WorldCenter, Sphere.Center, Sphere.Radius, &Surface, true);
+    const FVector Normal = (Sphere.Center - Surface).GetSafeNormal();
+    if (const int32 RoofOnly = CVarCarBallContactGapRoofOnly.GetValueOnAnyThread(); RoofOnly != 0)
+    {
+        const FVector Up = Box.Rot.GetUpVector();
+        Gap *= float(RoofShare(Normal, Up) * (RoofOnly == 2 ? NotRisingShare(Box.Vel, Up) : 1.0));
+        if (Gap <= 0.0f) return 0.0f;
+    }
+    const FVector SurfaceVelocity = Box.Vel + FVector::CrossProduct(Box.AngVel, Surface - Box.WorldCenter);
+    const float ClosingSigned = float(FVector::DotProduct(SurfaceVelocity - Sphere.Vel, Normal));
+    if (!bKeepLeaving && ClosingSigned < 0.0f) return 0.0f;
+    const float Closing = FMath::Max(0.0f, ClosingSigned);
+    const float Share = FMath::Clamp(CVarCarBallContactGapTickShare.GetValueOnAnyThread(), 0.0f, 1.0f);
+    return FMath::Clamp(Separation, 0.0f, FMath::Max(0.0f, Gap - Closing * Share / 120.0f));
+}
+
 bool Speed::CarBallContact::IsSpinCapCompensationEnabled()
 {
     return CVarIAmSpeedAerialShotSpinCapCompensation.GetValueOnAnyThread() != 0;
@@ -1198,9 +1237,23 @@ void USphereSubBody::HandleMicroOscillation(const SHitResult* Resolved)
     // collision meshes and can move the sphere back inside the surface.
     const bool bWorldStaticHit =
         Hit.Component->GetCollisionObjectType() == ECC_WorldStatic;
+    // A ball stopped at the car contact gap stays there; the real surface is not where it touched.
+    float ContactRadius = GetRadius();
+    const UBoxSubBody* GapBox = bWorldStaticHit ? nullptr : Cast<UBoxSubBody>(Hit.SubBody.Get());
+    float Gap = CVarCarBallContactGapCm.GetValueOnAnyThread();
+    // A face without gap keeps the exact radius.
+    if (Gap > 0.0f && GapBox && CVarCarBallContactGapRoofOnly.GetValueOnAnyThread() != 0)
+    {
+        Gap *= float(Speed::CarBallContact::RoofShare(Hit.ImpactNormal, GapBox->MakeBox().Rot.GetUpVector()));
+    }
+    if (Gap > 0.0f && GapBox && bProductionNonpenetratingBoxContacts && GapBox->MakeBox().bProductionNonpenetratingSphereContacts)
+    {
+        ContactRadius = FMath::Clamp(float(FVector::Distance(ParentComponent->GetPhysLocation(), Hit.ImpactPoint)),
+            GetRadius(), GetRadius() + FMath::Min(Gap, 5.0f));
+    }
     const FVector correctPos = bWorldStaticHit
         ? Hit.Location
-        : Hit.ImpactPoint + Hit.ImpactNormal * GetRadius();
+        : Hit.ImpactPoint + Hit.ImpactNormal * ContactRadius;
     ParentComponent->SetPhysLocation(correctPos);
     if (bWorldStaticHit)
     {

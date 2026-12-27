@@ -3,6 +3,7 @@
 #include "IAmSpeed/Base/SUtils.h"
 #include "IAmSpeed/SubBodies/Solid/BoxSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
+#include "IAmSpeed/SubBodies/Solid/CarBallContactImpulse.h"
 #include "IAmSpeed/SubBodies/Solid/SWheelSubBody.h"
 
 namespace
@@ -70,6 +71,8 @@ bool IBoxSweeper::SweepVsSpheres(UWorld* World, SHitResult& OutHit, const float&
             continue;
 
         SSphere OSphere = OtherSphere->MakeSphere(); // useless to pass TimePassed here since every SubBodies are updated to current TimePassed before sweeping
+
+        OSphere.Radius += Speed::CarBallContact::ContactGapCm(OSphere, ThisBox, false);
 
         if (!ThisBox.TryIntersectNextFrame(OSphere, Delta, SpeedConstants::NbCCDSubsteps, Hit))
             continue;

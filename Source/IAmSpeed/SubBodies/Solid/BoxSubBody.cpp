@@ -2114,7 +2114,8 @@ bool UBoxSubBody::TryBuildPersistentSphereContact(bool bHasSweepSphereHit, const
     // constexpr float ContactPointQuantizationCm = 0.1f;
 
     const SSBox ThisBox = MakeBox();
-    const SSphere OtherSphereShape = OtherSphere->MakeSphere();
+    SSphere OtherSphereShape = OtherSphere->MakeSphere();
+    OtherSphereShape.Radius += Speed::CarBallContact::ContactGapCm(OtherSphereShape, ThisBox);
 
     FVector ContactPoint = FVector::ZeroVector;
     const float Sep0 = ThisBox.SphereOBBSeparation(
@@ -3455,6 +3456,7 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
 	// Handle micro-oscillations
 	SHitResult SphereContact = CurrentHit;
 	SphereContact.ImpactNormal *= -1.f;
+	SphereContact.SubBody = this; // seen from the sphere, the other body is this box
 	Sphere.HandleMicroOscillation(&SphereContact);
 	Sphere.ProjectOutOfBox(*this);
 	if (Sphere.ShouldMaintainSphereBoxContact(
