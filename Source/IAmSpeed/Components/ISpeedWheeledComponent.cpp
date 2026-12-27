@@ -406,6 +406,11 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedFrontBumpPivot(
     TEXT("Use a bounded front bump-stop rotation around grounded rear contacts on four-wheel vehicles."),
     ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedCoupledPoseReleasedWheelsNeverPull(
+	TEXT("p.IAmSpeed.CoupledPose.ReleasedWheelsNeverPull"), 0,
+	TEXT("1 = a wheel released by a jump is pushed by its surface but never pulls the chassis back to it, as in the support projection. 0 = the coupled pose closes its reach gap."),
+	ECVF_Default);
+
 static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSupportProjectionDebug(
 	TEXT("p.IAmSpeed.WheelSupport.ProjectionDebug"),
 	0,
@@ -2897,6 +2902,11 @@ bool ISpeedWheeledComponent::ProjectCoupledSubBodyPose(
 		const float SweepRadius = Wheel->GetCollisionShape().GetSphereRadius();
 		const float Gap = FVector::DotProduct(
 			SweepEnd - LocalPatchHit.ImpactPoint, N) - SweepRadius;
+		if (Gap > 0.0f && Wheel->HasJumpUnilateralSupport() &&
+			CVarIAmSpeedCoupledPoseReleasedWheelsNeverPull.GetValueOnAnyThread() != 0)
+		{
+			continue;
+		}
 		if (Gap > 0.0f)
 		{
 			const float ReachSkin = FMath::Max(0.0f,
