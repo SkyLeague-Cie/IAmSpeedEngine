@@ -67,23 +67,36 @@ float Speed::CarBallContact::ContactGapCm(const SSphere& Sphere, const SBox& Box
     if (!Sphere.bProductionNonpenetratingBoxContacts || !Box.bProductionNonpenetratingSphereContacts) return 0.0f;
     float Gap = FMath::Clamp(CVarCarBallContactGapCm.GetValueOnAnyThread(), 0.0f, 5.0f);
     if (Gap <= 0.0f) return 0.0f;
-    const FVector BoxVelocity = BoxOwner ? Box.Vel - BoxOwner->GetVelocityUnseenByStep() : Box.Vel;
     // A ball that already is inside the gap touches where it is: no overlap, so nothing pushes it out.
     FVector Surface = Box.WorldCenter;
     const float Separation = Box.SphereOBBSeparation(Box.Rot, Box.WorldCenter, Sphere.Center, Sphere.Radius, &Surface, true);
     const FVector Normal = (Sphere.Center - Surface).GetSafeNormal();
-    if (const int32 RoofOnly = CVarCarBallContactGapRoofOnly.GetValueOnAnyThread(); RoofOnly != 0)
+    const int32 RoofOnly = CVarCarBallContactGapRoofOnly.GetValueOnAnyThread();
+    const FVector Up = Box.Rot.GetUpVector();
+    if (RoofOnly != 0)
     {
-        const FVector Up = Box.Rot.GetUpVector();
-        Gap *= float(RoofShare(Normal, Up) * (RoofOnly == 2 ? NotRisingShare(BoxVelocity, Up) : 1.0));
+        Gap *= float(RoofShare(Normal, Up));
         if (Gap <= 0.0f) return 0.0f;
     }
-    const FVector SurfaceVelocity = BoxVelocity + FVector::CrossProduct(Box.AngVel, Surface - Box.WorldCenter);
-    const float ClosingSigned = float(FVector::DotProduct(SurfaceVelocity - Sphere.Vel, Normal));
-    if (!bKeepLeaving && ClosingSigned + FVector::DotProduct(Box.Vel - BoxVelocity, Normal) < 0.0) return 0.0f;
-    const float Closing = FMath::Max(0.0f, ClosingSigned);
     const float Share = FMath::Clamp(CVarCarBallContactGapTickShare.GetValueOnAnyThread(), 0.0f, 1.0f);
-    return FMath::Clamp(Separation, 0.0f, FMath::Max(0.0f, Gap - Closing * Share / 120.0f));
+    const FVector Turning = FVector::CrossProduct(Box.AngVel, Surface - Box.WorldCenter);
+    const auto ClosingAt = [&](const FVector& BoxVelocity) { return float(FVector::DotProduct(BoxVelocity + Turning - Sphere.Vel, Normal)); };
+    const auto GapAt = [&](const FVector& BoxVelocity)
+    {
+        const float Rising = RoofOnly == 2 ? float(NotRisingShare(BoxVelocity, Up)) : 1.0f;
+        return FMath::Max(0.0f, Gap * Rising - FMath::Max(0.0f, ClosingAt(BoxVelocity)) * Share / 120.0f);
+    };
+    const float ClosingNow = ClosingAt(Box.Vel);
+    if (!bKeepLeaving && ClosingNow < 0.0f) return 0.0f;
+    float Reach = GapAt(Box.Vel);
+    double Age = 0.0;
+    const FVector Gain = BoxOwner ? BoxOwner->GetSpeedGainOfStep(Age) : FVector::ZeroVector;
+    if (!Gain.IsZero())
+    {
+        const double Unseen = BoxOwner->GetUnseenShareOfGain(Separation + ClosingNow * Age);
+        Reach += float(Unseen) * (GapAt(Box.Vel - Gain) - Reach);
+    }
+    return FMath::Clamp(Separation, 0.0f, Reach);
 }
 
 bool Speed::CarBallContact::IsSpinCapCompensationEnabled()

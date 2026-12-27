@@ -462,8 +462,10 @@ protected:
 	// overload this function to perform any necessary updates after the physics state has been updated for SubDelta seconds (e.g. for updating the kinematic state of sub-bodies based on the new physics state of the parent component)
 	virtual void PostIntegrateKinematics(const float& SubDelta) {};
 public:
-	// Part of the current velocity that an engine reading the speeds once per step would not have seen yet. Zero for most bodies.
-	virtual FVector GetVelocityUnseenByStep() const { return FVector::ZeroVector; }
+	// Speed received during this step that an engine reading the speeds once per step would not have seen yet, and the time since. Zero for most bodies.
+	virtual FVector GetSpeedGainOfStep(double& OutAge) const { OutAge = 0.0; return FVector::ZeroVector; }
+	// Part of that gain, 1 to 0, a contact must ignore: Distance is the space there was between the two bodies when it was received.
+	virtual double GetUnseenShareOfGain(double Distance) const { return 0.0; }
 protected:
 
 	// overload this function for the component to perform any necessary updates after the physics state has been updated
