@@ -3016,13 +3016,23 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
     SSBox BBox = MakeBox();
 
     // --- Sphere kinematics at TOI ---
-    const SKinematic& SphereKS0 =
-        Sphere.GetKinematicState();
+    const SHitResult TouchingHit = CurrentHit;
+    const Speed::CarBallContact::FStepMeanHit StepMean = Speed::CarBallContact::StepMeanHit(Sphere.MakeSphere(), Sphere.GetKinematicState().AngularVelocity, BBox, ParentComponent);
+    SKinematic ShiftedSphereKS;
+    if (StepMean.bActive)
+    {
+        ShiftedSphereKS = Sphere.GetKinematicState();
+        ShiftedSphereKS.Location += StepMean.Shift;
+        CurrentHit.ImpactPoint = StepMean.Point;
+        CurrentHit.ImpactNormal = -StepMean.Normal;
+    }
+    const SKinematic& SphereKS0 = StepMean.bActive ? ShiftedSphereKS : Sphere.GetKinematicState();
     FFakePhysicsImpactContext FakePhysicsContext;
     FakePhysicsContext.SelfParentKinematics = ParentComponent->GetKinematicState();
     if (const ISpeedComponent* SphereParent = Sphere.GetParentComponent())
     {
         FakePhysicsContext.OtherParentKinematics = SphereParent->GetKinematicState();
+        FakePhysicsContext.OtherParentKinematics.Location += StepMean.Shift;
     }
     // const SKinematic SphereKSAtTOI = SphereKS0.Integrate(TimePassed);
 
@@ -3110,7 +3120,10 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
     );
 
     if (!ok)
+    {
+        if (StepMean.bActive) CurrentHit = TouchingHit;
         return;
+    }
 
     const bool bFadeCorrection = bAerialContact && Speed::CarBallContact::IsAerialShotCorrectionFadeEnabled();
     const FVector UncappedImpThis = ImpThis;
@@ -3330,6 +3343,20 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
         }
     }
 
+    if (const double SlipShare = bSlipFriction ? 0.0 : Speed::CarBallContact::SlipFrictionShare(
+        -CurrentHit.ImpactNormal.GetSafeNormal(), BoxKS.Rotation.GetUpVector(), ParentComponent); SlipShare > 0.0)
+    {
+        FVector AlongSlip = ImpOther;
+        if (Speed::CarBallContact::SlipDirectionFriction(
+            ImpulseBoxKS, GetMass(), ComputeWorldInvInertiaTensor(),
+            ImpulseSphereKS, Sphere.GetMass(), Sphere.ComputeWorldInvInertiaTensor(),
+            CurrentHit.ImpactPoint, -CurrentHit.ImpactNormal, MixedRestitution, MixedFriction, AlongSlip))
+        {
+            ImpOther += SlipShare * (AlongSlip - ImpOther);
+            ImpThis = -ImpOther;
+        }
+    }
+
 #if !UE_BUILD_SHIPPING
     if (CVarIAmSpeedCollisionDebugSphereBoxImpulse.GetValueOnAnyThread() != 0)
     {
@@ -3401,7 +3428,7 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
     ApplyImpulse(ImpThis, CurrentHit.ImpactPoint);
 	Sphere.ApplySphereBoxImpulse(
 		ImpOther,
-		CurrentHit.ImpactPoint,
+		CurrentHit.ImpactPoint - StepMean.Shift, // same arm on the ball where it is
 		CurrentHit.ImpactNormal,
 		RelativeNormalSpeedForSphere,
 		SphereKS0,
@@ -3454,6 +3481,11 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
     }
 
 	// Handle micro-oscillations
+	if (StepMean.bActive)
+	{
+		CurrentHit = TouchingHit;
+		FakePhysicsContext.OtherParentKinematics.Location -= StepMean.Shift;
+	}
 	SHitResult SphereContact = CurrentHit;
 	SphereContact.ImpactNormal *= -1.f;
 	SphereContact.SubBody = this; // seen from the sphere, the other body is this box

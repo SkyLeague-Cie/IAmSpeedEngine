@@ -5,6 +5,8 @@
 #include "IAmSpeed/Base/SUtils.h"
 #include <cfloat>
 
+class ISpeedComponent;
+
 // The bounded Aerial full-stick solve, including the existing angular limits.
 // Rejection leaves the original coupled impulse unchanged.
 namespace Speed::CarBallContact
@@ -17,10 +19,21 @@ double SpinCapConeFadeShare();
 bool IsAerialShotCorrectionFadeEnabled();
 // p.IAmSpeed.Collision.AerialShotSlipFriction: friction only along the initial slip direction, without compensation or correction.
 bool IsAerialShotSlipFrictionEnabled();
+// p.IAmSpeed.Collision.CarBallContactSlipFriction: the same friction, for a share of the hits. Share, 0 to 1.
+double SlipFrictionShare(const FVector& NormalBoxToSphere, const FVector& BoxUp, const ::ISpeedComponent* BoxOwner);
 // p.IAmSpeed.Collision.CarBallContactGapCm: distance at which the ball meets a car hitbox, 0 for every other pair.
 // bKeepLeaving false: a ball that leaves the car has no gap, so it is not touched again while it is still inside.
 // BoxOwner: a velocity it has just received and that a once-per-step engine has not seen yet does not change the distance.
 IAMSPEED_API float ContactGapCm(const SSphere& Sphere, const SBox& Box, const ::ISpeedComponent* BoxOwner, bool bKeepLeaving = true);
+// p.IAmSpeed.Collision.CarBallContactStepMean: pose at which a ball-hitbox hit is solved, relative to the hitbox.
+struct FStepMeanHit
+{
+    bool bActive = false;
+    FVector Shift = FVector::ZeroVector; // displacement of the ball from the touching pose, hitbox at rest
+    FVector Point = FVector::ZeroVector; // nearest hitbox point there
+    FVector Normal = FVector::ZeroVector; // hitbox to ball there
+};
+FStepMeanHit StepMeanHit(const SSphere& Sphere, const FVector& SphereSpin, const SBox& Box, const ::ISpeedComponent* BoxOwner);
 inline double FadeStep(const double Value)
 {
     const double T = FMath::Clamp(Value, 0.0, 1.0);

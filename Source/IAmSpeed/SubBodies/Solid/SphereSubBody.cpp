@@ -99,6 +99,69 @@ float Speed::CarBallContact::ContactGapCm(const SSphere& Sphere, const SBox& Box
     return FMath::Clamp(Separation, 0.0f, Reach);
 }
 
+static TAutoConsoleVariable<int32> CVarCarBallContactStepMean(
+    TEXT("p.IAmSpeed.Collision.CarBallContactStepMean"), 0,
+    TEXT("1: solve a ball-hitbox hit away from the roof at the mean pose of an engine that detects it once per 120 Hz step, half a step after the surfaces are 1.9 cm apart. The bodies stay where they touch. 2: as 1, only for a hitbox whose wheels stand on the ground. 0 (default): at the touching pose. Startup-only."),
+    ECVF_ReadOnly);
+
+Speed::CarBallContact::FStepMeanHit Speed::CarBallContact::StepMeanHit(const SSphere& Sphere, const FVector& SphereSpin, const SBox& Box, const ISpeedComponent* BoxOwner)
+{
+    FStepMeanHit Out;
+    if (CVarCarBallContactStepMean.GetValueOnAnyThread() == 0 ||
+        !Sphere.bProductionNonpenetratingBoxContacts || !Box.bProductionNonpenetratingSphereContacts) return Out;
+    constexpr double Step = 1.0 / 120.0, Detection = 1.9;
+    const FVector Relative = Sphere.Vel - Box.Vel;
+    const auto Separation = [&](const double Time, FVector& Surface)
+    {
+        return double(Box.SphereOBBSeparation(Box.Rot, Box.WorldCenter, Sphere.Center + Relative * Time, Sphere.Radius, &Surface, true));
+    };
+    const auto Closing = [&](const double Time)
+    {
+        FVector Surface = Box.WorldCenter;
+        Separation(Time, Surface);
+        return -FVector::DotProduct(Relative, (Sphere.Center + Relative * Time - Surface).GetSafeNormal());
+    };
+    FVector Surface = Box.WorldCenter;
+    Separation(0.0, Surface);
+    double Share = 1.0 - RoofShare((Sphere.Center - Surface).GetSafeNormal(), Box.Rot.GetUpVector());
+    if (CVarCarBallContactStepMean.GetValueOnAnyThread() == 2) Share *= BoxOwner ? BoxOwner->GetStaticWheelSupportShare() : 0.0;
+    if (Share <= 0.0 || Closing(0.0) <= 0.0) return Out;
+    // The distance to a box is convex along a straight line, so both searches have one crossing.
+    double Early = -Step, Late = 0.0;
+    if (Separation(Early, Surface) > Detection)
+    {
+        for (int32 I = 0; I < 40; ++I)
+        {
+            const double Middle = 0.5 * (Early + Late);
+            (Separation(Middle, Surface) > Detection ? Early : Late) = Middle;
+        }
+    }
+    double Time = Early + 0.5 * Step;
+    if (Time > 0.0)
+    {
+        // A grazing ball stops closing before the half step: stay in the first half of what is left.
+        double Near = 0.0, Far = Step;
+        if (Closing(Far) <= 0.0)
+        {
+            for (int32 I = 0; I < 40; ++I)
+            {
+                const double Middle = 0.5 * (Near + Far);
+                (Closing(Middle) > 0.0 ? Near : Far) = Middle;
+            }
+            Time = FMath::Min(Time, 0.5 * Near);
+        }
+    }
+    Out.Shift = Relative * (Time * Share);
+    Separation(Time * Share, Surface);
+    const FVector Center = Sphere.Center + Out.Shift;
+    Out.Point = Surface;
+    Out.Normal = (Center - Surface).GetSafeNormal();
+    const FVector SphereAt = Sphere.Vel + FVector::CrossProduct(SphereSpin, Surface - Center);
+    const FVector BoxAt = Box.Vel + FVector::CrossProduct(Box.AngVel, Surface - Box.WorldCenter);
+    Out.bActive = !Out.Normal.IsNearlyZero() && FVector::DotProduct(SphereAt - BoxAt, Out.Normal) < 0.0;
+    return Out;
+}
+
 bool Speed::CarBallContact::IsSpinCapCompensationEnabled()
 {
     return CVarIAmSpeedAerialShotSpinCapCompensation.GetValueOnAnyThread() != 0;
@@ -131,6 +194,18 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedAerialShotSlipFriction(
 bool Speed::CarBallContact::IsAerialShotSlipFrictionEnabled()
 {
     return CVarIAmSpeedAerialShotSlipFriction.GetValueOnAnyThread() != 0;
+}
+
+static TAutoConsoleVariable<int32> CVarCarBallContactSlipFriction(
+    TEXT("p.IAmSpeed.Collision.CarBallContactSlipFriction"), 0,
+    TEXT("Friction of a ball-hitbox hit. 0 (default): in the whole contact plane, with the correction. 1: only along the slip before the hit, solved together with the normal; fades out under 300 cm/s of slip. 2: as 1, only for a hitbox whose wheels stand on the ground, and away from its roof. Startup-only."),
+    ECVF_ReadOnly);
+
+double Speed::CarBallContact::SlipFrictionShare(const FVector& NormalBoxToSphere, const FVector& BoxUp, const ISpeedComponent* BoxOwner)
+{
+    const int32 Mode = CVarCarBallContactSlipFriction.GetValueOnAnyThread();
+    if (Mode != 2) return Mode == 1 ? 1.0 : 0.0;
+    return BoxOwner ? (1.0 - RoofShare(NormalBoxToSphere, BoxUp)) * BoxOwner->GetStaticWheelSupportShare() : 0.0;
 }
 
 namespace
@@ -826,9 +901,20 @@ void USphereSubBody::ResolveHitVsBox(UBoxSubBody& OtherBox, const float& delta, 
     BoxKSAtTOI.AngularAcceleration = BBox.AngAccel;
 
     // Sphere state at TOI (already integrated)
-    const SKinematic& SphereKS = Kinematics;
+    const SHitResult TouchingHit = CurrentHit;
+    const Speed::CarBallContact::FStepMeanHit StepMean = Speed::CarBallContact::StepMeanHit(MakeSphere(), Kinematics.AngularVelocity, BBox, OtherBox.GetParentComponent());
+    SKinematic ShiftedSphereKS;
+    if (StepMean.bActive)
+    {
+        ShiftedSphereKS = Kinematics;
+        ShiftedSphereKS.Location += StepMean.Shift;
+        CurrentHit.ImpactPoint = StepMean.Point;
+        CurrentHit.ImpactNormal = StepMean.Normal;
+    }
+    const SKinematic& SphereKS = StepMean.bActive ? ShiftedSphereKS : Kinematics;
     FFakePhysicsImpactContext FakePhysicsContext;
     FakePhysicsContext.SelfParentKinematics = ParentComponent->GetKinematicState();
+    FakePhysicsContext.SelfParentKinematics.Location += StepMean.Shift;
     if (const ISpeedComponent* BoxParent = OtherBox.GetParentComponent())
     {
         FakePhysicsContext.OtherParentKinematics = BoxParent->GetKinematicState();
@@ -952,6 +1038,19 @@ void USphereSubBody::ResolveHitVsBox(UBoxSubBody& OtherBox, const float& delta, 
                 ImpOther = -ImpThis;
             }
         }
+        if (const double SlipShare = bSlipFriction ? 0.0 : Speed::CarBallContact::SlipFrictionShare(
+            CurrentHit.ImpactNormal.GetSafeNormal(), BoxKSAtTOI.Rotation.GetUpVector(), OtherBox.GetParentComponent()); SlipShare > 0.0)
+        {
+            FVector AlongSlip = ImpThis;
+            if (Speed::CarBallContact::SlipDirectionFriction(
+                ImpulseBoxKS, OtherBox.GetMass(), OtherBox.ComputeWorldInvInertiaTensor(),
+                ImpulseSphereKS, GetMass(), ComputeWorldInvInertiaTensor(),
+                CurrentHit.ImpactPoint, CurrentHit.ImpactNormal, MixedRestitution, MixedFriction, AlongSlip))
+            {
+                ImpThis += SlipShare * (AlongSlip - ImpThis);
+                ImpOther = -ImpThis;
+            }
+        }
 #if !UE_BUILD_SHIPPING
         if (IAmSpeedSphereBoxImpulseDebugEnabled())
         {
@@ -1021,7 +1120,7 @@ void USphereSubBody::ResolveHitVsBox(UBoxSubBody& OtherBox, const float& delta, 
         // Apply impulses
 		ApplySphereBoxImpulse(
 			ImpThis,
-			CurrentHit.ImpactPoint,
+			CurrentHit.ImpactPoint - StepMean.Shift, // same arm on the ball where it is
 			CurrentHit.ImpactNormal,
 			PreRelativeNormalSpeed,
 			SphereKS,
@@ -1079,6 +1178,11 @@ void USphereSubBody::ResolveHitVsBox(UBoxSubBody& OtherBox, const float& delta, 
     // ------------------------------------------------------------------
 	// 3) MICRO-OSCILLATION PREVENTION (VERY IMPORTANT)
 	// ------------------------------------------------------------------
+	if (StepMean.bActive)
+	{
+		CurrentHit = TouchingHit;
+		FakePhysicsContext.SelfParentKinematics.Location -= StepMean.Shift;
+	}
 	HandleMicroOscillation();
 	ProjectOutOfBox(OtherBox);
 	if (ShouldMaintainSphereBoxContact(
