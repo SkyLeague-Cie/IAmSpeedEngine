@@ -2554,6 +2554,7 @@ void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Del
     const FVector COM = GetPhysCOM();
     const FVector Up = GetPhysUpVector().GetSafeNormal();
     const FMatrix InvInertia = ComputeWorldInvInertiaTensor();
+    const bool bBodyPlane = KeepsLateralTireForceInBodyPlane();
     const bool bDebug = CVarIAmSpeedDebugWheelFrictionDetailed.GetValueOnAnyThread() != 0;
     const uint32 DebugEvery = static_cast<uint32>(FMath::Max(1, CVarIAmSpeedWheelFrameDebugIntervalFrames.GetValueOnAnyThread()));
     for (int32 Index = 0; Index < WheelSubBodies.Num(); ++Index)
@@ -2567,10 +2568,10 @@ void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Del
         if (Index < 2) CurveAxle = FQuat(Up, Angle).RotateVector(CurveAxle);
         const FVector CurveLongitudinal = FVector::CrossProduct(CurveAxle, Normal);
         // btVehicleRL projects the axle only for the contact constraint/force.
-        FVector Axle = CurveAxle - FVector::DotProduct(CurveAxle, Normal) * Normal;
+        FVector Axle = bBodyPlane ? CurveAxle : CurveAxle - FVector::DotProduct(CurveAxle, Normal) * Normal;
         if (!Axle.Normalize()) continue;
         const FVector Longitudinal = FVector::CrossProduct(Axle, Normal).GetSafeNormal();
-        const FVector Contact = GroundForceContactPoint(*Wheel, bGroundForceContactAlongSuspension);
+        const FVector Contact = GroundForceContactPoint(*Wheel, bGroundForceContactAlongSuspension || bBodyPlane);
         FVector HardVelocity = GetPhysVelocityAtPoint(Wheel->SteeringPos());
         FVector ContactVelocity = GetPhysVelocityAtPoint(Contact);
         FVector SupportVelocity;

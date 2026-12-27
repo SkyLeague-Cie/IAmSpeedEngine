@@ -493,6 +493,9 @@ public:
     void ConfigureRocketSimGroundHandlingDefaults();
     // Derived gameplay owners expose their recorded raw boost request and actual fuel.
     virtual bool HasBoostThrottleForRocketSimGroundHandling() const { return false; }
+    // True: the lateral tire force stays along the wheel axle, in the body's own plane, and acts where the suspension
+    // axis meets the ground. False: the axle is first projected on the ground. Both agree when the body is level.
+    virtual bool KeepsLateralTireForceInBodyPlane() const { return false; }
 
 	//=========== Configuration parameters for the movement component ===========
 	// Time in seconds before the component can move at the start of the simulation or after being reset (e.g. after a respawn)
