@@ -2011,7 +2011,7 @@ void USpeedWorldSubsystem::SolveDynamicContactPairs(
 		{
 			SSphere SphereShape = Sphere->MakeSphere();
 			const SSBox BoxShape = Box->MakeBox();
-			SphereShape.Radius += Speed::CarBallContact::ContactGapCm(SphereShape, BoxShape);
+			SphereShape.Radius += Speed::CarBallContact::ContactGapCm(SphereShape, BoxShape, Box->GetParentComponent());
 			FVector ClosestPoint = FVector::ZeroVector;
 			ShapeSeparation = BoxShape.SphereOBBSeparation(
 				BoxShape.Rot,
@@ -3220,7 +3220,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                     }
 
                     SSphere Sphere = SphereBody->MakeSphere();
-                    Sphere.Radius += Speed::CarBallContact::ContactGapCm(Sphere, Box);
+                    Sphere.Radius += Speed::CarBallContact::ContactGapCm(Sphere, Box, &Owner);
                     const double MaxRelativeTravel = (Box.Vel - Sphere.Vel).Size() * Horizon +
                         0.5 * (Box.Accel - Sphere.Accel).Size() * Horizon * Horizon + MaxRotatedDisplacement;
                     const float OpeningSeparation = Box.SphereOBBSeparation(

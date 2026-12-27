@@ -461,6 +461,10 @@ protected:
 	void IntegrateKinematicsPrv(const float& SubDelta);
 	// overload this function to perform any necessary updates after the physics state has been updated for SubDelta seconds (e.g. for updating the kinematic state of sub-bodies based on the new physics state of the parent component)
 	virtual void PostIntegrateKinematics(const float& SubDelta) {};
+public:
+	// Part of the current velocity that an engine reading the speeds once per step would not have seen yet. Zero for most bodies.
+	virtual FVector GetVelocityUnseenByStep() const { return FVector::ZeroVector; }
+protected:
 
 	// overload this function for the component to perform any necessary updates after the physics state has been updated
 	virtual void PostPhysicsUpdatePrv(const float& delta) = 0;

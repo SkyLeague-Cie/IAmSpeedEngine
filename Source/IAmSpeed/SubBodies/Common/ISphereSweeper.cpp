@@ -80,7 +80,7 @@ bool ISphereSweeper::SweepVsBoxes(UWorld* World, SHitResult& OutHit, const float
             continue;
 
         SSBox BoxShape = Box->MakeBox();
-        ThisSphere.Radius = SurfaceRadius + Speed::CarBallContact::ContactGapCm(ThisSphere, BoxShape, false);
+        ThisSphere.Radius = SurfaceRadius + Speed::CarBallContact::ContactGapCm(ThisSphere, BoxShape, Box->GetParentComponent(), false);
         if (!ThisSphere.TryIntersectNextFrame(BoxShape, DeltaTime, NbSteps, Hit)) continue;
 
         const float t = Hit.TOI;

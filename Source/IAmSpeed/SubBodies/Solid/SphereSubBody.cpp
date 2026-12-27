@@ -61,12 +61,13 @@ static TAutoConsoleVariable<int32> CVarCarBallContactGapRoofOnly(
     TEXT("1: CarBallContactGapCm acts in full within 20 degrees of the hitbox roof normal and fades to 0 at 35 degrees. 2: as 1, and fades to 0 while the car rises along its up axis at 100 to 280 cm/s (jump). 0 (default): on every face. Startup-only."),
     ECVF_ReadOnly);
 
-float Speed::CarBallContact::ContactGapCm(const SSphere& Sphere, const SBox& Box, const bool bKeepLeaving)
+float Speed::CarBallContact::ContactGapCm(const SSphere& Sphere, const SBox& Box, const ISpeedComponent* BoxOwner, const bool bKeepLeaving)
 {
     // Both flags are set only by the ball and by a car hitbox.
     if (!Sphere.bProductionNonpenetratingBoxContacts || !Box.bProductionNonpenetratingSphereContacts) return 0.0f;
     float Gap = FMath::Clamp(CVarCarBallContactGapCm.GetValueOnAnyThread(), 0.0f, 5.0f);
     if (Gap <= 0.0f) return 0.0f;
+    const FVector BoxVelocity = BoxOwner ? Box.Vel - BoxOwner->GetVelocityUnseenByStep() : Box.Vel;
     // A ball that already is inside the gap touches where it is: no overlap, so nothing pushes it out.
     FVector Surface = Box.WorldCenter;
     const float Separation = Box.SphereOBBSeparation(Box.Rot, Box.WorldCenter, Sphere.Center, Sphere.Radius, &Surface, true);
@@ -74,12 +75,12 @@ float Speed::CarBallContact::ContactGapCm(const SSphere& Sphere, const SBox& Box
     if (const int32 RoofOnly = CVarCarBallContactGapRoofOnly.GetValueOnAnyThread(); RoofOnly != 0)
     {
         const FVector Up = Box.Rot.GetUpVector();
-        Gap *= float(RoofShare(Normal, Up) * (RoofOnly == 2 ? NotRisingShare(Box.Vel, Up) : 1.0));
+        Gap *= float(RoofShare(Normal, Up) * (RoofOnly == 2 ? NotRisingShare(BoxVelocity, Up) : 1.0));
         if (Gap <= 0.0f) return 0.0f;
     }
-    const FVector SurfaceVelocity = Box.Vel + FVector::CrossProduct(Box.AngVel, Surface - Box.WorldCenter);
+    const FVector SurfaceVelocity = BoxVelocity + FVector::CrossProduct(Box.AngVel, Surface - Box.WorldCenter);
     const float ClosingSigned = float(FVector::DotProduct(SurfaceVelocity - Sphere.Vel, Normal));
-    if (!bKeepLeaving && ClosingSigned < 0.0f) return 0.0f;
+    if (!bKeepLeaving && ClosingSigned + FVector::DotProduct(Box.Vel - BoxVelocity, Normal) < 0.0) return 0.0f;
     const float Closing = FMath::Max(0.0f, ClosingSigned);
     const float Share = FMath::Clamp(CVarCarBallContactGapTickShare.GetValueOnAnyThread(), 0.0f, 1.0f);
     return FMath::Clamp(Separation, 0.0f, FMath::Max(0.0f, Gap - Closing * Share / 120.0f));

@@ -2115,7 +2115,7 @@ bool UBoxSubBody::TryBuildPersistentSphereContact(bool bHasSweepSphereHit, const
 
     const SSBox ThisBox = MakeBox();
     SSphere OtherSphereShape = OtherSphere->MakeSphere();
-    OtherSphereShape.Radius += Speed::CarBallContact::ContactGapCm(OtherSphereShape, ThisBox);
+    OtherSphereShape.Radius += Speed::CarBallContact::ContactGapCm(OtherSphereShape, ThisBox, ParentComponent);
 
     FVector ContactPoint = FVector::ZeroVector;
     const float Sep0 = ThisBox.SphereOBBSeparation(

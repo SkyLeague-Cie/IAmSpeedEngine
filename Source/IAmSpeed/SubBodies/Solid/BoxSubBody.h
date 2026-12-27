@@ -95,6 +95,7 @@ public:
     SKinematic GetKinematicsFromOwner(const unsigned int& NumFrame) const;
     SKinematic GetKinematicsFromOwnerKS(const SKinematic& CarKinematicState) const;
     SSBox MakeBox() const;
+    const ISpeedComponent* GetSweptBoxOwner() const { return GetParentComponent(); }
     // Construction-time physical policy; not driven by a test ID or diagnostic.
     void SetProductionNonpenetratingSphereContacts(bool bEnabled) { bProductionNonpenetratingSphereContacts = bEnabled; }
     bool UsesProductionNonpenetratingSphereContacts() const { return bProductionNonpenetratingSphereContacts; }

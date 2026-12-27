@@ -19,7 +19,8 @@ bool IsAerialShotCorrectionFadeEnabled();
 bool IsAerialShotSlipFrictionEnabled();
 // p.IAmSpeed.Collision.CarBallContactGapCm: distance at which the ball meets a car hitbox, 0 for every other pair.
 // bKeepLeaving false: a ball that leaves the car has no gap, so it is not touched again while it is still inside.
-IAMSPEED_API float ContactGapCm(const SSphere& Sphere, const SBox& Box, bool bKeepLeaving = true);
+// BoxOwner: a velocity it has just received and that a once-per-step engine has not seen yet does not change the distance.
+IAMSPEED_API float ContactGapCm(const SSphere& Sphere, const SBox& Box, const ::ISpeedComponent* BoxOwner, bool bKeepLeaving = true);
 inline double FadeStep(const double Value)
 {
     const double T = FMath::Clamp(Value, 0.0, 1.0);

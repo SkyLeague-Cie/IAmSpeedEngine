@@ -12,6 +12,7 @@ protected:
 	virtual SSBox MakeBox() const;
 
 	virtual FVector GetBoxExtent() const = 0;
+	virtual const class ISpeedComponent* GetSweptBoxOwner() const { return nullptr; }
 	virtual bool ShouldSkipSphereSweep(const USphereSubBody& Sphere) const { return false; }
 	virtual bool ShouldSkipBoxSweep(const UBoxSubBody& Box) const { return false; }
 public:
