@@ -55,6 +55,30 @@ bool FIAmSpeedContactReactionTest::RunTest(const FString&)
     // A curve that turns by 10 degrees in a fast step still holds the sphere.
     TestEqual(TEXT("meeting a curve again"),
         SpeedAwayFromSurface(500.0, 0.0, 1.0, 0.0, FMath::Cos(FMath::DegreesToRadians(10.0)), Rate), 0.0, 1.e-9);
+    // The same beside a wall leaning by a few degrees either way, pressed on the floor by up to 40 times gravity. The next
+    // position goes across the wall by a hundredth of a centimetre each way: the answer of the floor may not jump.
+    for (const double Lean : {0.0, 0.5, 2.0, 5.0})
+    for (const double Pressed : {-Gravity, -4000.0, -20000.0, -26000.0})
+    for (const double Leaving : {2.0, 30.0, 500.0})
+    {
+        const double Tan = FMath::Tan(FMath::DegreesToRadians(Lean));
+        double Last = -1.0;
+        for (int32 Offset = -10; Offset <= 10; ++Offset)
+        {
+            // Depth of the next position inside the wall, and what a query down from 1 cm above it finds.
+            const double Depth = 0.001 * Offset, Reach = Leaving / Rate;
+            const bool bInside = Depth > Tan, bHit = bInside || (Lean > 0.0 && Depth > -Reach * Tan);
+            const double Gap = bInside ? -1.0 : bHit ? -Depth / Tan : Reach;
+            const double Speed = SpeedAwayFromSurface(Leaving, 0.0, 1.0, FMath::Min(Gap, Reach),
+                bHit ? FMath::Sin(FMath::DegreesToRadians(Lean)) : 1.0, Rate);
+            const double Answer = ContactReaction(Pressed, 0.0, Speed, Rate);
+            if (Last >= 0.0 && FMath::Abs(Answer - Last) > 0.002 * -Pressed)
+            {
+                AddError(FString::Printf(TEXT("the floor's answer jumps beside a wall: lean %g, pressed %g, leaving %g, %g to %g"), Lean, Pressed, Leaving, Last, Answer));
+            }
+            Last = Answer;
+        }
+    }
     // Small offset, small difference: neither the angle nor the distance ahead makes a step.
     for (double Degrees = 0.0; Degrees < 95.0; Degrees += 0.01)
     {
