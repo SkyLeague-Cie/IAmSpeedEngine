@@ -6017,7 +6017,7 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
     return true;
 }
 
-bool UBoxSubBody::SolveCurvedContact(const FVector& Touch, const FVector& N, const double Bounce)
+bool UBoxSubBody::SolveCurvedContact(const FVector& Touch, const FVector& N, const double Bounce, bool* bOutTooEarly)
 {
     const Speed::IStaticCollisionWorld* World = ParentComponent->GetStaticCollisionWorldForFrame();
     if (!World || !HasToApplyRestForce() || ParentComponent->GetPhysMass() <= 0 || N.IsNearlyZero()) return false;
@@ -6044,9 +6044,15 @@ bool UBoxSubBody::SolveCurvedContact(const FVector& Touch, const FVector& N, con
         Nearest = FMath::Min(Nearest, Gap);
         if (Gap < ApproachAt(Point) * Horizon) Near.Add({ Point, Gap });
     }
-    // An edge or a face can touch between its corners: that point then answers too.
+    // One corner is always the lowest point of the box. If none has reached the plane, nothing touches yet: after the impact
+    // was timed, the wheels lifted the car. A push at the expected point would be one-sided and would come from nowhere.
     constexpr double CornerTouches = 0.05; // cm
-    if (Nearest > CornerTouches || Near.IsEmpty()) Near.Add({ Touch, 0. });
+    if (Nearest > CornerTouches)
+    {
+        if (bOutTooEarly) *bOutTooEarly = true;
+        return false;
+    }
+    if (Near.IsEmpty()) Near.Add({ Touch, 0. });
     Near.StableSort([](const FCorner& A, const FCorner& B) { return A.Gap < B.Gap; });
 
     FVector Points[4];
@@ -6106,7 +6112,9 @@ bool UBoxSubBody::TryResolveCurvedImpact()
     const double Bounce = CVarIAmSpeedBoxImpactOnCurves.GetValueOnAnyThread() == 2 ? 0.
         : GetRestitution() * FMath::Min(1., (Closing - Threshold) / Threshold);
 
-    if (!SolveCurvedContact(CurrentHit.ImpactPoint, N, Bounce)) return false;
+    // Nothing to answer yet: the next sweep of this step finds the real contact, and the end of the step keeps the box outside.
+    bool bTooEarly = false;
+    if (!SolveCurvedContact(CurrentHit.ImpactPoint, N, Bounce, &bTooEarly)) return bTooEarly;
 
     RegisterCurrentHitAsConstraint();
     LastResolvedGroundHitFrame = ParentComponent->NumFrame();
