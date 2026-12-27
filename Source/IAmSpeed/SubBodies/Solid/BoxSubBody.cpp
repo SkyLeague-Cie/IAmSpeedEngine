@@ -5971,7 +5971,8 @@ bool UBoxSubBody::TryResolveCurvedImpact()
         Bounce, GetStaticWorldContactFriction(World, N), NoLimit, NoLimit, Horizon, false, MakeArrayView(Targets, Count));
 #if !UE_BUILD_SHIPPING
     if (CVarIAmSpeedAutoRecoverContactDebug.GetValueOnAnyThread() != 0)
-        UE_LOG(BoxSubBodyLog, Display, TEXT("[CurvedImpact] frame=%u solved=%d count=%d nearest=%.9g closing=%.9g bounce=%.9g toi=%.9g n=%s v=%s w=%s dv=%s dw=%s"),
+        UE_LOG(BoxSubBodyLog, Display, TEXT("[CurvedImpact] p=%s com=%s q=%s corner=%d frame=%u solved=%d count=%d nearest=%.9g closing=%.9g bounce=%.9g toi=%.9g n=%s v=%s w=%s dv=%s dw=%s"),
+            *CurrentHit.ImpactPoint.ToString(), *State.Location.ToString(), *BoxQ.ToString(), CurrentHit.ContactFeatureIndexThis,
             ParentComponent->NumFrame(), Answer.Contact.bSolved ? 1 : 0, Count, Nearest, Closing, Bounce, double(CurrentHit.TOI),
             *N.ToString(), *State.Velocity.ToString(), *State.AngularVelocity.ToString(),
             *Answer.Contact.DeltaVelocity.ToString(), *Answer.Contact.DeltaAngularVelocity.ToString());
