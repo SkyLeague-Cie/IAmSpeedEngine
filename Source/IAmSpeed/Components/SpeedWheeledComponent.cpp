@@ -2598,6 +2598,8 @@ void USpeedWheeledComponent::AddRocketSimGroundLateralForces()
         // btVehicleRL projects the axle only for the contact constraint/force.
         FVector Axle = bBodyPlane ? CurveAxle : CurveAxle - FVector::DotProduct(CurveAxle, Normal) * Normal;
         if (!Axle.Normalize()) continue;
+        // Captures on a sphere let through: the axle is not projected. Else two wheels on both flanks of the sphere would brake a car that goes straight.
+        if (Wheel->RestsOnSphereItLetsThrough()) Axle = CurveAxle;
         const FVector Longitudinal = FVector::CrossProduct(Axle, Normal).GetSafeNormal();
         const FVector Contact = GroundForceContactPoint(*Wheel, bGroundForceContactAlongSuspension || bBodyPlane);
         const FVector SlipPoint = GroundSlipPoint(*Wheel, Up, GroundSlipPointHeight);
@@ -3510,6 +3512,25 @@ void USpeedWheeledComponent::HandleGroundFriction(const float& delta)
 				*GetOwner()->GetName(), *GetRole(), NbFramesSinceCanMove(), NbWheelsOnGround, *GetKinematicState().ToString());
 		}*/
 	}
+}
+
+static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSphereLetThrough(
+	TEXT("p.IAmSpeed.WheelSphere.LetThrough"), -1,
+	TEXT("What a wheel is for a sphere. 0: a solid body the sphere bounces on. 1: a suspension probe that the sphere sinks into until it meets the solid body behind. Negative: each car's own value."));
+static TAutoConsoleVariable<float> CVarIAmSpeedWheelSphereRestAcceleration(
+	TEXT("p.IAmSpeed.WheelSphere.RestAcceleration"), -1.0f,
+	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, the acceleration in cm/s2 that each wheel gives the sphere it rests on, along the contact normal. Negative: each car's own value."));
+
+bool USpeedWheeledComponent::WheelsLetSpheresThrough() const
+{
+	const int32 Forced = CVarIAmSpeedWheelSphereLetThrough.GetValueOnAnyThread();
+	return Forced < 0 ? bWheelsLetSpheresThrough : Forced != 0;
+}
+
+float USpeedWheeledComponent::GetWheelSphereRestAcceleration() const
+{
+	const float Forced = CVarIAmSpeedWheelSphereRestAcceleration.GetValueOnAnyThread();
+	return Forced < 0.0f ? WheelSphereRestAcceleration : Forced;
 }
 
 void USpeedWheeledComponent::HandleSuspension(const float& delta)

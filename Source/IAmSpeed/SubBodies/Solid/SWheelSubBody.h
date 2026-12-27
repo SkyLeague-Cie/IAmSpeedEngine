@@ -119,6 +119,10 @@ public:
     // These queries do not certify contact freshness or a restored support's origin.
     bool IsOnStaticObject() const;
     bool IsOnDynamicObject() const;
+    // Whether this wheel is a suspension probe for spheres instead of a solid body, and the push it then gives them.
+    bool LetsSpheresThrough() const;
+    float SphereRestAcceleration() const;
+    bool RestsOnSphereItLetsThrough() const;
     void SetOnGround(const bool& on_ground);
     void SetIsJumping(const uint8 NbFrames);
     uint8 IsJumping() const;

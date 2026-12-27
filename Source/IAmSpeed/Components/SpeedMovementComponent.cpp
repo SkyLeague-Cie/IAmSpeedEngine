@@ -16,6 +16,7 @@
 #include "PhysicsEngine/PhysicsSettings.h"
 #include "IAmSpeed/Base/SpeedConstant.h"
 #include "IAmSpeed/SubBodies/Solid/SolidSubBody.h"
+#include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
 #include "IAmSpeed/World/Subsystem/SpeedWorldSubsystem.h"
 #include "IAmSpeed/Components/SafeNetworkPhysicsComponent.h"
 #include "UObject/UnrealType.h"
@@ -360,6 +361,7 @@ void USpeedMovementComponent::PreparePhysicsFrame(
 	{
 		HandleGravity();
 	}
+	HandleWheelRestAcceleration();
 	PreGameplayTick(DeltaTime, SimTime);
 	HandleRestForce(); // Handle rest force before gameplay tick so that the component can be at rest at the beginning of the tick if it should be
 
@@ -476,6 +478,18 @@ void USpeedMovementComponent::HandleGravity()
 	if (bEnableGravity && bEnableSimulation)
 	{
 		AddPhysAcceleration(FVector(0.0f, 0.0f, GravityZ));
+	}
+}
+
+void USpeedMovementComponent::HandleWheelRestAcceleration()
+{
+	if (!bEnableSimulation) return;
+	for (const USSubBody* SubBody : GetSubBodies())
+	{
+		const USphereSubBody* Sphere = Cast<USphereSubBody>(SubBody);
+		if (!Sphere) continue;
+		const FVector Push = Sphere->GetWheelRestAcceleration();
+		if (!Push.IsZero()) AddPhysAcceleration(Push);
 	}
 }
 

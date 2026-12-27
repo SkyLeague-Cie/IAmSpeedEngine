@@ -600,6 +600,8 @@ void ISpeedWheeledComponent::ResolveGroupedWheelGroundContacts(const float& delt
 	{
 		const SWheelGroundContact& Contact =
 			PendingWheelGroundContacts[ContactIndex];
+		// On a sphere it lets through, the wheel only feels its suspension: no landing impulse.
+		if (Contact.Wheel && Contact.Wheel->RestsOnSphereItLetsThrough()) continue;
 		const FVector ContactNormal = Contact.Normal.GetSafeNormal();
 		// A delayed analytic contact on the transverse upper cage curve can
 		// outlive the wheel support that produced it. Applying its compression-
@@ -1053,6 +1055,8 @@ bool ISpeedWheeledComponent::ProjectWheelSupportNonPenetration()
 			{
 				continue;
 			}
+			// The solid body stops such a sphere, so the wheel must not move the vehicle out of it.
+			if (Wheel->RestsOnSphereItLetsThrough()) continue;
 			const FVector Normal = Wheel->GetHitContactNormal().GetSafeNormal();
 			const float Penetration = FVector::DotProduct(
 				Wheel->GetHitContactPoint() + Wheel->Radius() * Normal - Wheel->WorldPos(),

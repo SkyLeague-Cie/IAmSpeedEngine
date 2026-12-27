@@ -514,6 +514,13 @@ public:
 	// See p.IAmSpeed.WheelFrame.GroundSlipPointHeight.
 	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
 	float GroundSlipPointHeight = 0.0f;
+	// Per car: the wheels only probe spheres. See p.IAmSpeed.WheelSphere.LetThrough and p.IAmSpeed.WheelSphere.RestAcceleration.
+	UPROPERTY(BlueprintReadWrite, Category = Suspension, EditDefaultsOnly)
+	bool bWheelsLetSpheresThrough = false;
+	UPROPERTY(BlueprintReadWrite, Category = Suspension, EditDefaultsOnly, meta = (ClampMin = "0.0"))
+	float WheelSphereRestAcceleration = 0.0f;
+	bool WheelsLetSpheresThrough() const override;
+	float GetWheelSphereRestAcceleration() const override;
     void ConfigureRocketSimGroundHandlingDefaults();
     // Derived gameplay owners expose their recorded raw boost request and actual fuel.
     virtual bool HasBoostThrottleForRocketSimGroundHandling() const { return false; }

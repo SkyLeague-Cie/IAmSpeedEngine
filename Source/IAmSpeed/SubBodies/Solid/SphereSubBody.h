@@ -97,6 +97,8 @@ public:
 	static bool IsSphereBoxProjectionEnabled();
 	static bool IsWorldStaticProjectionEnabled();
     float GetRadius() const { return Radius; }
+    // Constant push of the wheels that rest on this sphere without being solid for it. Zero for every other wheel.
+    FVector GetWheelRestAcceleration() const;
     // Nonmutating values only. Caller must independently retain its GT pins/lease.
     bool ReadWorldStaticShapeForGTInspection(const ISpeedComponent& Owner,Speed::FWorldStaticSphereGTInspection& Out,FString& Reason) const;
     bool ReadCanonicalPreparationSphereValues(const Speed::FPreparedNativeOwnerBinding& Binding,
@@ -196,6 +198,7 @@ protected:
     virtual const FCollisionResponseParams& GetResponseParams() const { return USolidSubBody::GetResponseParams(); }
     virtual FCollisionQueryParams BuildTraceParams() const { return USolidSubBody::BuildTraceParams(); }
 	bool ShouldSkipBoxSweep(const UBoxSubBody& Box) const override;
+	bool ShouldSkipWheelSweep(const USWheelSubBody& Wheel) const override;
     bool ComponentHasBeenIgnored(const UPrimitiveComponent& OtherComp) const { return USolidSubBody::ComponentHasBeenIgnored(OtherComp); }
     const TArray<TWeakObjectPtr<UBoxSubBody>>& GetExternalBoxSubBodies() const { return USolidSubBody::GetExternalBoxSubBodies(); }
     const TArray<TWeakObjectPtr<USphereSubBody>>& GetExternalSphereSubBodies() const { return USolidSubBody::GetExternalSphereSubBodies(); }

@@ -835,6 +835,8 @@ bool USWheelSubBody::SweepSuspensionOnSpheres(SHitResult& OutHit,  const float& 
         FVector::ZeroVector
     );
 
+    // A wheel that is not solid for spheres reaches them along the suspension axis only, down to the bottom of the wheel.
+    const bool bProbeWithRay = LetsSpheresThrough();
     bool bHit = false;
     float BestTOI = delta;
 
@@ -856,7 +858,9 @@ bool USWheelSubBody::SweepSuspensionOnSpheres(SHitResult& OutHit,  const float& 
 
         SSphere OSphere = OtherSphere->MakeSphere();
 
-        SHitResult Hit = ThisSphere.IntersectDuringMovement(OSphere, Start, End, delta);
+        SHitResult Hit = bProbeWithRay
+            ? SSRay().IntersectDuringMovement(OSphere, Start, End - Radius() * CarUp, delta)
+            : ThisSphere.IntersectDuringMovement(OSphere, Start, End, delta);
         if (!Hit.bHit)
             continue;
 
@@ -879,7 +883,7 @@ bool USWheelSubBody::SweepSuspensionOnSpheres(SHitResult& OutHit,  const float& 
     OutHit.SubBody = BestSphere.Get();
     OutHit.FrameTag = ParentComponent->NumFrame();
     OutHit.ImpactNormal = Speed::QuantizeUnitNormal(OutHit.ImpactNormal);
-    OutHit.Location = OutHit.ImpactPoint + Radius() * OutHit.ImpactNormal;
+    OutHit.Location = OutHit.ImpactPoint + Radius() * (bProbeWithRay ? CarUp : OutHit.ImpactNormal);
 
     SetOnGround(true);
     if (WheelComponent)
@@ -1684,6 +1688,21 @@ bool USWheelSubBody::IsOnStaticObject() const
     const UPrimitiveComponent* Support = CurrentHit.Component.Get();
     return IsOnGround() && CurrentHit.bHit && IsValid(Support)
         && Support->GetMobility() == EComponentMobility::Static;
+}
+
+bool USWheelSubBody::LetsSpheresThrough() const
+{
+    return WheelComponent && WheelComponent->WheelsLetSpheresThrough();
+}
+
+float USWheelSubBody::SphereRestAcceleration() const
+{
+    return WheelComponent ? WheelComponent->GetWheelSphereRestAcceleration() : 0.0f;
+}
+
+bool USWheelSubBody::RestsOnSphereItLetsThrough() const
+{
+    return IsOnGround() && Cast<USphereSubBody>(CurrentHit.SubBody.Get()) && LetsSpheresThrough();
 }
 
 bool USWheelSubBody::IsOnDynamicObject() const

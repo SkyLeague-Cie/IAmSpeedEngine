@@ -188,6 +188,9 @@ bool ISphereSweeper::SweepVsWheels(UWorld* World, SHitResult& OutHit, const floa
         USWheelSubBody* OtherWheel = OtherWheelRef.Get();
         if (!OtherWheel) continue;
 
+        if (ShouldSkipWheelSweep(*OtherWheel))
+            continue;
+
         // Ignore already-hit Wheels this frame
         if (ComponentHasBeenIgnored(*OtherWheel))
             continue;

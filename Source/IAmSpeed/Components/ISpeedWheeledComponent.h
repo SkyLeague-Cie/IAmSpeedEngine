@@ -76,6 +76,10 @@ class IAMSPEED_API ISpeedWheeledComponent : public ISpeedComponent
 	// generic suspension law or the contact geometry.
 	virtual float GetCanonicalWheelSupportCompression(
 		const USWheelSubBody& Wheel) const;
+	// Wheels that only probe spheres: the suspension and tires still rest on them, but the sphere meets the solid body behind.
+	virtual bool WheelsLetSpheresThrough() const { return false; }
+	// Acceleration in cm/s2 that each such wheel gives the sphere it rests on, along the contact normal.
+	virtual float GetWheelSphereRestAcceleration() const { return 0.0f; }
 	virtual void ResolveGroupedWheelGroundContacts(const float& delta);
 	virtual bool ProjectWheelSupportNonPenetration();
 	virtual bool ProjectCoupledSubBodyPose(float Delta, bool bStrictHitboxGate = false);

@@ -166,6 +166,7 @@ private:
 
 	void HandleCountdownTimer();
 	void HandleGravity();
+	void HandleWheelRestAcceleration();
 	void HandleDamping(const float& delta);
 
 	void applyAccelerationConstraint(const float& delta);

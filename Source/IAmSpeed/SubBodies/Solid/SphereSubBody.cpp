@@ -1636,6 +1636,24 @@ bool USphereSubBody::ShouldMaintainSphereBoxContact(
 		IsTangentialContactArmEligible(SphereState, BoxState);
 }
 
+bool USphereSubBody::ShouldSkipWheelSweep(const USWheelSubBody& Wheel) const
+{
+    return Wheel.LetsSpheresThrough();
+}
+
+FVector USphereSubBody::GetWheelRestAcceleration() const
+{
+    // The supports published at the end of the previous step, which also give the suspension force of this one.
+    FVector Total = FVector::ZeroVector;
+    for (const auto& Reference : GetExternalWheelSubBodies())
+    {
+        const USWheelSubBody* Wheel = Reference.Get();
+        if (Wheel && Wheel->LetsSpheresThrough() && Wheel->IsOnGround() && Wheel->GetHit().SubBody.Get() == this)
+            Total -= Wheel->GetHitContactNormal().GetSafeNormal() * Wheel->SphereRestAcceleration();
+    }
+    return Total;
+}
+
 bool USphereSubBody::ShouldSkipBoxSweep(const UBoxSubBody& Box) const
 {
 	// The box resolves sphere-box pairs first and can consume the pair for
