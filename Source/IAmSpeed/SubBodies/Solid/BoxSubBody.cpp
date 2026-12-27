@@ -33,6 +33,7 @@ void ObserveCallbackStage(uint32 stage,uint64 start);
 #include "IAmSpeed/World/Collision/ResolvedPairSet.h"
 #include "IAmSpeed/World/Collision/ReciprocalBoxContact.h"
 #include "IAmSpeed/World/Collision/PlanarContactImpulse.h"
+#include "IAmSpeed/World/Collision/HeldBodyImpact.h"
 #include "IAmSpeed/World/Collision/BoundedPlanarContact.h"
 #include "IAmSpeed/World/Collision/BoxWallResponseGeometry.h"
 #include "IAmSpeed/World/Analytic/StaticWorldQueryAudit.h"
@@ -2913,6 +2914,95 @@ void UBoxSubBody::ResolveHitVsGround(const float& Dt)
 }
 
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedBoxWorldHoldsDuringSphereImpact(
+    TEXT("p.IAmSpeed.Box.WorldHoldsDuringSphereImpact"), 0,
+    TEXT("1: when a sphere strikes a box that lies on the static world, the world holds the box during the impact, so the sphere does not lose the speed of a box that sinks. ")
+    TEXT("0 (default): the box is free during the impact and the world stops it afterwards. Must match on every simulating peer."),
+    ECVF_Default);
+
+void UBoxSubBody::HoldByWorldDuringSphereImpact(USphereSubBody& Sphere, const FVector& ImpactPoint, const FVector& BoxToSphere,
+    const SKinematic& OwnerBefore)
+{
+    if (CVarIAmSpeedBoxWorldHoldsDuringSphereImpact.GetValueOnAnyThread() == 0) return;
+    ISpeedComponent* SphereOwner = Sphere.GetParentComponent();
+    const Speed::IStaticCollisionWorld* World = ParentComponent ? ParentComponent->GetStaticCollisionWorldForFrame() : nullptr;
+    const double Step = ParentComponent ? ParentComponent->GetStaticSupportFrameHorizon() : 0;
+    if (!SphereOwner || !World || Step <= 0 || GetMass() <= 0 || Sphere.GetMass() <= 0) return;
+
+    const SKinematic State = ParentComponent->GetKinematicState();
+    const FVector DeltaV = State.Velocity - OwnerBefore.Velocity, DeltaW = State.AngularVelocity - OwnerBefore.AngularVelocity;
+    const FVector BoxCenter = State.Location + State.Rotation.RotateVector(GetLocalOffset() - ParentComponent->GetPhysCenterOfMassLocal());
+    const FQuat BoxQ = State.Rotation * GetLocalRotation();
+    FVector Corners[8];
+    double Fastest = 0;
+    for (int32 I = 0; I < 8; ++I)
+    {
+        Corners[I] = BoxCenter + BoxQ.RotateVector(FVector((I & 1) ? BoxExtent.X : -BoxExtent.X, (I & 2) ? BoxExtent.Y : -BoxExtent.Y, (I & 4) ? BoxExtent.Z : -BoxExtent.Z));
+        Fastest = FMath::Max(Fastest, (DeltaV + FVector::CrossProduct(DeltaW, Corners[I] - State.Location)).Size());
+    }
+    if (Fastest <= UE_DOUBLE_KINDA_SMALL_NUMBER) return;
+
+    Speed::Analytic::FWorldQuery Probe;
+    Probe.Shape = Speed::Analytic::EQueryShape::Ray;
+    Probe.TraceChannel = static_cast<uint8>(GetCollisionChannel());
+    Probe.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
+    Probe.bApplyCollisionFilter = true;
+    Probe.bAuthorityOnly = true;
+    Probe.bIncludeCompactPatches = true;
+    Probe.DomainTolerance = 0;
+    Probe.InitialOverlapTolerance = 0;
+    // Start a little inside the box: a corner that rests on a face may be behind it by rounding.
+    constexpr double Inside = 1.0;
+    const auto Reach = [&](const FVector& Corner, const FVector& Direction, const double Distance)
+    {
+        Probe.Start = Corner - Inside * Direction;
+        Probe.End = Corner + Distance * Direction;
+        return World->SweepSingle(Probe);
+    };
+
+    // The surface that the impact would make a corner reach first in one step, if any.
+    FVector Surface = FVector::ZeroVector;
+    double Soonest = Step;
+    for (const FVector& Corner : Corners)
+    {
+        const FVector Sent = DeltaV + FVector::CrossProduct(DeltaW, Corner - State.Location);
+        const double Speed = Sent.Size();
+        if (Speed <= UE_DOUBLE_KINDA_SMALL_NUMBER) continue;
+        const auto Hit = Reach(Corner, Sent / Speed, Speed * Step);
+        if (!Hit.bHit || Hit.bStartPenetrating) continue;
+        const double Closing = -FVector::DotProduct(Sent, Hit.Normal);
+        const double Time = Closing > 0 ? FMath::Max(0., FVector::DotProduct(Corner - Hit.Point, Hit.Normal)) / Closing : DBL_MAX;
+        if (Time < Soonest) { Soonest = Time; Surface = Hit.Normal; }
+    }
+    if (Surface.IsZero()) return;
+
+    // A corner may close its gap within the step, and keep the speed it had before the impact: landing is not our business.
+    TArray<Speed::FHeldBodyPoint, TInlineAllocator<8>> Points;
+    for (const FVector& Corner : Corners)
+    {
+        const auto Hit = Reach(Corner, -Surface, Fastest * Step);
+        if (!Hit.bHit || Hit.bStartPenetrating) continue;
+        const FVector Before = OwnerBefore.Velocity + FVector::CrossProduct(OwnerBefore.AngularVelocity, Corner - State.Location);
+        const double Gap = FMath::Max(0., FVector::DotProduct(Corner - Hit.Point, Hit.Normal));
+        Points.Add({ Corner, Hit.Normal, FMath::Max(Gap / Step, -FVector::DotProduct(Before, Hit.Normal)) });
+    }
+    Algo::StableSort(Points, [](const Speed::FHeldBodyPoint& A, const Speed::FHeldBodyPoint& B) { return A.AllowedClosingSpeed < B.AllowedClosingSpeed; });
+    if (Points.Num() > 4) Points.SetNum(4);
+
+    const auto Held = Speed::SolveHeldBodyImpact(Points, ImpactPoint, BoxToSphere, State.Location, State.Velocity, State.AngularVelocity,
+        1. / GetMass(), ComputeWorldInvInertiaTensor(), 1. / Sphere.GetMass());
+#if !UE_BUILD_SHIPPING
+    if (CVarIAmSpeedAutoRecoverContactDebug.GetValueOnAnyThread() != 0)
+        UE_LOG(BoxSubBodyLog, Display, TEXT("[HeldBodyImpact] frame=%u solved=%d points=%d first=%.6g sphere_gains=%.6g dv=%s dw=%s"),
+            ParentComponent->NumFrame(), Held.bSolved ? 1 : 0, Points.Num(), Points.Num() ? Points[0].AllowedClosingSpeed : -1.,
+            Held.Impulse / Sphere.GetMass(), *Held.DeltaVelocity.ToString(), *Held.DeltaAngularVelocity.ToString());
+#endif
+    if (!Held.bSolved || (Held.DeltaVelocity.IsZero() && Held.DeltaAngularVelocity.IsZero())) return;
+    ParentComponent->SetPhysCOMVelocity(State.Velocity + Held.DeltaVelocity);
+    ParentComponent->SetPhysAngularVelocity(State.AngularVelocity + Held.DeltaAngularVelocity);
+    SphereOwner->SetPhysCOMVelocity(SphereOwner->GetPhysCOMVelocity() + BoxToSphere * (Held.Impulse / Sphere.GetMass()));
+}
+
 void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
 {
     // --- Box kinematics at TOI ---
@@ -3311,6 +3401,7 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
 		RelativeNormalSpeedForSphere,
 		SphereKS0,
 		BoxKS);
+    HoldByWorldDuringSphereImpact(Sphere, CurrentHit.ImpactPoint, -CurrentHit.ImpactNormal.GetSafeNormal(), FakePhysicsContext.SelfParentKinematics);
 
 #if !UE_BUILD_SHIPPING
     if (CVarIAmSpeedCollisionDebugSphereBoxImpulse.GetValueOnAnyThread() != 0)

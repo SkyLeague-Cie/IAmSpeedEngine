@@ -969,6 +969,7 @@ void USphereSubBody::ResolveHitVsBox(UBoxSubBody& OtherBox, const float& delta, 
 			SphereKS,
 			BoxKSAtTOI);
 		OtherBox.ApplyImpulse(ImpOther, CurrentHit.ImpactPoint);
+		OtherBox.HoldByWorldDuringSphereImpact(*this, CurrentHit.ImpactPoint, CurrentHit.ImpactNormal.GetSafeNormal(), FakePhysicsContext.OtherParentKinematics);
 
 #if !UE_BUILD_SHIPPING
         if (IAmSpeedSphereBoxImpulseDebugEnabled())

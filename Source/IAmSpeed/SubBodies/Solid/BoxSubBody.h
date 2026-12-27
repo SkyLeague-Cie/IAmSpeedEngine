@@ -124,6 +124,8 @@ public:
     const TArray<FVector>& GetGroundContacts() const;
     const TArray<FVector>& GetPhysicsTickGroundContacts() const;
     int32 GetLastResolvedGroundHitFrame() const { return LastResolvedGroundHitFrame; }
+    /** Lets the static world hold this box while a sphere strikes it. Call after the usual impulse; OwnerBefore is the owner's state before it. */
+    void HoldByWorldDuringSphereImpact(USphereSubBody& Sphere, const FVector& ImpactPoint, const FVector& BoxToSphere, const SKinematic& OwnerBefore);
     /** Set by the world around one response only: the rest of the step, once this box has already
      * answered several static contacts in it. 0 answers the arriving corner alone. */
     void SetRestOfStepForResponse(const float Seconds) { RestOfStepForResponse = Seconds; bPushAlreadyInVelocity = false; }
