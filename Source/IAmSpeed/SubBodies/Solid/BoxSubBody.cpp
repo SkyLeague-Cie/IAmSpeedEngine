@@ -5348,10 +5348,8 @@ bool UBoxSubBody::TryGetStaticContactAcceleration(FVector& Linear, FVector& Angu
 
 bool UBoxSubBody::RefineCurvedTOI(UWorld* World, SHitResult& Hit, bool bFound, float Delta) const
 {
-    // The box sweep keeps the attitude of the start: it cannot tell when a turning corner arrives. A contact of an
-    // edge or a face, on a surface that bulges, keeps the answer of that sweep.
-    if (bFound && (!Hit.bSurfaceNormalMayVary || Hit.bStartPenetrating ||
-        Hit.ContactFeatureThis != Speed::EContactFeatureKind::Vertex)) return true;
+    // The box sweep keeps the attitude of the start: it cannot tell when a turning corner arrives.
+    if (bFound && (!Hit.bSurfaceNormalMayVary || Hit.bStartPenetrating)) return true;
     const SKinematic& Initial = ParentComponent->GetKinematicState();
     if (Initial.AngularVelocity.IsZero() && Initial.AngularAcceleration.IsZero()) return bFound;
     const Speed::IStaticCollisionWorld* StaticWorld = ParentComponent->GetStaticCollisionWorldForFrame();
@@ -5362,6 +5360,22 @@ bool UBoxSubBody::RefineCurvedTOI(UWorld* World, SHitResult& Hit, bool bFound, f
     constexpr int32 Pieces = 2;
     const FVector ToCenter = GetLocalOffset() - ParentComponent->GetPhysCenterOfMassLocal();
     const FVector StartCenter = Initial.Location + Initial.Rotation.RotateVector(ToCenter);
+    if (bFound && Hit.ContactFeatureThis != Speed::EContactFeatureKind::Vertex)
+    {
+        // An edge that meets a hollow surface squarely, as in a straight climb, touches it by its two corners: follow them
+        // too. An edge or a face that touches between its corners, on a surface that bulges, keeps the answer of the sweep.
+        constexpr double CornerTouches = 0.05; // cm
+        const FVector SweptCenter = Initial.Integrate(Hit.TOI).Location + Initial.Rotation.RotateVector(ToCenter);
+        const FQuat BoxQ = Initial.Rotation * GetLocalRotation();
+        double Nearest = DBL_MAX;
+        for (int32 Corner = 0; Corner < 8; ++Corner)
+        {
+            const FVector Local((Corner & 1) ? BoxExtent.X : -BoxExtent.X,
+                (Corner & 2) ? BoxExtent.Y : -BoxExtent.Y, (Corner & 4) ? BoxExtent.Z : -BoxExtent.Z);
+            Nearest = FMath::Min(Nearest, (SweptCenter + BoxQ.RotateVector(Local) - Hit.ImpactPoint).SizeSquared());
+        }
+        if (Nearest > CornerTouches * CornerTouches) return true;
+    }
     const auto CornerAt = [&](const int32 Corner, const float Time)
     {
         const SKinematic Pose = Initial.Integrate(Time);
