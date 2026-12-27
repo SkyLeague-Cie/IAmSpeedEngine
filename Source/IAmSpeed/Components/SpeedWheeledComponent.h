@@ -490,6 +490,12 @@ public:
 	// Per car: apply the reference ground forces where the suspension axis meets the ground. See p.IAmSpeed.WheelFrame.GroundForceContactAlongSuspension.
 	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
 	bool bGroundForceContactAlongSuspension = false;
+	// Per car, while it drives on its wheels: loss of speed (cm/s) and of angular velocity (rad/s) in a second, on each world axis.
+	// See p.IAmSpeed.WheelFrame.GroundSpeedLoss and p.IAmSpeed.WheelFrame.GroundSpinLoss.
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly, meta = (ClampMin = "0.0"))
+	float GroundSpeedLoss = 0.0f;
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly, meta = (ClampMin = "0.0"))
+	float GroundSpinLoss = 0.0f;
     void ConfigureRocketSimGroundHandlingDefaults();
     // Derived gameplay owners expose their recorded raw boost request and actual fuel.
     virtual bool HasBoostThrottleForRocketSimGroundHandling() const { return false; }

@@ -16,6 +16,21 @@ inline void TurnAtEndOfStepRate(FKinematicState& State, const float StepSeconds)
 }
 
 /**
+ * Takes a constant loss off a velocity that is about to change by Acceleration, on each world axis and towards zero.
+ * An axis never crosses zero: what is slower than the loss of one step stops. Returns the acceleration to use instead.
+ */
+inline FVector AccelerationWithLoss(const FVector& Velocity, const FVector& Acceleration, const double Loss, const double StepSeconds)
+{
+	FVector Result = Acceleration;
+	for (int32 Axis = 0; Axis < 3; ++Axis)
+	{
+		const double End = Velocity[Axis] + Acceleration[Axis] * StepSeconds;
+		Result[Axis] -= FMath::Clamp(End / StepSeconds, -Loss, Loss);
+	}
+	return Result;
+}
+
+/**
  * The part of that change which a body turning at the end-of-step rate has not received yet when it meets something,
  * to take off for the response and to give back after it. Without this, a response just before a step boundary reads
  * one angular velocity, and the same response just after it reads the next one.

@@ -69,6 +69,18 @@ bool FIAmSpeedSmallRotationIntegrationTest::RunTest(const FString& Parameters)
 		}
 	}
 
+	// The loss of a driving car: the same on every axis, towards zero, to a stop and never past it.
+	{
+		const FVector V(1000, -.002, -30), A(12, 0, 0);
+		const auto After = [&](const FVector& From, const FVector& Acceleration) { return FVector(From + Speed::AccelerationWithLoss(From, Acceleration, .48, Step) * Step); };
+		TestTrue(TEXT("each axis loses the same, and a crawl stops"), After(V, A).Equals(FVector(1000.1 - .004, 0, -30 + .004), 1.e-6));
+		TestTrue(TEXT("a body at rest stays at rest"), After(FVector::ZeroVector, FVector::ZeroVector).IsZero());
+		TestTrue(TEXT("no loss changes nothing"), Speed::AccelerationWithLoss(V, A, 0., Step) == A);
+		for (const double Speed0 : { -.0041, -.004, -.0039, 0., .0039, .004, .0041 })
+			TestTrue(TEXT("a small change of speed gives a small change of result"),
+				FMath::Abs(After(FVector(Speed0 + 1.e-5, 0, 0), A * 0).X - After(FVector(Speed0, 0, 0), A * 0).X) <= 1.01e-5);
+	}
+
 	// The angular velocity a contact reads: the one of the impact time, with no jump where a step ends and the next one starts.
 	const FVector Lever(70, 25, 10), Approach = FVector(1, .1, .1).GetSafeNormal(), Rate(0, 0, 1.5);
 	for (const double Sign : { 1., -1. })

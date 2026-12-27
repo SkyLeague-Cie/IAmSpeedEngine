@@ -299,6 +299,16 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnAtEndOfStepRate(
 	TEXT("How far a car driving on its wheels turns in a step. 0: at the mean of the angular velocities at the start and at the end of the step. ")
 	TEXT("1: at the angular velocity of the end of the step, from its start. Negative: each car's own value."),
 	ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedGroundSpeedLoss(
+	TEXT("p.IAmSpeed.WheelFrame.GroundSpeedLoss"),
+	-1.0f,
+	TEXT("Speed in cm/s that a car driving on its wheels loses in a second on each world axis, down to a stop. Negative: each car's own value."),
+	ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedGroundSpinLoss(
+	TEXT("p.IAmSpeed.WheelFrame.GroundSpinLoss"),
+	-1.0f,
+	TEXT("Angular velocity in rad/s that a car driving on its wheels loses in a second about each world axis, down to a stop. Negative: each car's own value."),
+	ECVF_Default);
 static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnContactAtImpactTime(
 	TEXT("p.IAmSpeed.WheelFrame.GroundTurnContactAtImpactTime"),
 	-1,
@@ -308,11 +318,10 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnContactAtImpactTime(
 
 namespace
 {
-bool TurnsAtEndOfStepRate(ISpeedComponent& Owner, const int32 Forced)
+bool DrivesOnItsWheels(ISpeedComponent& Owner)
 {
 	const USpeedWheeledComponent* Wheeled = Owner.AsWheeledPhysicsComponent();
-	if (!Wheeled || !(Forced < 0 ? Wheeled->bGroundTurnAtEndOfStepRate : Forced != 0)) return false;
-	if (Wheeled->NumWheelsOnGround() < 3 || Owner.IsFrozen() || Owner.IsPhysicsSleeping() || Owner.IsPrescribedMotion())
+	if (!Wheeled || Wheeled->NumWheelsOnGround() < 3 || Owner.IsFrozen() || Owner.IsPhysicsSleeping() || Owner.IsPrescribedMotion())
 		return false;
 	// The support of a hitbox touching the ground or a wall cancels an angular acceleration, so that car must keep one.
 	for (const auto& Constraint : Owner.GetPhysicalConstraints())
@@ -323,6 +332,12 @@ bool TurnsAtEndOfStepRate(ISpeedComponent& Owner, const int32 Forced)
 	for (const USSubBody* Body : Owner.GetSubBodies())
 		if (const UBoxSubBody* Box = Cast<UBoxSubBody>(Body); Box && Box->HasPersistentGroundContact()) return false;
 	return true;
+}
+
+bool TurnsAtEndOfStepRate(ISpeedComponent& Owner, const int32 Forced)
+{
+	const USpeedWheeledComponent* Wheeled = Owner.AsWheeledPhysicsComponent();
+	return Wheeled && (Forced < 0 ? Wheeled->bGroundTurnAtEndOfStepRate : Forced != 0) && DrivesOnItsWheels(Owner);
 }
 }
 
@@ -3020,6 +3035,23 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 			? SimulationWorld.GetStaticCollisionWorld() : nullptr;
 	const Speed::FFrameParallelSettings ParallelPreparationSettings = Speed::CaptureFrameParallelSettings();
     // Before any sub-body copies the state of its car. All forces and the angular speed limit are already applied.
+    const float ForcedSpeedLoss = CVarIAmSpeedGroundSpeedLoss.GetValueOnAnyThread();
+    const float ForcedSpinLoss = CVarIAmSpeedGroundSpinLoss.GetValueOnAnyThread();
+    if (!bPreparedIntervalRouteRequested)
+    {
+        for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
+        {
+            const USpeedWheeledComponent* Wheeled = Comp ? Comp->AsWheeledPhysicsComponent() : nullptr;
+            if (!Wheeled) continue;
+            const float SpeedLoss = ForcedSpeedLoss < 0.0f ? Wheeled->GroundSpeedLoss : ForcedSpeedLoss;
+            const float SpinLoss = ForcedSpinLoss < 0.0f ? Wheeled->GroundSpinLoss : ForcedSpinLoss;
+            if ((SpeedLoss <= 0.0f && SpinLoss <= 0.0f) || !DrivesOnItsWheels(*Comp)) continue;
+            if (SpeedLoss > 0.0f)
+                Comp->SetPhysAcceleration(Speed::AccelerationWithLoss(Comp->GetPhysVelocity(), Comp->GetPhysAcceleration(), SpeedLoss, Dt));
+            if (SpinLoss > 0.0f)
+                Comp->SetPhysAngularAcceleration(Speed::AccelerationWithLoss(Comp->GetPhysAngularVelocity(), Comp->GetPhysAngularAcceleration(), SpinLoss, Dt));
+        }
+    }
     const int32 ForcedGroundTurn = CVarIAmSpeedGroundTurnAtEndOfStepRate.GetValueOnAnyThread();
     const int32 ForcedContactTurn = CVarIAmSpeedGroundTurnContactAtImpactTime.GetValueOnAnyThread();
     // The change of angular velocity each of these cars received at the start of the step.
