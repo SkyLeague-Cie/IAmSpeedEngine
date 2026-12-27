@@ -5361,6 +5361,7 @@ bool UBoxSubBody::RefineCurvedTOI(UWorld* World, SHitResult& Hit, bool bFound, f
     // Follow each corner along its own path, cut into straight pieces: they stay within 0.01 cm of it.
     constexpr int32 Pieces = 2;
     const FVector ToCenter = GetLocalOffset() - ParentComponent->GetPhysCenterOfMassLocal();
+    const FVector StartCenter = Initial.Location + Initial.Rotation.RotateVector(ToCenter);
     const auto CornerAt = [&](const int32 Corner, const float Time)
     {
         const SKinematic Pose = Initial.Integrate(Time);
@@ -5389,6 +5390,9 @@ bool UBoxSubBody::RefineCurvedTOI(UWorld* World, SHitResult& Hit, bool bFound, f
             // A flat face has its own exact arrival, and a corner already behind the surface belongs to the end of the step.
             if (!Witness.bHit || Witness.bStartPenetrating || !Witness.bSurfaceNormalMayVary) continue;
             if (FVector::DotProduct(Probe.End - Probe.Start, Witness.Normal) >= 0) continue;
+            // After an impact, roundoff can leave a corner a hair behind the surface. On its way out it meets the back of
+            // that surface, whose normal points away from the box: answering it would pull the box in.
+            if (FVector::DotProduct(StartCenter - Witness.Point, Witness.Normal) <= 0) continue;
             float Before = Low, After = High;
             for (int32 Iteration = 0; Iteration < 32; ++Iteration)
             {
