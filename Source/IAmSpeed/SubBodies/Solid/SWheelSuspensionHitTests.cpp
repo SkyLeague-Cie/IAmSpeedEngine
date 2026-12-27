@@ -5,10 +5,13 @@
 #include "IAmSpeed/Base/SUtils.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "Async/Async.h"
+#include "HAL/PlatformProcess.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "WheelSystem.h"
 #include "SuspensionSystem.h"
+#include <atomic>
 
 // Expose inherited member pointers only. No derived UObject is instantiated,
 // no production friendship/access/API change and no sweep override is used.
@@ -191,6 +194,21 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
         TestFalse(TEXT("Destroyed candidate rejected by actual producer"), (Wheel->*Sweep)(Hit, Delta));
         TestFalse(TEXT("Destroyed retained support is not dynamic"), Wheel->IsOnDynamicObject());
         TestFalse(TEXT("Destroyed retained support is not static"), Wheel->IsOnStaticObject());
+        // The game thread can destroy a body while the physics thread sweeps.
+        // Another thread switches the candidate between destroyed and alive here, so an
+        // implementation which reads the weak reference twice crashes on an empty pointer.
+        {
+            std::atomic<bool> bStop{false}; std::atomic<int32> Switches{0};
+            TFuture<void> Switcher = Async(EAsyncExecution::Thread, [&]
+            {
+                while (!bStop.load()) { Near->ClearGarbage(); Near->MarkAsGarbage(); ++Switches; }
+            });
+            while (Switches.load() == 0) FPlatformProcess::Yield();
+            Candidates.Init(Near, 64);
+            for (int32 Sweeps = 0; Sweeps < 20000; ++Sweeps) (Wheel->*Sweep)(Hit, Delta);
+            bStop = true; Switcher.Wait();
+            TestTrue(TEXT("Candidate destroyed and restored during the sweeps"), Switches.load() > 1);
+        }
         Candidates.Reset(); Wheel->ResetForFrame(Delta);
         // No contact solver is run. Clear real registered records before the
         // next producer fixture and before detaching stack-owned simulators.

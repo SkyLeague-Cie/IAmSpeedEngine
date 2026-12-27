@@ -840,13 +840,16 @@ bool USWheelSubBody::SweepSuspensionOnSpheres(SHitResult& OutHit,  const float& 
     TWeakObjectPtr<USphereSubBody> BestSphere = nullptr;
     const TArray<TWeakObjectPtr<USphereSubBody>>& OtherSpheres = ExternalSphereSubBodies;
 
-    for (auto& OtherSphere : OtherSpheres)
+    for (const auto& OtherSphereRef : OtherSpheres)
     {
-        if (!OtherSphere.IsValid()) continue;
+        // The game thread can destroy this body during the step, so every new read
+        // of the weak reference can come back empty: resolve it once per candidate.
+        USphereSubBody* OtherSphere = OtherSphereRef.Get();
+        if (!OtherSphere) continue;
         if (OtherSphere->GetOwner() == GetOwner()) continue;
 
         // Ignore already-hit Spheres this frame
-        if (IgnoredComponents.Contains(OtherSphere.Get()))
+        if (IgnoredComponents.Contains(OtherSphere))
             continue;
 
         SSphere OSphere = OtherSphere->MakeSphere();
@@ -859,7 +862,7 @@ bool USWheelSubBody::SweepSuspensionOnSpheres(SHitResult& OutHit,  const float& 
         {
             BestTOI = Hit.TOI;
             BestHit = Hit;
-            BestSphere = OtherSphere;
+            BestSphere = OtherSphereRef;
             bHit = true;
         }
     }
@@ -919,12 +922,16 @@ bool USWheelSubBody::SweepSuspensionOnBoxes(SHitResult& OutHit, const float& del
     TWeakObjectPtr<UBoxSubBody> BestBox = nullptr;
 	const TArray<TWeakObjectPtr<UBoxSubBody>>& OtherBoxes = ExternalBoxSubBodies;
 
-    for (auto& OtherBox : OtherBoxes)
+    for (const auto& OtherBoxRef : OtherBoxes)
     {
-        if (!OtherBox.IsValid()) continue;
+        // The game thread can destroy this body during the step, so every new read
+        // of the weak reference can come back empty: resolve it once per candidate.
+        UBoxSubBody* OtherBox = OtherBoxRef.Get();
+        if (!OtherBox) continue;
         if (OtherBox->GetOwner() == GetOwner()) continue;
+
         // Ignore already-hit Boxes this frame
-        if (IgnoredComponents.Contains(OtherBox.Get()))
+        if (IgnoredComponents.Contains(OtherBox))
             continue;
 
         SSBox OBox = OtherBox->MakeBox();
@@ -937,7 +944,7 @@ bool USWheelSubBody::SweepSuspensionOnBoxes(SHitResult& OutHit, const float& del
         {
             BestTOI = Hit.TOI;
             BestHit = Hit;
-            BestBox = OtherBox;
+            BestBox = OtherBoxRef;
             bHit = true;
         }
     }
