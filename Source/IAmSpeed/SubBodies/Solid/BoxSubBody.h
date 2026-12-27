@@ -220,6 +220,8 @@ private:
     // True when another part of the owner is held, so that this box cannot answer the static world on its own.
     bool IsExactWorldAnswerBlocked() const;
     bool TryResolveExactPlanarImpact(bool bNotifyImpact = true);
+    // Bounce and friction of an impact on a curved static surface, on the plane that touches it there.
+    bool TryResolveCurvedImpact();
     /** Refines a candidate plane against the owner-integrated vertices and
      * already established unilateral support; returns only a new contact. */
     bool RefineExactPlanarTOI(SHitResult& Hit, float Delta,
