@@ -19,9 +19,10 @@
 #include "IAmSpeed/World/Simulation/CcdPoseAudit.h"
 #include "IAmSpeed/World/Analytic/AnalyticNumericContext.h"
 #include <cmath>
+#include "IAmSpeed/SubBodies/Solid/BoxSubBody.h"
+#include "IAmSpeed/SubBodies/Solid/CarBallContactImpulse.h"
 #if !UE_BUILD_SHIPPING
 #include "IAmSpeed/Components/SpeedWheeledComponent.h"
-#include "IAmSpeed/SubBodies/Solid/BoxSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/SWheelSubBody.h"
 #endif
 
@@ -66,7 +67,7 @@ namespace
 		TEXT("p.IAmSpeed.Collision.ContactAnswersOnlyApproach"), 2,
 		TEXT("Contacts of a sphere that only cancel the acceleration its own separation does not absorb during the step. ")
 		TEXT("0: none, a contact cancels all of it, even when the sphere is already leaving. 1: contacts with a moving body. ")
-		TEXT("2: contacts with the static world. 3: both. Must match on every simulating peer."),
+		TEXT("2: contacts with the static world. 3: both. 4 (instead of 1): only on the roof of a box that does not rise. Must match on every simulating peer."),
 		ECVF_Default);
 
 	bool IsCentredSphere(const ISpeedComponent& Owner, const FPhysicalContactConstraint& Constraint)
@@ -1388,7 +1389,8 @@ double ISpeedComponent::GetAbsorbingSeparation(const FVector& Normal, const FVec
 	const int32 Selected = CVarIAmSpeedContactAnswersOnlyApproach.GetValueOnAnyThread();
 	const USSubBody* OtherBody = Cast<USSubBody>(Other);
 	const ISpeedComponent* OtherOwner = OtherBody ? OtherBody->GetParentComponent() : nullptr;
-	const bool bMovingBody = (Selected & 1) != 0 && OtherOwner && OtherOwner != this;
+	const UBoxSubBody* Roof = (Selected & 5) == 4 ? Cast<UBoxSubBody>(OtherBody) : nullptr;
+	const bool bMovingBody = ((Selected & 1) != 0 || Roof) && OtherOwner && OtherOwner != this;
 	const bool bStaticWorld = (Selected & 2) != 0 && !OtherBody && Other && Other->GetCollisionObjectType() == ECC_WorldStatic;
 	if (!bMovingBody && !bStaticWorld)
 	{
@@ -1402,12 +1404,24 @@ double ISpeedComponent::GetAbsorbingSeparation(const FVector& Normal, const FVec
 		return GetSpeedAwayFromStatic(*this, Normal);
 	}
 	FVector OtherVelocity = FVector::ZeroVector;
+	double Share = 1.0;
 	if (bMovingBody)
 	{
 		const SKinematic& Ended = OtherOwner->GetKinematicStateForFrame(NumFrame() - 1);
+		if (Roof && &Ended == &OtherOwner->GetKinematicState())
+		{
+			// That step is not recorded (the car has just appeared): its live state would depend on the order of the bodies.
+			UE_LOG(LogTemp, Verbose, TEXT("[CarBallContact] step %u of the car is not recorded, the ball keeps the ordinary contact reaction"), NumFrame() - 1);
+			return 0.0;
+		}
 		OtherVelocity = Ended.Velocity + FVector::CrossProduct(Ended.AngularVelocity, ContactPoint - Ended.Location);
+		if (Roof)
+		{
+			const FVector Up = Roof->MakeBoxFromKS(Ended).Rot.GetUpVector();
+			Share = Speed::CarBallContact::RoofShare(Normal, Up) * Speed::CarBallContact::NotRisingShare(Ended.Velocity, Up);
+		}
 	}
-	return FVector::DotProduct(GetPhysCOMVelocity() - OtherVelocity, Normal);
+	return Share * FVector::DotProduct(GetPhysCOMVelocity() - OtherVelocity, Normal);
 }
 
 double ISpeedComponent::GetContactReaction(const FVector& Normal, const FVector& ContactPoint,
