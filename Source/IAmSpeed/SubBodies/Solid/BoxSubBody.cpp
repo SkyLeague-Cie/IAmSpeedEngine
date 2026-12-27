@@ -2126,6 +2126,12 @@ bool UBoxSubBody::SweepTOI(const float& RemainingDelta, float& OutTOI)
 }
 
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedBoxImpactOnCurves(
+    TEXT("p.IAmSpeed.Box.ImpactOnCurves"), 0,
+    TEXT("1: a box that hits a curved static surface keeps its ordinary bounce and friction, solved on the plane that touches the surface there. ")
+    TEXT("0 (default): the older answer limits that push, and the correction at the end of the step does the rest. Must match on every simulating peer."),
+    ECVF_Default);
+
 bool UBoxSubBody::SweepVsGround(UWorld* World, SHitResult& OutHit, const float& Delta, float& OutTOI)
 {
     OutTOI = Delta;
@@ -2240,6 +2246,8 @@ bool UBoxSubBody::SweepVsGround(UWorld* World, SHitResult& OutHit, const float& 
             }
         });
     }
+    if (CVarIAmSpeedBoxImpactOnCurves.GetValueOnAnyThread() != 0 && StaticWorld && !bExactPlanarContact)
+        bFoundGroundHit = RefineCurvedTOI(World, Hit, bFoundGroundHit, Delta);
     if (!bFoundGroundHit) return false;
     OutHit = Hit;
     if (bExactPlanarContact || (StaticWorld && Hit.SourceId != 0 && Hit.SurfaceId != 0))
@@ -5194,6 +5202,13 @@ void UBoxSubBody::UpdatePersistentGroundContact(const float& Dt, const bool bDir
 
 bool UBoxSubBody::CanResolveRepeatedContact(const SHitResult& Hit) const
 {
+    // Another corner, or the same one after its bounce, can meet a curved surface later in the step.
+    if (CVarIAmSpeedBoxImpactOnCurves.GetValueOnAnyThread() != 0 && ParentComponent && ParentComponent->GetStaticCollisionWorldForFrame() &&
+        Hit.bSurfaceNormalMayVary && !Hit.bStartPenetrating && Hit.SourceId != 0 && Hit.SurfaceId != 0 &&
+        Hit.ContactFeatureThis == Speed::EContactFeatureKind::Vertex && Hit.Component.IsValid() &&
+        Hit.Component->GetCollisionObjectType() == ECC_WorldStatic &&
+        FVector::DotProduct(GetVelocityAtPoint(Hit.ImpactPoint), Hit.ImpactNormal) < -GetImpactThreshold())
+        return true;
     return ParentComponent && ParentComponent->GetStaticCollisionWorldForFrame() &&
         Speed::Collision::IsEligibleExactStaticRepeatHit(Hit) && Hit.Component.IsValid() &&
         Hit.Component->GetCollisionObjectType() == ECC_WorldStatic;
@@ -5329,6 +5344,73 @@ bool UBoxSubBody::TryGetStaticContactAcceleration(FVector& Linear, FVector& Angu
     Linear = Response.DeltaVelocity;
     Angular = Response.DeltaAngularVelocity;
     return !Linear.IsZero() || !Angular.IsZero();
+}
+
+bool UBoxSubBody::RefineCurvedTOI(UWorld* World, SHitResult& Hit, bool bFound, float Delta) const
+{
+    // The box sweep keeps the attitude of the start: it cannot tell when a turning corner arrives. A contact of an
+    // edge or a face, on a surface that bulges, keeps the answer of that sweep.
+    if (bFound && (!Hit.bSurfaceNormalMayVary || Hit.bStartPenetrating ||
+        Hit.ContactFeatureThis != Speed::EContactFeatureKind::Vertex)) return true;
+    const SKinematic& Initial = ParentComponent->GetKinematicState();
+    if (Initial.AngularVelocity.IsZero() && Initial.AngularAcceleration.IsZero()) return bFound;
+    const Speed::IStaticCollisionWorld* StaticWorld = ParentComponent->GetStaticCollisionWorldForFrame();
+    const USpeedWorldSubsystem* Bridge = World ? World->GetSubsystem<USpeedWorldSubsystem>() : nullptr;
+    if (!StaticWorld || !Bridge || Delta <= 0) return bFound;
+
+    // Follow each corner along its own path, cut into straight pieces: they stay within 0.01 cm of it.
+    constexpr int32 Pieces = 2;
+    const FVector ToCenter = GetLocalOffset() - ParentComponent->GetPhysCenterOfMassLocal();
+    const auto CornerAt = [&](const int32 Corner, const float Time)
+    {
+        const SKinematic Pose = Initial.Integrate(Time);
+        const FVector Local((Corner & 1) ? BoxExtent.X : -BoxExtent.X,
+            (Corner & 2) ? BoxExtent.Y : -BoxExtent.Y, (Corner & 4) ? BoxExtent.Z : -BoxExtent.Z);
+        return Pose.Location + Pose.Rotation.RotateVector(ToCenter + GetLocalRotation().RotateVector(Local));
+    };
+    Speed::Analytic::FWorldQuery Probe;
+    Probe.Shape = Speed::Analytic::EQueryShape::Ray;
+    Probe.bApplyCollisionFilter = true; Probe.bAuthorityOnly = true; Probe.bIncludeCompactPatches = true;
+    Probe.TraceChannel = static_cast<uint8>(GetCollisionChannel());
+    Probe.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
+    Speed::Analytic::FWorldHit First;
+    int32 FirstCorner = INDEX_NONE;
+    float FirstTime = Delta;
+    for (int32 Corner = 0; Corner < 8; ++Corner)
+    {
+        FVector From = CornerAt(Corner, 0);
+        for (int32 Piece = 0; Piece < Pieces; ++Piece)
+        {
+            const float Low = Delta * Piece / Pieces, High = Delta * (Piece + 1) / Pieces;
+            if (Low >= FirstTime) break;
+            const FVector To = CornerAt(Corner, High);
+            Probe.Start = From; Probe.End = To; From = To;
+            const auto Witness = StaticWorld->SweepSingle(Probe);
+            // A flat face has its own exact arrival, and a corner already behind the surface belongs to the end of the step.
+            if (!Witness.bHit || Witness.bStartPenetrating || !Witness.bSurfaceNormalMayVary) continue;
+            if (FVector::DotProduct(Probe.End - Probe.Start, Witness.Normal) >= 0) continue;
+            float Before = Low, After = High;
+            for (int32 Iteration = 0; Iteration < 32; ++Iteration)
+            {
+                const float Mid = Before + (After - Before) * .5f;
+                if (Mid == Before || Mid == After) break;
+                if (FVector::DotProduct(CornerAt(Corner, Mid) - Witness.Point, Witness.Normal) >= 0) Before = Mid; else After = Mid;
+            }
+            if (FirstCorner == INDEX_NONE || Before < FirstTime) { First = Witness; FirstCorner = Corner; FirstTime = Before; }
+            break;
+        }
+    }
+    if (FirstCorner == INDEX_NONE) return false;
+    const auto Source = Bridge->FindAnalyticSourceComponent(First.SourceId);
+    if (!Source.IsValid()) return bFound;
+    const uint32 Tag = Hit.FrameTag;
+    Hit = SHitResult::FromAnalyticHit(First, Delta, Source.Get(), Tag);
+    Hit.TOI = FirstTime;
+    Hit.Location = Initial.Integrate(FirstTime).Location;
+    Hit.ContactPointThis = CornerAt(FirstCorner, FirstTime);
+    Hit.ContactFeatureThis = Speed::EContactFeatureKind::Vertex;
+    Hit.ContactFeatureIndexThis = static_cast<int8>(FirstCorner);
+    return true;
 }
 
 bool UBoxSubBody::RefineExactPlanarTOI(SHitResult& Hit, float Delta,
@@ -5900,12 +5982,6 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
     if (bNotifyImpact) ParentComponent->RcvImpactOnSubBody(*this, CurrentHit.ImpactPoint);
     return true;
 }
-
-static TAutoConsoleVariable<int32> CVarIAmSpeedBoxImpactOnCurves(
-    TEXT("p.IAmSpeed.Box.ImpactOnCurves"), 0,
-    TEXT("1: a box that hits a curved static surface keeps its ordinary bounce and friction, solved on the plane that touches the surface there. ")
-    TEXT("0 (default): the older answer limits that push, and the correction at the end of the step does the rest. Must match on every simulating peer."),
-    ECVF_Default);
 
 bool UBoxSubBody::TryResolveCurvedImpact()
 {

@@ -224,6 +224,8 @@ private:
     bool TryResolveCurvedImpact();
     /** Refines a candidate plane against the owner-integrated vertices and
      * already established unilateral support; returns only a new contact. */
+    // Arrival of a turning corner on a curved static surface.
+    bool RefineCurvedTOI(UWorld* World, SHitResult& Hit, bool bFound, float Delta) const;
     bool RefineExactPlanarTOI(SHitResult& Hit, float Delta,
         Speed::PreparedExecution::FNativeBoxPlanarRefinementValues* Readback = nullptr) const;
     /** Projects only the float-TOI roundoff of an arriving edge/face; never
