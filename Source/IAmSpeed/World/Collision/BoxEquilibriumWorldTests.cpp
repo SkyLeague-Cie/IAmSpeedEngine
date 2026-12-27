@@ -644,6 +644,18 @@ bool FIAmSpeedBoxEquilibriumWorldTest::RunTest(const FString& Parameters)
 		Body.RegisterPhysicalConstraint(Contact);
 		TestTrue(TEXT("another sub-body's live support requires a coupled solve"),
 			Body.HasActivePhysicalConstraintsOtherThan(Body.Box));
+		TestTrue(TEXT("a wheel on a surface that does not move holds the owner"),
+			Body.HasFixedConstraintsOtherThan(Body.Box));
+		USphereSubBody* Ball = NewObject<USphereSubBody>(GuardActor);
+		Ball->SetMobility(EComponentMobility::Movable);
+		Body.ClearPhysicalConstraints();
+		Contact.OtherComponent = Ball;
+		Body.RegisterPhysicalConstraint(Contact);
+		TestTrue(TEXT("a ball on another sub-body is an active constraint"),
+			Body.HasActivePhysicalConstraintsOtherThan(Body.Box));
+		TestFalse(TEXT("a ball on another sub-body does not hold the owner"),
+			Body.HasFixedConstraintsOtherThan(Body.Box));
+		Contact.OtherComponent = Floor;
 		Body.ClearPhysicalConstraints();
 		TestFalse(TEXT("released support cannot keep the isolated solve disabled"),
 			Body.HasActivePhysicalConstraintsOtherThan(Body.Box));

@@ -318,6 +318,13 @@ bool TurnsAtEndOfStepRate(ISpeedComponent& Owner, const int32 Forced)
 }
 }
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedBoxRestTogetherAfterContacts(
+	TEXT("p.IAmSpeed.Box.RestTogetherAfterContacts"),
+	4,
+	TEXT("Static contacts a box answers corner by corner in one step. The next one is answered for the rest of the step, ")
+	TEXT("with every corner near the same face, so that a box coming to rest cannot use the whole iteration budget. 0: never."),
+	ECVF_Default);
+
 #if !UE_BUILD_SHIPPING
 static TAutoConsoleVariable<int32> CVarIAmSpeedSolverEventTraceFrame(
 	TEXT("p.IAmSpeed.Collision.SolverEventTraceFrame"),
@@ -3222,6 +3229,8 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     };
 #endif
     int32 RefusedContacts = 0;
+    const int32 RestTogetherAfterContacts = CVarIAmSpeedBoxRestTogetherAfterContacts.GetValueOnAnyThread();
+    TMap<const USSubBody*, int32, TInlineSetAllocator<16>> StaticBoxContacts;
     const bool bSkipContactsOfDestroyedBodies = CVarIAmSpeedSkipContactsOfDestroyedBodies.GetValueOnAnyThread() != 0;
 #if !UE_BUILD_SHIPPING
     static std::atomic<int32> ReportedSkipSetting{INDEX_NONE};
@@ -3718,9 +3727,26 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                     }
                 }
             }
+            UBoxSubBody* RestingBox = RestTogetherAfterContacts > 0 && Hit.Hit.SurfaceId != 0 && !Hit.Hit.SubBody.IsValid()
+                ? Cast<UBoxSubBody>(Resolver) : nullptr;
+            if (RestingBox)
+                RestingBox->SetRestOfStepForResponse(++StaticBoxContacts.FindOrAdd(RestingBox) > RestTogetherAfterContacts
+                    ? FMath::Max(0.f, Dt - TimePassed) : 0.f);
             PhysicalStep.BeginOrdinaryResponseCall(2);
             if(!PhysicalStep.DispatchNativeResponse(2,*Resolver,Hit.Hit,SubDelta,SimTime))Resolver->ResolveCurrentHit(SubDelta, SimTime);
             PhysicalStep.EndOrdinaryResponseCall(2);
+            if (RestingBox)
+            {
+                ISpeedComponent* Owner = RestingBox->HasPutPushIntoVelocity() ? RestingBox->GetParentComponent() : nullptr;
+                RestingBox->SetRestOfStepForResponse(0.f);
+                if (Owner)
+                {
+                    // The velocity already holds the push of the rest of the step. Every step sets its own acceleration.
+                    Owner->SetPhysAcceleration(FVector::ZeroVector);
+                    Owner->SetPhysAngularAcceleration(FVector::ZeroVector);
+                    Owner->UpdateSubBodiesKinematics();
+                }
+            }
             if (TurningCar)
             {
                 // The car keeps turning at the end-of-step rate, plus what the response gave it, within its angular speed limit.

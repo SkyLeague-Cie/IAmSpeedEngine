@@ -55,6 +55,7 @@ class IAMSPEED_API ISpeedWheeledComponent : public ISpeedComponent
 	virtual void RegisterWheelGroundContact(const SWheelGroundContact& Contact) = 0;
 	/** Wheel support is solved in its own manifold, outside PhysicalConstraints. */
 	bool HasActivePhysicalConstraintsOtherThan(const USSubBody* Source) const override;
+	bool HasFixedConstraintsOtherThan(const USSubBody* Source) const override;
 	bool HasCompatibleEstablishedStaticSupport(
 		const SHitResult& SurfaceHit) const override;
 	// Vehicle presets may replace the per-wheel suspension law while retaining
