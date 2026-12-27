@@ -776,6 +776,11 @@ bool USWheelSubBody::SweepSuspensionOnGround(SHitResult& OutHit, const float& de
             //	Idx(), *ParentComponent->GetRole(), ParentComponent->NumFrame());
         }
     }
+    else if (RecallSphereAtImpact(OutHit)) // nothing at the end of the step, neither sphere, box, cylinder nor ground
+    {
+        SetOnGround(true);
+        ret = true;
+    }
     else
     {
 #if !(UE_BUILD_SHIPPING)
@@ -812,7 +817,7 @@ bool USWheelSubBody::SweepSuspensionOnGround(SHitResult& OutHit, const float& de
 
 bool USWheelSubBody::SweepSuspensionOnSpheres(SHitResult& OutHit,  const float& delta)
 {
-    if (!ProbeSuspensionOnSpheres(OutHit, delta) && !RecallSphereAtImpact(OutHit))
+    if (!ProbeSuspensionOnSpheres(OutHit, delta))
         return false;
 
     SetOnGround(true);
@@ -834,7 +839,9 @@ void USWheelSubBody::ObserveSphereAtImpact(const USphereSubBody& Sphere, float D
     Seen.LocalFrame = ParentComponent->NumFrame();
     Seen.LocalPoint = ChassisTM.InverseTransformPositionNoScale(Seen.Hit.ImpactPoint);
     Seen.LocalNormal = ChassisTM.InverseTransformVectorNoScale(Seen.Hit.ImpactNormal);
-    SphereAtImpact = Seen;
+    // Several impacts in one step: the one that reached highest into the wheel stays.
+    if (!SphereAtImpact.IsSet() || SphereAtImpact->LocalFrame != Seen.LocalFrame || Seen.LocalPoint.Z > SphereAtImpact->LocalPoint.Z)
+        SphereAtImpact = Seen;
 }
 
 bool USWheelSubBody::RecallSphereAtImpact(SHitResult& OutHit) const

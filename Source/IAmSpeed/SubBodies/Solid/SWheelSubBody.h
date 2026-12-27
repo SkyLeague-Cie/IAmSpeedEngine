@@ -124,7 +124,7 @@ public:
     float SphereRestAcceleration() const;
     bool RestsOnSphereItLetsThrough() const;
     // A sphere this wheel lets through meets the body behind it inside the step, then leaves: remember what the wheel reaches
-    // at that instant, its deepest, so that the support found at the end of the step does not depend on when the impact came.
+    // at that instant, its deepest. It supports the wheel at the end of the step only if nothing else does by then.
     void ObserveSphereAtImpact(const USphereSubBody& Sphere, float Delta);
     void SetOnGround(const bool& on_ground);
     void SetIsJumping(const uint8 NbFrames);

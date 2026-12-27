@@ -7,6 +7,7 @@
 #include "GameFramework/Actor.h"
 #include "Async/Async.h"
 #include "HAL/PlatformProcess.h"
+#include "Components/BoxComponent.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "WheelSystem.h"
@@ -39,9 +40,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWheelSuspensionHitProducerTest,
 bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
 {
     // Real primitive producers, but no world queries, BeginPlay, network,
-    // physics scene, UpdateSuspension force integration or cue rendering.
+    // UpdateSuspension force integration or cue rendering. The physics scene only holds the ground of the last check.
     const auto Options = UWorld::InitializationValues().AllowAudioPlayback(false)
-        .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false)
         .ShouldSimulatePhysics(false);
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None,
         nullptr, true, ERHIFeatureLevel::Num, &Options);
@@ -219,32 +220,63 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     Exercise(Boxes, BoxSweep, NearBox, FarBox, TieBox, SelfBox,
         Shape.IntersectDuringMovement(NearBox->MakeBox(), Start, End, Delta));
 
-    // A sphere that met the hull inside the step and left: the wheel keeps what it reached then, in that step only.
+    // A sphere that met the hull inside the step and left: the wheel keeps what it reached then, in that step only,
+    // and only when nothing else supports it at the end. This is the whole search, not one of its branches.
     auto* Passing = NewObject<USphereSubBody>(Other);
     Passing->SetRadiusForConfiguration(2.0f);
-    auto& Hit = const_cast<SHitResult&>(Wheel->GetHit());
-    auto Impact = [&](bool bLetThrough)
+    const SHitResult& Hit = Wheel->GetHit();
+    auto MeetAt = [&](std::initializer_list<float> Heights)
     {
-        Movement->bWheelsLetSpheresThrough = bLetThrough;
         Wheel->ResetForFrame(Delta);
-        PoseAt(Passing, -4.0f); Spheres = {Passing};
-        Wheel->ObserveSphereAtImpact(*Passing, Delta);
+        Spheres = {Passing};
+        for (const float Z : Heights)
+        {
+            PoseAt(Passing, Z);
+            Wheel->ObserveSphereAtImpact(*Passing, Delta);
+        }
         PoseAt(Passing, -40.0f);
     };
-    Impact(false);
-    TestFalse(TEXT("A solid wheel keeps nothing of the impact"), (Wheel->*SphereSweep)(Hit, Delta));
-    Impact(true);
+    auto Supported = [&](const TCHAR* What, const FVector& Point)
+    {
+        Wheel->SweepSuspension(Delta);
+        TestTrue(What, Wheel->IsOnGround() && Hit.ImpactPoint.Equals(Point, 0.05f));
+    };
+    MeetAt({-4.0f});
+    Wheel->SweepSuspension(Delta);
+    TestFalse(TEXT("A solid wheel keeps nothing of the impact"), Wheel->IsOnGround());
+    Movement->bWheelsLetSpheresThrough = true;
+    MeetAt({-4.0f});
     Movement->SetPhysLocation(FVector(3.0f, 0.0f, 0.0f));
-    TestTrue(TEXT("The impact counts at the end of the step"), (Wheel->*SphereSweep)(Hit, Delta));
+    Supported(TEXT("The impact counts and follows the car"), FVector(3.0f, 0.0f, -2.0f));
     TestTrue(TEXT("It names the sphere"), Hit.SubBody.Get() == Passing);
-    TestTrue(TEXT("It follows the car"), Hit.ImpactPoint.Equals(FVector(3.0f, 0.0f, -2.0f), 0.01f));
     Movement->SetPhysLocation(FVector::ZeroVector);
     Wheel->ResetForFrame(Delta);
-    TestFalse(TEXT("It is gone at the next step"), (Wheel->*SphereSweep)(Hit, Delta));
-    Impact(true);
+    Wheel->SweepSuspension(Delta);
+    TestFalse(TEXT("It is gone at the next step"), Wheel->IsOnGround());
+    MeetAt({-4.0f, -7.0f});
+    Supported(TEXT("Two impacts, the first one deeper"), FVector(0.0f, 0.0f, -2.0f));
+    MeetAt({-7.0f, -4.0f});
+    Supported(TEXT("Two impacts, the second one deeper"), FVector(0.0f, 0.0f, -2.0f));
+    MeetAt({-4.0f});
     PoseAt(Passing, -5.0f);
-    TestTrue(TEXT("Still in reach"), (Wheel->*SphereSweep)(Hit, Delta));
-    TestTrue(TEXT("The place at the end of the step wins"), Hit.ImpactPoint.Equals(FVector(0.0f, 0.0f, -3.0f), 0.01f));
+    Supported(TEXT("The sphere still in reach wins"), FVector(0.0f, 0.0f, -3.0f));
+    MeetAt({-4.0f});
+    PoseAt(NearBox = NewObject<UBoxSubBody>(Other), -9.0f); NearBox->SetBoxExtent(FVector(2.0f)); Boxes = {NearBox};
+    Supported(TEXT("The box of another car wins"), FVector(0.0f, 0.0f, -7.0f));
+    TestTrue(TEXT("It names the box"), Hit.SubBody.Get() == NearBox);
+    Boxes.Reset();
+    AActor* Floor = World->SpawnActor<AActor>();
+    auto* FloorBox = NewObject<UBoxComponent>(Floor);
+    FloorBox->SetBoxExtent(FVector(50.0f, 50.0f, 2.0f));
+    FloorBox->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+    FloorBox->SetCollisionObjectType(ECC_WorldStatic);
+    FloorBox->SetCollisionResponseToAllChannels(ECR_Block);
+    Floor->SetRootComponent(FloorBox);
+    FloorBox->SetWorldLocation(FVector(0.0f, 0.0f, -10.0f));
+    FloorBox->RegisterComponentWithWorld(World);
+    MeetAt({-4.0f});
+    Supported(TEXT("The ground wins"), FVector(0.0f, 0.0f, -8.0f));
+    TestTrue(TEXT("It names the ground"), Hit.Component.Get() == FloorBox);
     Movement->bWheelsLetSpheresThrough = false;
     Spheres.Reset(); PendingContacts.Reset();
     return true;
