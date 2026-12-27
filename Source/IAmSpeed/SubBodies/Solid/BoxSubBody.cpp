@@ -2951,12 +2951,13 @@ void UBoxSubBody::HoldByWorldDuringSphereImpact(USphereSubBody& Sphere, const FV
     Probe.bIncludeCompactPatches = true;
     Probe.DomainTolerance = 0;
     Probe.InitialOverlapTolerance = 0;
-    // Start a little inside the box: a corner that rests on a face may be behind it by rounding.
+    // Start inside the box: a corner that rests on a face may be behind it by rounding, and a corner that rises must
+    // not meet its own face from below.
     constexpr double Inside = 1.0;
     const auto Reach = [&](const FVector& Corner, const FVector& Direction, const double Distance)
     {
-        Probe.Start = Corner - Inside * Direction;
-        Probe.End = Corner + Distance * Direction;
+        Probe.Start = Corner + Inside * (BoxCenter - Corner).GetSafeNormal();
+        Probe.End = Probe.Start + (Inside + Distance) * Direction;
         return World->SweepSingle(Probe);
     };
 
@@ -2969,7 +2970,7 @@ void UBoxSubBody::HoldByWorldDuringSphereImpact(USphereSubBody& Sphere, const FV
         const double Speed = Sent.Size();
         if (Speed <= UE_DOUBLE_KINDA_SMALL_NUMBER) continue;
         const auto Hit = Reach(Corner, Sent / Speed, Speed * Step);
-        if (!Hit.bHit || Hit.bStartPenetrating) continue;
+        if (!Hit.bHit || Hit.bStartPenetrating || FVector::DotProduct(BoxCenter - Hit.Point, Hit.Normal) <= 0) continue;
         const double Closing = -FVector::DotProduct(Sent, Hit.Normal);
         const double Time = Closing > 0 ? FMath::Max(0., FVector::DotProduct(Corner - Hit.Point, Hit.Normal)) / Closing : DBL_MAX;
         if (Time < Soonest) { Soonest = Time; Surface = Hit.Normal; }
@@ -2981,7 +2982,7 @@ void UBoxSubBody::HoldByWorldDuringSphereImpact(USphereSubBody& Sphere, const FV
     for (const FVector& Corner : Corners)
     {
         const auto Hit = Reach(Corner, -Surface, Fastest * Step);
-        if (!Hit.bHit || Hit.bStartPenetrating) continue;
+        if (!Hit.bHit || Hit.bStartPenetrating || FVector::DotProduct(BoxCenter - Hit.Point, Hit.Normal) <= 0) continue;
         const FVector Before = OwnerBefore.Velocity + FVector::CrossProduct(OwnerBefore.AngularVelocity, Corner - State.Location);
         const double Gap = FMath::Max(0., FVector::DotProduct(Corner - Hit.Point, Hit.Normal));
         Points.Add({ Corner, Hit.Normal, FMath::Max(Gap / Step, -FVector::DotProduct(Before, Hit.Normal)) });
