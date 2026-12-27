@@ -312,7 +312,7 @@ static TAutoConsoleVariable<float> CVarIAmSpeedGroundSpinLoss(
 static TAutoConsoleVariable<float> CVarIAmSpeedGroundRestSpeed(
 	TEXT("p.IAmSpeed.WheelFrame.GroundRestSpeed"),
 	-1.0f,
-	TEXT("A car driving on its wheels on flat ground does not creep along the ground normal below half of this speed in cm/s; from this speed on nothing changes. Negative: each car's own value."),
+	TEXT("A car driving on its wheels on flat ground is not moved along the ground normal by a speed below half of this one, in cm/s, but keeps that speed; from this speed on nothing changes. Negative: each car's own value."),
 	ECVF_Default);
 static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnContactAtImpactTime(
 	TEXT("p.IAmSpeed.WheelFrame.GroundTurnContactAtImpactTime"),
@@ -3057,6 +3057,8 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     const float ForcedSpeedLoss = CVarIAmSpeedGroundSpeedLoss.GetValueOnAnyThread();
     const float ForcedSpinLoss = CVarIAmSpeedGroundSpinLoss.GetValueOnAnyThread();
     const float ForcedRestSpeed = CVarIAmSpeedGroundRestSpeed.GetValueOnAnyThread();
+    // The speed taken off each resting car for the movement of this step, given back after it.
+    TArray<TPair<ISpeedComponent*, FVector>, TInlineAllocator<8>> HeldCreep;
     if (!bPreparedIntervalRouteRequested)
     {
         for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
@@ -3072,7 +3074,15 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             if (SpinLoss > 0.0f)
                 Comp->SetPhysAngularAcceleration(Speed::AccelerationWithLoss(Comp->GetPhysAngularVelocity(), Comp->GetPhysAngularAcceleration(), SpinLoss, Dt));
             if (FVector Normal; RestSpeed > 0.0f && FlatGroundNormal(*Wheeled, Normal))
-                Comp->SetPhysAcceleration(Speed::AccelerationWithoutCreep(Comp->GetPhysVelocity(), Comp->GetPhysAcceleration(), Normal, RestSpeed, Dt));
+            {
+                const double End = FVector::DotProduct(Comp->GetPhysVelocity() + Comp->GetPhysAcceleration() * Dt, Normal);
+                if (const double Creep = Speed::CreepSpeed(End, RestSpeed); Creep != 0.0)
+                {
+                    const FVector Opening = Comp->GetPhysVelocity();
+                    Comp->SetPhysVelocity(Opening - Creep * Normal);
+                    HeldCreep.Emplace(Comp, Opening - Comp->GetPhysVelocity());
+                }
+            }
         }
     }
     const int32 ForcedGroundTurn = CVarIAmSpeedGroundTurnAtEndOfStepRate.GetValueOnAnyThread();
@@ -3973,6 +3983,12 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             Comp->PostPhysicsUpdate();
         }
         */
+    }
+
+    for (const TPair<ISpeedComponent*, FVector>& Held : HeldCreep)
+    {
+        Held.Key->SetPhysVelocity(Held.Key->GetPhysVelocity() + Held.Value);
+        Held.Key->UpdateSubBodiesKinematics();
     }
 
 	// A contact acquired at the last TOI has no remaining integration substep.

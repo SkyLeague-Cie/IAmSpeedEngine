@@ -31,14 +31,15 @@ inline FVector AccelerationWithLoss(const FVector& Velocity, const FVector& Acce
 }
 
 /**
- * Keeps a body from creeping along Normal: below half of RestSpeed it does not move that way, from RestSpeed on nothing changes.
- * In between the speed rises without a jump. Returns the acceleration to use instead.
+ * The part of a body's speed along Normal that does not move it during a step. The reference rounds positions to 0.01 cm after each
+ * step, so a car that creeps by less than half of that stays where it is, but keeps its speed: its suspension still slows it down.
+ * End is the speed along Normal at the end of the step. Below half of RestSpeed all of it is held, from RestSpeed on nothing is, and
+ * in between the held part shrinks without a jump. Take it off the velocity before the step and give it back after the step.
  */
-inline FVector AccelerationWithoutCreep(const FVector& Velocity, const FVector& Acceleration, const FVector& Normal, const double RestSpeed, const double StepSeconds)
+inline double CreepSpeed(const double End, const double RestSpeed)
 {
-	const double End = FVector::DotProduct(Velocity + Acceleration * StepSeconds, Normal);
-	const double Kept = FMath::Clamp(2.0 * FMath::Abs(End) - RestSpeed, 0.0, FMath::Abs(End));
-	return Acceleration - Normal * ((End - (End < 0.0 ? -Kept : Kept)) / StepSeconds);
+	const double Moving = FMath::Clamp(2.0 * FMath::Abs(End) - RestSpeed, 0.0, FMath::Abs(End));
+	return End - (End < 0.0 ? -Moving : Moving);
 }
 
 /**
