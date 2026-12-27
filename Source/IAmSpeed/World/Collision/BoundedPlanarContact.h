@@ -11,6 +11,8 @@ namespace Speed {
  * candidates obey vn>=-gap/T and therefore cannot be labelled touching.
  * bSignedGaps lets a negative gap ask for a separating speed: a corner whose
  * path curves back onto the plane during T must leave it by that much.
+ * PointTargets replaces gaps, compliance and restitution: each point leaves the
+ * plane at no less than its own target speed (negative: it may still approach).
  */
 struct FBoundedPlanarContact {
  FPlanarNormalImpulse Contact;
@@ -41,7 +43,7 @@ inline FBoundedPlanarContact SolveBoundedPlanarContact(
  TConstArrayView<FVector> Points,TConstArrayView<double> Gaps,const FVector& N,
  const FVector& COM,const FVector& V0,const FVector& W0,double InvMass,
  const FMatrix& InvI,double Restitution,double Friction,double LinearCap,double AngularCap,
- double ComplianceSeconds,bool bSignedGaps=false)
+ double ComplianceSeconds,bool bSignedGaps=false,TConstArrayView<double> PointTargets={})
 {
  FBoundedPlanarContact Out;const int Count=Points.Num();
  if(Count<1||Count>4||Gaps.Num()!=Count||!FMath::IsFinite(InvMass)||!FMath::IsFinite(LinearCap)||!FMath::IsFinite(AngularCap)||!FMath::IsFinite(ComplianceSeconds)||!FMath::IsFinite(Restitution)||!FMath::IsFinite(Friction)||InvMass<=0||LinearCap<=0||AngularCap<=0||ComplianceSeconds<0||Restitution<0||Restitution>1||Friction<0||V0.ContainsNaN()||W0.ContainsNaN()||N.ContainsNaN()||COM.ContainsNaN()||FMath::Abs(N.SizeSquared()-1)>1e-10)return Out;
@@ -50,14 +52,17 @@ inline FBoundedPlanarContact SolveBoundedPlanarContact(
  const double D3=InvI.M[0][0]*(InvI.M[1][1]*InvI.M[2][2]-InvI.M[1][2]*InvI.M[2][1])-InvI.M[0][1]*(InvI.M[1][0]*InvI.M[2][2]-InvI.M[1][2]*InvI.M[2][0])+InvI.M[0][2]*(InvI.M[1][0]*InvI.M[2][1]-InvI.M[1][1]*InvI.M[2][0]);
  if(InvI.M[0][0]<=0||D2<=0||D3<=0)return Out;
  for(int A=0;A<Count;++A)if(Points[A].ContainsNaN()||!FMath::IsFinite(Gaps[A]))return Out;
+ const bool bTargets=PointTargets.Num()>0;
+ if(bTargets && PointTargets.Num()!=Count)return Out;
+ for(const double PointTarget:PointTargets)if(!FMath::IsFinite(PointTarget))return Out;
  FVector U,T;N.FindBestAxisVectors(U,T);FVector R[4],RN[4],AN[4],JT[4]={};double KN[4],K00[4],K01[4],K11[4],Det[4],CFM[4],Floor[4],Target[4],JN[4]={};
  const double Horizon=ComplianceSeconds>0?ComplianceSeconds:1.;
- for(int I=0;I<Count;++I){R[I]=Points[I]-COM;RN[I]=FVector::CrossProduct(R[I],N);AN[I]=InvI.TransformVector(RN[I]);KN[I]=InvMass+FVector::DotProduct(RN[I],AN[I]);FVector RU=FVector::CrossProduct(R[I],U),RT=FVector::CrossProduct(R[I],T);K00[I]=InvMass+FVector::DotProduct(RU,InvI.TransformVector(RU));K01[I]=FVector::DotProduct(RU,InvI.TransformVector(RT));K11[I]=InvMass+FVector::DotProduct(RT,InvI.TransformVector(RT));Det[I]=K00[I]*K11[I]-K01[I]*K01[I];if(KN[I]<=0||Det[I]<=0||!FMath::IsFinite(Det[I]))return Out;CFM[I]=ComplianceSeconds>0?KN[I]/3.:0.;Floor[I]=-(bSignedGaps?Gaps[I]:FMath::Max(0.,Gaps[I]))/Horizon;Target[I]=Floor[I]-Restitution*FMath::Min(0.,FVector::DotProduct(V0+FVector::CrossProduct(W0,R[I]),N));}
+ for(int I=0;I<Count;++I){R[I]=Points[I]-COM;RN[I]=FVector::CrossProduct(R[I],N);AN[I]=InvI.TransformVector(RN[I]);KN[I]=InvMass+FVector::DotProduct(RN[I],AN[I]);FVector RU=FVector::CrossProduct(R[I],U),RT=FVector::CrossProduct(R[I],T);K00[I]=InvMass+FVector::DotProduct(RU,InvI.TransformVector(RU));K01[I]=FVector::DotProduct(RU,InvI.TransformVector(RT));K11[I]=InvMass+FVector::DotProduct(RT,InvI.TransformVector(RT));Det[I]=K00[I]*K11[I]-K01[I]*K01[I];if(KN[I]<=0||Det[I]<=0||!FMath::IsFinite(Det[I]))return Out;CFM[I]=ComplianceSeconds>0?KN[I]/3.:0.;Floor[I]=-(bSignedGaps?Gaps[I]:FMath::Max(0.,Gaps[I]))/Horizon;Target[I]=Floor[I]-Restitution*FMath::Min(0.,FVector::DotProduct(V0+FVector::CrossProduct(W0,R[I]),N));if(bTargets){CFM[I]=0;Floor[I]=Target[I]=PointTargets[I];}}
  // Preserve exact plastic edge/face solutions when they satisfy this SAME
  // contact problem and inactive speed bounds. PGS convergence alone cannot
  // certify exact zero modes; its finite residual otherwise sustains rocking.
  // Separated candidate rows may carry no impulse and must remain feasible.
- if(ComplianceSeconds==0 || Restitution==0){
+ if(!bTargets && (ComplianceSeconds==0 || Restitution==0)){
   for(int Pass=0;Pass<2;++Pass){
    FVector ExactPoints[4];int Map[4],Num=0;
    for(int I=0;I<Count;++I)if(Pass==0 || Gaps[I]<=0){Map[Num]=I;ExactPoints[Num++]=Points[I];}

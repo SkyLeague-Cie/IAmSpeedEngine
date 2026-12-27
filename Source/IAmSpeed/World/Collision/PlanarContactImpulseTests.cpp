@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "PlanarContactImpulse.h"
+#include "BoundedPlanarContact.h"
 #include "Misc/AutomationTest.h"
 #include "Math/QuatRotationTranslationMatrix.h"
 #include <algorithm>
@@ -79,6 +80,50 @@ bool FIAmSpeedPlanarNormalImpulseTest::RunTest(const FString& Parameters)
 	for (int32 I = 0; I < 2; ++I)
 		TestTrue(TEXT("continuous reaction balances the complete point-normal acceleration"),
 			(-650 + Force.DeltaVelocity.Z + FVector::CrossProduct(Force.DeltaAngularVelocity, Points[I] - COM).Z + Bias[I]) >= -1.e-9);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedNearCornersShareImpactTest,
+	"IAmSpeed.PhysicalLaws.NormalResponse.NearCornersShareImpact",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIAmSpeedNearCornersShareImpactTest::RunTest(const FString& Parameters)
+{
+	// Two lower front corners of a box that lands nose down while sliding.
+	const FVector N(0, 0, 1), COM(0, 0, 62), V(0, -1400, -324), W(2.18, 0, 0);
+	const FVector Points[] = { FVector(-43.6, -44, 0), FVector(43.6, -44, 0) };
+	FMatrix InvI = FMatrix::Identity;
+	InvI.M[0][0] = 1.0 / 1518; InvI.M[1][1] = 1.0 / 1100; InvI.M[2][2] = 1.0 / 1630;
+	const double Bounce = 0.3, Friction = 0.3, Horizon = 0.001;
+	const double Approach = -(V + FVector::CrossProduct(W, Points[0] - COM)).Z;
+	const auto Solve = [&](const double Gap)
+	{
+		const double Gaps[] = { 0, Gap };
+		const double Targets[] = { Bounce * Approach, FMath::Max(-Approach, Bounce * Approach - (1 + Bounce) * Gap / Horizon) };
+		return Speed::SolveBoundedPlanarContact(MakeArrayView(Points), MakeArrayView(Gaps), N, COM, V, W, 1, InvI,
+			Bounce, Friction, 1e6, 1e6, Horizon, false, MakeArrayView(Targets)).Contact;
+	};
+	const auto Same = [](const Speed::FPlanarNormalImpulse& A, const Speed::FPlanarNormalImpulse& B, const double Linear, const double Angular)
+	{
+		return A.bSolved && B.bSolved && A.DeltaVelocity.Equals(B.DeltaVelocity, Linear) && A.DeltaAngularVelocity.Equals(B.DeltaAngularVelocity, Angular);
+	};
+	const auto Both = Speed::SolvePlanarCoulombImpulse(MakeArrayView(Points), N, COM, V, W, 1, InvI, Bounce, Friction);
+	const auto One = Speed::SolvePlanarCoulombImpulse(MakeArrayView(Points, 1), N, COM, V, W, 1, InvI, Bounce, Friction);
+	const double Reach = Approach * Horizon;
+	TestTrue(TEXT("two corners that touch give the ordinary two corner bounce"), Same(Solve(0), Both, 1e-6, 1e-8));
+	TestTrue(TEXT("two corners that touch do not roll the box"), FMath::Abs(Solve(0).DeltaAngularVelocity.Y) < 1e-8);
+	TestTrue(TEXT("a corner out of reach changes nothing"), Same(Solve(Reach), One, 1e-6, 1e-8));
+	constexpr int32 Steps = 64;
+	auto Before = Solve(0);
+	for (int32 I = 1; I <= Steps; ++I)
+	{
+		const auto Now = Solve(Reach * I / Steps);
+		TestTrue(TEXT("a small change of the gap gives a small change of the answer"), Same(Now, Before, 2 * Approach / Steps, 0.4));
+		Before = Now;
+	}
+	const double Missing[] = { 1.0 }, Gaps[] = { 0, 0 };
+	TestFalse(TEXT("a target is needed for every corner"), Speed::SolveBoundedPlanarContact(MakeArrayView(Points), MakeArrayView(Gaps), N, COM, V, W, 1, InvI,
+		Bounce, Friction, 1e6, 1e6, Horizon, false, MakeArrayView(Missing)).Contact.bSolved);
 	return true;
 }
 

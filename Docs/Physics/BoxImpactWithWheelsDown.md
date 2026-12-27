@@ -1,0 +1,39 @@
+# A box that hits a flat floor while wheels touch it
+
+A vehicle that lands nose down touches the floor with its lower front corners. Its front
+wheels often count as touching too, even when their suspension carries nothing.
+
+Two settings change the answer. Both are off by default and must match on every
+simulating peer.
+
+## `p.IAmSpeed.Box.ImpactWithWheelsDown`
+
+| Value | Answer to an impact on a flat static face |
+| --- | --- |
+| 0 (default) | Any wheel on a surface that does not move sends the impact to an older answer. With two corners and a centre of mass more than 1 cm above the face, that answer gives up: the box is held at the surface and keeps its falling speed. |
+| 1 | The exact answer is kept. A wheel pushes through its suspension and does not hold the box. Contacts of other parts that do not move still stop the exact answer. |
+
+With 1, the corners that would land within `p.IAmSpeed.Box.ContactResponseTime` answer
+together, whether a wheel touches or not. The speed asked of each corner goes in a
+straight line from its full bounce, when it touches, to its own approach speed, when it is
+too far to matter. A small change of attitude therefore gives a small change of the answer.
+
+This applies to impacts that bounce. Slower contacts and the correction at the end of the
+step are unchanged.
+
+## `p.IAmSpeed.Box.FloorFrictionOnImpact`
+
+A vehicle body can ask that its floor friction waits for a lasting contact
+(`bPersistentFloorFrictionOnly`). Its first contact then slides without friction.
+
+| Value | First contact with a flat floor |
+| --- | --- |
+| 0 (default) | No friction. |
+| 1 | The ordinary friction of the body. |
+
+It also changes a body that lands on its roof.
+
+## Known gaps
+
+- Curved surfaces do not use the exact answer and are not changed.
+- A wheel at the end of its suspension travel gives its own answer after the box.
