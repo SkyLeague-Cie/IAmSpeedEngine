@@ -1,5 +1,8 @@
 #include "ISpeedComponent.h"
 #include "SpinRounding.h"
+#include "ContactReaction.h"
+#include "IAmSpeed/Base/SUtils.h"
+#include "PhysicsEngine/PhysicsSettings.h"
 #include "IAmSpeed/World/Collision/PreparedNativeOwnerPoseMutation.h"
 #include "IAmSpeed/World/Collision/PreparedNativeWheelProbe.h"
 #include "IAmSpeed/SubBodies/Common/SweepTOISelection.h"
@@ -10,7 +13,9 @@
 #include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
 #include "HAL/IConsoleManager.h"
 #include "IAmSpeed/World/Analytic/AnalyticWorldData.h"
+#include "IAmSpeed/World/Analytic/StaticWorldQueryAudit.h"
 #include "Misc/ScopeExit.h"
+#include <atomic>
 #include "IAmSpeed/World/Simulation/CcdPoseAudit.h"
 #include "IAmSpeed/World/Analytic/AnalyticNumericContext.h"
 #include <cmath>
@@ -43,15 +48,105 @@ namespace
 		TEXT("Must match on every simulating peer."),
 		ECVF_Default);
 
+	TAutoConsoleVariable<int32> CVarIAmSpeedContactAnswersOnlyApproach(
+		TEXT("p.IAmSpeed.Collision.ContactAnswersOnlyApproach"), 2,
+		TEXT("Contacts of a sphere that only cancel the acceleration its own separation does not absorb during the step. ")
+		TEXT("0: none, a contact cancels all of it, even when the sphere is already leaving. 1: contacts with a moving body. ")
+		TEXT("2: contacts with the static world. 3: both. Must match on every simulating peer."),
+		ECVF_Default);
+
+	double GetFullStepsPerSecond()
+	{
+		return Speed::SimUtils::ComputePhysicsFPS(UPhysicsSettings::Get()->AsyncFixedTimeStepSize);
+	}
+
+	bool IsCentredSphere(const ISpeedComponent& Owner, const FPhysicalContactConstraint& Constraint)
+	{
+		const USphereSubBody* Sphere = Cast<USphereSubBody>(Constraint.SourceSubBody.Get());
+		return Sphere && Sphere->IsMainSubBody() && Sphere->GetLocalOffset().IsZero() &&
+			Owner.GetPhysCenterOfMassLocal().IsZero();
+	}
+
 	// Turning a sphere about its own centre moves no part of it into a surface. Its true
 	// lever is parallel to the normal; only the age of the recorded point says otherwise.
 	bool IsCentredSphereOnStatic(const ISpeedComponent& Owner, const FPhysicalContactConstraint& Constraint)
 	{
-		const USphereSubBody* Sphere = Cast<USphereSubBody>(Constraint.SourceSubBody.Get());
 		const UPrimitiveComponent* Other = Constraint.OtherComponent.Get();
-		return Sphere && Sphere->IsMainSubBody() && Sphere->GetLocalOffset().IsZero() &&
-			Owner.GetPhysCenterOfMassLocal().IsZero() &&
+		return IsCentredSphere(Owner, Constraint) &&
 			Other && Other->GetCollisionObjectType() == ECC_WorldStatic;
+	}
+
+	const USphereSubBody* FindCentredSphere(const ISpeedComponent& Owner)
+	{
+		if (!Owner.GetPhysCenterOfMassLocal().IsZero()) return nullptr;
+		for (const USSubBody* SubBody : Owner.GetSubBodies())
+		{
+			const USphereSubBody* Sphere = Cast<USphereSubBody>(SubBody);
+			if (Sphere && Sphere->IsMainSubBody() && Sphere->GetLocalOffset().IsZero()) return Sphere;
+		}
+		return nullptr;
+	}
+
+	// Distance from the sphere to the static surface along -Normal, negative when they overlap. The query starts Lift out
+	// along the normal, so a small overlap is measured instead of answered as a start inside. Never above Reach.
+	double GetGapToStatic(UWorld* World, const USphereSubBody& Sphere, const FVector& Centre, const FVector& Normal,
+		const double Lift, const double Reach, FVector& OutNormal, bool& bOutAnswered)
+	{
+		const USSubBody& Body = Sphere;
+		FHitResult Hit;
+		bool bHit = false;
+		bOutAnswered = Speed::Analytic::FStaticWorldQueryAudit::TryCompactAuthoritySingle(World,
+			Centre + Normal * Lift, Centre - Normal * Reach, FQuat::Identity,
+			static_cast<const ISolidSweeper&>(Sphere).GetWorldStaticCollisionShape(),
+			static_cast<uint8>(Body.GetCollisionChannel()), Body.GetResponseParams(), Hit, bHit);
+		if (!bOutAnswered || !bHit)
+		{
+			OutNormal = Normal;
+			return Reach;
+		}
+		OutNormal = Hit.ImpactNormal;
+		return Hit.bStartPenetrating ? -Lift : FMath::Clamp(double(Hit.Time), 0.0, 1.0) * (Lift + Reach) - Lift;
+	}
+
+	// Mean speed at which the sphere really leaves the static surface during the coming step. On a plane it is the
+	// speed along the normal. Where the surface curves toward the path, the sphere meets it again within the step and
+	// the contact has not ended. The distance ahead is read from the surface itself, so the answer changes smoothly with
+	// the path. An overlap left by the last step is taken out of it; a gap is not, since a sphere that stays off the
+	// surface during the whole step has no contact to answer.
+	double GetSpeedAwayFromStatic(const ISpeedComponent& Owner, const FVector& Normal)
+	{
+		const FVector Velocity = Owner.GetPhysCOMVelocity();
+		const double Leaving = FVector::DotProduct(Velocity, Normal);
+		const USphereSubBody* Sphere = Leaving > 0.0 ? FindCentredSphere(Owner) : nullptr;
+		UWorld* World = Sphere ? Sphere->GetWorld() : nullptr;
+		if (!World) return Leaving;
+		constexpr double Lift = 1.0;
+		const double Step = 1.0 / GetFullStepsPerSecond();
+		const FVector Here = Owner.GetPhysCOM();
+		FVector NormalHere, NormalAhead;
+		bool bAnsweredHere = false, bAnsweredAhead = false;
+		// 0 when the sphere does not overlap the surface now.
+		const double GapHere = GetGapToStatic(World, *Sphere, Here, Normal, Lift, 0.0, NormalHere, bAnsweredHere);
+		// Long enough that only a sphere leaving at its full speed finds no surface.
+		const double GapAhead = GetGapToStatic(World, *Sphere, Here + Velocity * Step, Normal, Lift,
+			Leaving * Step, NormalAhead, bAnsweredAhead);
+		if (!bAnsweredHere || !bAnsweredAhead)
+		{
+			static std::atomic<bool> bReported{false};
+			if (!bReported.exchange(true))
+			{
+				UE_LOG(LogTemp, Warning, TEXT("[LookAhead] The static surface did not answer: separations use the speed along the normal."));
+			}
+			return Leaving;
+		}
+		const double Measured = FMath::Clamp((GapAhead - GapHere) / Step, 0.0, Leaving);
+		// The square is the share of a push along Normal that the surface ahead can carry back along Normal:
+		// all of it where the surface goes on smoothly, none for a wall at a right angle.
+		const double Carried = FMath::Square(FMath::Clamp(FVector::DotProduct(NormalAhead, Normal), 0.0, 1.0));
+		// The rest of the push meets no surface. One step of gravity absorbs it already: the full leaving speed would make
+		// a few hundredths of missing share count as a contact that has ended, in every curve taken fast.
+		const double Free = FMath::Min(Leaving, FMath::Max(Measured, Owner.GetNominalGravityAcceleration().Size() * Step));
+		return Free - (Free - Measured) * Carried;
 	}
 
 	// A call-local view shares the origin formulas without reconstructing fields
@@ -622,6 +717,11 @@ SKinematic ISpeedComponent::GetOriginKinematicStateForFrame(const unsigned int& 
 
 void ISpeedComponent::ResetForFrame(const float& Delta)
 {
+#if !UE_BUILD_SHIPPING
+	ensureMsgf(CVarIAmSpeedContactAnswersOnlyApproach.GetValueOnAnyThread() == 0 ||
+		FMath::IsNearlyEqual(double(Delta) * GetFullStepsPerSecond(), 1.0, 1.e-3),
+		TEXT("The contact rule expects %f steps per second, this step lasts %f s"), GetFullStepsPerSecond(), Delta);
+#endif
 	for (int32 ConstraintIdx = PhysicalConstraints.Num() - 1; ConstraintIdx >= 0; --ConstraintIdx)
 	{
 		FPhysicalContactConstraint& Constraint = PhysicalConstraints[ConstraintIdx];
@@ -1024,7 +1124,14 @@ void ISpeedComponent::AddPhysAngularVelocity(const FVector& DeltaAngularVelocity
 void ISpeedComponent::AddPhysAcceleration(const FVector& DeltaAcceleration)
 {
 	FVector ProjectedDeltaAcceleration = DeltaAcceleration;
-	ProjectLinearDeltaAgainstConstraints(ProjectedDeltaAcceleration);
+	if (CVarIAmSpeedContactAnswersOnlyApproach.GetValueOnAnyThread() != 0)
+	{
+		ProjectAccelerationAgainstConstraints(ProjectedDeltaAcceleration);
+	}
+	else
+	{
+		ProjectLinearDeltaAgainstConstraints(ProjectedDeltaAcceleration);
+	}
     SetPhysAcceleration(GetPhysAcceleration() + ProjectedDeltaAcceleration);
 }
 
@@ -1267,6 +1374,61 @@ void ISpeedComponent::ProjectLinearDeltaAgainstConstraints(FVector& DeltaLinear)
 			break;
 		}
 	}
+}
+
+double ISpeedComponent::GetAbsorbingSeparation(const FVector& Normal, const FVector& ContactPoint,
+	const UPrimitiveComponent* Other) const
+{
+	const int32 Selected = CVarIAmSpeedContactAnswersOnlyApproach.GetValueOnAnyThread();
+	const USSubBody* OtherBody = Cast<USSubBody>(Other);
+	const ISpeedComponent* OtherOwner = OtherBody ? OtherBody->GetParentComponent() : nullptr;
+	const bool bMovingBody = (Selected & 1) != 0 && OtherOwner && OtherOwner != this;
+	const bool bStaticWorld = (Selected & 2) != 0 && !OtherBody && Other && Other->GetCollisionObjectType() == ECC_WorldStatic;
+	if (!bMovingBody && !bStaticWorld)
+	{
+		return 0.0;
+	}
+	// Bodies are prepared one after the other. The state the other body ended its last step with is the same whether
+	// it is prepared before or after this one, unlike its live velocity, which its own jump may already have changed.
+	// Its acceleration is left out for the same reason.
+	if (bStaticWorld)
+	{
+		return GetSpeedAwayFromStatic(*this, Normal);
+	}
+	FVector OtherVelocity = FVector::ZeroVector;
+	if (bMovingBody)
+	{
+		const SKinematic& Ended = OtherOwner->GetKinematicStateForFrame(NumFrame() - 1);
+		OtherVelocity = Ended.Velocity + FVector::CrossProduct(Ended.AngularVelocity, ContactPoint - Ended.Location);
+	}
+	return FVector::DotProduct(GetPhysCOMVelocity() - OtherVelocity, Normal);
+}
+
+double ISpeedComponent::GetContactReaction(const FVector& Normal, const FVector& ContactPoint,
+	const UPrimitiveComponent* Other, const double AlongNormal, const double AlreadyApplied) const
+{
+	return Speed::ContactReaction(AlongNormal, AlreadyApplied,
+		GetAbsorbingSeparation(Normal, ContactPoint, Other), GetFullStepsPerSecond());
+}
+
+void ISpeedComponent::ProjectAccelerationAgainstConstraints(FVector& DeltaAcceleration) const
+{
+	if (DeltaAcceleration.IsNearlyZero())
+	{
+		return;
+	}
+
+	TArray<Speed::FAnsweringContact, TInlineAllocator<8>> Contacts;
+	for (const FPhysicalContactConstraint& Constraint : PhysicalConstraints)
+	{
+		if (IsPhysicalConstraintStillRelevant(Constraint))
+		{
+			const FVector Normal = Constraint.Normal.GetSafeNormal();
+			Contacts.Add({Normal, IsCentredSphere(*this, Constraint)
+				? GetAbsorbingSeparation(Normal, Constraint.ContactPoint, Constraint.OtherComponent.Get()) : 0.0});
+		}
+	}
+	Speed::AnswerPush(DeltaAcceleration, GetPhysAcceleration(), Contacts, GetFullStepsPerSecond(), ConstraintProjectionPasses);
 }
 
 void ISpeedComponent::ProjectAngularDeltaAgainstConstraints(FVector& DeltaAngular) const
