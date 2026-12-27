@@ -36,6 +36,13 @@ namespace
 		TEXT("Must match on every simulating peer."),
 		ECVF_Default);
 
+	TAutoConsoleVariable<int32> CVarIAmSpeedSphereStaticImpulseKeepsSpin(
+		TEXT("p.IAmSpeed.Collision.SphereStaticImpulseKeepsSpin"), 1,
+		TEXT("1: an impulse on a centred sphere keeps its own torque when the sphere also touches a static surface. ")
+		TEXT("0: a contact point recorded before the sphere moved can turn a small push into a large spin. ")
+		TEXT("Must match on every simulating peer."),
+		ECVF_Default);
+
 	// Turning a sphere about its own centre moves no part of it into a surface. Its true
 	// lever is parallel to the normal; only the age of the recorded point says otherwise.
 	bool IsCentredSphereOnStatic(const ISpeedComponent& Owner, const FPhysicalContactConstraint& Constraint)
@@ -1047,7 +1054,7 @@ void ISpeedComponent::AddPhysImpulseAtPoint(const FVector& Impulse, const FVecto
 	const FMatrix WorldInvInertiaTensor = SubBody? SubBody->ComputeWorldInvInertiaTensor() : ComputeWorldInvInertiaTensor();
     FVector DeltaW = WorldInvInertiaTensor.TransformVector(FVector::CrossProduct(R, Impulse));
 
-	ProjectPointDeltaAgainstConstraints(DeltaV, DeltaW);
+	ProjectPointPairAgainstConstraints(DeltaV, DeltaW, CVarIAmSpeedSphereStaticImpulseKeepsSpin.GetValueOnAnyThread() != 0, true);
 	const FVector NewCOMVelocity = GetPhysCOMVelocity() + DeltaV;
 	SetPhysAngularVelocityRaw((GetPhysAngularVelocity() + DeltaW).GetClampedToMaxSize(GetPhysMaxAngularSpeed()));
 	SetPhysCOMVelocity(NewCOMVelocity);
@@ -1094,44 +1101,7 @@ void ISpeedComponent::AddPhysForceAtPoint(const FVector& Force, const FVector& W
 	const FMatrix WorldInvInertiaTensor = SubBody? SubBody->ComputeWorldInvInertiaTensor() : ComputeWorldInvInertiaTensor();
     FVector DeltaAlpha = WorldInvInertiaTensor.TransformVector(FVector::CrossProduct(R, Force));
 
-	const FVector RequestedA = DeltaA;
-	const FVector RequestedAlpha = DeltaAlpha;
-	ProjectPointDeltaAgainstConstraints(DeltaA, DeltaAlpha);
-	if ((DeltaAlpha != RequestedAlpha || DeltaA != RequestedA) &&
-		CVarIAmSpeedSphereStaticContactKeepsSpin.GetValueOnAnyThread() != 0)
-	{
-		bool bOnlyCentredSphereOnStatic = true;
-		for (const FPhysicalContactConstraint& Constraint : PhysicalConstraints)
-		{
-			if (IsPhysicalConstraintStillRelevant(Constraint) && !IsCentredSphereOnStatic(*this, Constraint))
-			{
-				bOnlyCentredSphereOnStatic = false;
-				break;
-			}
-		}
-		if (bOnlyCentredSphereOnStatic)
-		{
-			// Force and torque stay together: cutting only one of them would create energy.
-			// A second surface may only answer with a push along its own normal, and only
-			// while the sphere is not leaving it, so that this push never adds energy.
-			DeltaA = RequestedA;
-			DeltaAlpha = RequestedAlpha;
-			const FVector Velocity = GetPhysCOMVelocity();
-			for (int32 PassIdx = 0; PassIdx < ConstraintProjectionPasses; ++PassIdx)
-			{
-				for (const FPhysicalContactConstraint& Constraint : PhysicalConstraints)
-				{
-					const FVector N = Constraint.Normal.GetSafeNormal();
-					const double IntoSurface = FVector::DotProduct(DeltaA, N);
-					if (IntoSurface < 0.0 && FVector::DotProduct(Velocity, N) <= 0.0 &&
-						IsPhysicalConstraintStillRelevant(Constraint))
-					{
-						DeltaA -= IntoSurface * N;
-					}
-				}
-			}
-		}
-	}
+	ProjectPointPairAgainstConstraints(DeltaA, DeltaAlpha, CVarIAmSpeedSphereStaticContactKeepsSpin.GetValueOnAnyThread() != 0, false);
     SetPhysAcceleration(GetPhysAcceleration() + DeltaA);
 	SetPhysAngularAcceleration(GetPhysAngularAcceleration() + DeltaAlpha);
 }
@@ -1336,6 +1306,51 @@ void ISpeedComponent::ProjectAngularDeltaAgainstConstraints(FVector& DeltaAngula
 		if (!bChanged)
 		{
 			break;
+		}
+	}
+}
+
+void ISpeedComponent::ProjectPointPairAgainstConstraints(FVector& DeltaLinear, FVector& DeltaAngular,
+	const bool bCentredSphereKeepsPair, const bool bImpulse) const
+{
+	const FVector RequestedLinear = DeltaLinear;
+	const FVector RequestedAngular = DeltaAngular;
+	ProjectPointDeltaAgainstConstraints(DeltaLinear, DeltaAngular);
+	if (!bCentredSphereKeepsPair || (!bImpulse && DeltaAngular == RequestedAngular && DeltaLinear == RequestedLinear))
+	{
+		return;
+	}
+	for (const FPhysicalContactConstraint& Constraint : PhysicalConstraints)
+	{
+		if (IsPhysicalConstraintStillRelevant(Constraint) && !IsCentredSphereOnStatic(*this, Constraint))
+		{
+			return;
+		}
+	}
+	// Push and torque stay together: cutting only one of them would create energy.
+	// A second surface may only answer with a push along its own normal that never adds energy.
+	// Force: only while the sphere is not leaving the surface. Impulse: the sphere ends no faster
+	// into the surface than it was, or at zero if it was leaving, so that a very small change of
+	// the initial speed never makes a jump.
+	DeltaLinear = RequestedLinear;
+	DeltaAngular = RequestedAngular;
+	const FVector Velocity = GetPhysCOMVelocity();
+	for (int32 PassIdx = 0; PassIdx < ConstraintProjectionPasses; ++PassIdx)
+	{
+		for (const FPhysicalContactConstraint& Constraint : PhysicalConstraints)
+		{
+			const FVector N = Constraint.Normal.GetSafeNormal();
+			const double NormalSpeed = FVector::DotProduct(Velocity, N);
+			double IntoSurface = FVector::DotProduct(DeltaLinear, N);
+			if (bImpulse)
+			{
+				IntoSurface += FMath::Max(NormalSpeed, 0.0);
+			}
+			if (IntoSurface < 0.0 && (bImpulse || NormalSpeed <= 0.0) &&
+				IsPhysicalConstraintStillRelevant(Constraint))
+			{
+				DeltaLinear -= IntoSurface * N;
+			}
 		}
 	}
 }

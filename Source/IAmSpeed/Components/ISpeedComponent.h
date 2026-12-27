@@ -460,6 +460,8 @@ protected:
 	void ProjectLinearDeltaAgainstConstraints(FVector& DeltaLinear) const;
 	void ProjectAngularDeltaAgainstConstraints(FVector& DeltaAngular) const;
 	void ProjectPointDeltaAgainstConstraints(FVector& DeltaLinear, FVector& DeltaAngular) const;
+	// Same, but optionally keeps the push and the torque together for a centred sphere on static surfaces.
+	void ProjectPointPairAgainstConstraints(FVector& DeltaLinear, FVector& DeltaAngular, bool bCentredSphereKeepsPair, bool bImpulse) const;
 	static bool AreSimilarPhysicalConstraints(const FPhysicalContactConstraint& A, const FPhysicalContactConstraint& B);
 
 	virtual void SetIsFrozen(bool bFrozen) = 0;
