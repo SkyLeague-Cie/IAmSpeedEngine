@@ -222,6 +222,10 @@ private:
     bool TryResolveExactPlanarImpact(bool bNotifyImpact = true);
     // Bounce and friction of an impact on a curved static surface, on the plane that touches it there.
     bool TryResolveCurvedImpact();
+    // Common answer of the corners that touch a curved surface, on the plane that touches it at Touch.
+    bool SolveCurvedContact(const FVector& Touch, const FVector& N, double Bounce);
+    // Friction of a box that keeps sliding on a curved surface between two impacts.
+    bool SlideOnCurvedSurface(const FVector& Touch, const FVector& N);
     /** Refines a candidate plane against the owner-integrated vertices and
      * already established unilateral support; returns only a new contact. */
     // Arrival of a turning corner on a curved static surface.
