@@ -1391,6 +1391,19 @@ bool ISpeedWheeledComponent::OneWheelOnGround() const
 	return false;
 }
 
+double ISpeedWheeledComponent::GetStaticWheelSupportShare() const
+{
+	double Share = 0.0;
+	for (const auto& Wheel : GetWheelSubBodies())
+	{
+		if (!Wheel || !Wheel->IsOnGround() || !HasCompatibleEstablishedStaticSupport(Wheel->GetHit())) continue;
+		const double Drop = Wheel->SuspensionMaxDrop();
+		const double T = Drop > 0.0 ? FMath::Clamp((Wheel->ContactSpringDisplacement() + Drop) / (0.25 * Drop), 0.0, 1.0) : 1.0;
+		Share = FMath::Max(Share, T * T * (3.0 - 2.0 * T));
+	}
+	return Share;
+}
+
 bool ISpeedWheeledComponent::HasCompatibleEstablishedStaticSupport(
 	const SHitResult& SurfaceHit) const
 {

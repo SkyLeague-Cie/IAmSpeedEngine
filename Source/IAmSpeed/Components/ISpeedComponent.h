@@ -272,6 +272,8 @@ public:
 
 	// ==================== SubBody-specific info retrieval functions ====================
 	virtual SubBodyConfig GetSubBodyConfig(const USSubBody& SubBody) const = 0;
+	// 1 while a wheel stands on static ground, fading to 0 over the last quarter of its suspension drop. 0 without wheels.
+	virtual double GetStaticWheelSupportShare() const { return 0.0; }
 	// A fresh principal-body contact can belong to a static surface on which a
 	// subordinate support manifold is already established.  Components without
 	// subordinate supports keep the ordinary free-impact response.
