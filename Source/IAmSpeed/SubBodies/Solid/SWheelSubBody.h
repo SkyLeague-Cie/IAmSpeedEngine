@@ -123,6 +123,9 @@ public:
     bool LetsSpheresThrough() const;
     float SphereRestAcceleration() const;
     bool RestsOnSphereItLetsThrough() const;
+    // A sphere this wheel lets through meets the body behind it inside the step, then leaves: remember what the wheel reaches
+    // at that instant, its deepest, so that the support found at the end of the step does not depend on when the impact came.
+    void ObserveSphereAtImpact(const USphereSubBody& Sphere, float Delta);
     void SetOnGround(const bool& on_ground);
     void SetIsJumping(const uint8 NbFrames);
     uint8 IsJumping() const;
@@ -266,6 +269,18 @@ private:
     // Presentation evidence only; outside canonical state, response and query caches.
     TOptional<FPrimarySuspensionMiss> PrimarySuspensionMiss;
     bool bObservePrimarySuspension = false;
+
+    // Contact kept by ObserveSphereAtImpact, in the frame of the car. It lives inside one step only.
+    struct FSphereAtImpact
+    {
+        SHitResult Hit;
+        uint32 LocalFrame = 0;
+        FVector LocalPoint = FVector::ZeroVector;
+        FVector LocalNormal = FVector::UpVector;
+    };
+    TOptional<FSphereAtImpact> SphereAtImpact;
+    bool ProbeSuspensionOnSpheres(SHitResult& OutHit, float Delta, const USphereSubBody* Only = nullptr) const;
+    bool RecallSphereAtImpact(SHitResult& OutHit) const;
 
 protected:
     virtual bool SweepSuspensionOnGround(SHitResult& OutHit, const float& delta);

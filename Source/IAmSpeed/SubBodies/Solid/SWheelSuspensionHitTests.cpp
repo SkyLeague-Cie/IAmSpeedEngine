@@ -218,6 +218,35 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
         Shape.IntersectDuringMovement(NearSphere->MakeSphere(), Start, End, Delta));
     Exercise(Boxes, BoxSweep, NearBox, FarBox, TieBox, SelfBox,
         Shape.IntersectDuringMovement(NearBox->MakeBox(), Start, End, Delta));
+
+    // A sphere that met the hull inside the step and left: the wheel keeps what it reached then, in that step only.
+    auto* Passing = NewObject<USphereSubBody>(Other);
+    Passing->SetRadiusForConfiguration(2.0f);
+    auto& Hit = const_cast<SHitResult&>(Wheel->GetHit());
+    auto Impact = [&](bool bLetThrough)
+    {
+        Movement->bWheelsLetSpheresThrough = bLetThrough;
+        Wheel->ResetForFrame(Delta);
+        PoseAt(Passing, -4.0f); Spheres = {Passing};
+        Wheel->ObserveSphereAtImpact(*Passing, Delta);
+        PoseAt(Passing, -40.0f);
+    };
+    Impact(false);
+    TestFalse(TEXT("A solid wheel keeps nothing of the impact"), (Wheel->*SphereSweep)(Hit, Delta));
+    Impact(true);
+    Movement->SetPhysLocation(FVector(3.0f, 0.0f, 0.0f));
+    TestTrue(TEXT("The impact counts at the end of the step"), (Wheel->*SphereSweep)(Hit, Delta));
+    TestTrue(TEXT("It names the sphere"), Hit.SubBody.Get() == Passing);
+    TestTrue(TEXT("It follows the car"), Hit.ImpactPoint.Equals(FVector(3.0f, 0.0f, -2.0f), 0.01f));
+    Movement->SetPhysLocation(FVector::ZeroVector);
+    Wheel->ResetForFrame(Delta);
+    TestFalse(TEXT("It is gone at the next step"), (Wheel->*SphereSweep)(Hit, Delta));
+    Impact(true);
+    PoseAt(Passing, -5.0f);
+    TestTrue(TEXT("Still in reach"), (Wheel->*SphereSweep)(Hit, Delta));
+    TestTrue(TEXT("The place at the end of the step wins"), Hit.ImpactPoint.Equals(FVector(0.0f, 0.0f, -3.0f), 0.01f));
+    Movement->bWheelsLetSpheresThrough = false;
+    Spheres.Reset(); PendingContacts.Reset();
     return true;
 }
 #endif

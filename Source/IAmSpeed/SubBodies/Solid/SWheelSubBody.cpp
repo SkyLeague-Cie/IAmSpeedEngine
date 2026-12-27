@@ -339,6 +339,7 @@ void USWheelSubBody::Initialize(ISpeedComponent* InParentComponent)
 void USWheelSubBody::ResetForFrame(const float& Delta)
 {
     ClearPrimarySuspensionMiss();
+    SphereAtImpact.Reset();
     // CurrentHit = SHitResult(); // do not reset current hit, because netcode needs it to know if wheel is transitionning on wall/ground
     FutureHit = SHitResult();
     ResetIgnoredComponents();
@@ -811,6 +812,46 @@ bool USWheelSubBody::SweepSuspensionOnGround(SHitResult& OutHit, const float& de
 
 bool USWheelSubBody::SweepSuspensionOnSpheres(SHitResult& OutHit,  const float& delta)
 {
+    if (!ProbeSuspensionOnSpheres(OutHit, delta) && !RecallSphereAtImpact(OutHit))
+        return false;
+
+    SetOnGround(true);
+    if (WheelComponent)
+    {
+        WheelComponent->NotifyWheelOnGroundStateChanged();
+    }
+    // ParentComponent->SetHadImpactThisFrame(true);
+
+    return true;
+}
+
+void USWheelSubBody::ObserveSphereAtImpact(const USphereSubBody& Sphere, float Delta)
+{
+    FSphereAtImpact Seen;
+    if (!LetsSpheresThrough() || !PWheel || !PSuspension || !ProbeSuspensionOnSpheres(Seen.Hit, Delta, &Sphere))
+        return;
+    const FTransform ChassisTM(ParentComponent->GetPhysRotation(), ParentComponent->GetPhysLocation());
+    Seen.LocalFrame = ParentComponent->NumFrame();
+    Seen.LocalPoint = ChassisTM.InverseTransformPositionNoScale(Seen.Hit.ImpactPoint);
+    Seen.LocalNormal = ChassisTM.InverseTransformVectorNoScale(Seen.Hit.ImpactNormal);
+    SphereAtImpact = Seen;
+}
+
+bool USWheelSubBody::RecallSphereAtImpact(SHitResult& OutHit) const
+{
+    if (!SphereAtImpact.IsSet() || SphereAtImpact->LocalFrame != ParentComponent->NumFrame()
+        || !SphereAtImpact->Hit.SubBody.IsValid() || !LetsSpheresThrough())
+        return false;
+    const FTransform ChassisTM(ParentComponent->GetPhysRotation(), ParentComponent->GetPhysLocation());
+    OutHit = SphereAtImpact->Hit;
+    OutHit.ImpactPoint = ChassisTM.TransformPositionNoScale(SphereAtImpact->LocalPoint);
+    OutHit.ImpactNormal = Speed::QuantizeUnitNormal(ChassisTM.TransformVectorNoScale(SphereAtImpact->LocalNormal));
+    OutHit.Location = OutHit.ImpactPoint + Radius() * ChassisTM.GetUnitAxis(EAxis::Z);
+    return true;
+}
+
+bool USWheelSubBody::ProbeSuspensionOnSpheres(SHitResult& OutHit, float delta, const USphereSubBody* Only) const
+{
     // --------------------------------------------------
     // Build suspension sweep segment
     // --------------------------------------------------
@@ -851,6 +892,7 @@ bool USWheelSubBody::SweepSuspensionOnSpheres(SHitResult& OutHit,  const float& 
         USphereSubBody* OtherSphere = OtherSphereRef.Get();
         if (!OtherSphere) continue;
         if (OtherSphere->GetOwner() == GetOwner()) continue;
+        if (Only && OtherSphere.Get() != Only) continue;
 
         // Ignore already-hit Spheres this frame
         if (IgnoredComponents.Contains(OtherSphere))
@@ -884,14 +926,6 @@ bool USWheelSubBody::SweepSuspensionOnSpheres(SHitResult& OutHit,  const float& 
     OutHit.FrameTag = ParentComponent->NumFrame();
     OutHit.ImpactNormal = Speed::QuantizeUnitNormal(OutHit.ImpactNormal);
     OutHit.Location = OutHit.ImpactPoint + Radius() * (bProbeWithRay ? CarUp : OutHit.ImpactNormal);
-
-    SetOnGround(true);
-    if (WheelComponent)
-    {
-        WheelComponent->NotifyWheelOnGroundStateChanged();
-    }
-    // ParentComponent->SetHadImpactThisFrame(true);
-
     return true;
 }
 

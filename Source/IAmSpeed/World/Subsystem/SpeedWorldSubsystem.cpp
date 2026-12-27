@@ -3817,6 +3817,22 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             auto MatrixResolution042 = Speed::CollisionMatrix042::FObserver::Before(
                 Frame, TimePassed, *Resolver, Hit.Hit);
 #endif
+            // Wheels that let spheres through read this sphere now: the response sends it away before the end of the step.
+            if (RollingBodyA && RollingBodyB)
+            {
+                USolidSubBody* Met[] = { RollingBodyA, RollingBodyB };
+                for (int32 Side = 0; Side < 2; ++Side)
+                {
+                    const USphereSubBody* Sphere = Cast<USphereSubBody>(Met[Side]);
+                    ISpeedComponent* Behind = Met[1 - Side]->GetParentComponent();
+                    const USpeedWheeledComponent* Wheeled = Behind ? Behind->AsWheeledPhysicsComponent() : nullptr;
+                    if (!Sphere || Sphere->IsA<USWheelSubBody>() || !Wheeled || !Wheeled->WheelsLetSpheresThrough()) continue;
+                    for (auto& Wheel : Wheeled->GetWheelSubBodies())
+                    {
+                        if (Wheel) Wheel->ObserveSphereAtImpact(*Sphere, Dt);
+                    }
+                }
+            }
             ISpeedComponent* TurningCar = nullptr;
             ISpeedComponent* MetSphere = nullptr;
             USolidSubBody* SphereBody = nullptr;
