@@ -10,6 +10,7 @@
 #include "Components/BoxComponent.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "HAL/IConsoleManager.h"
 #include "WheelSystem.h"
 #include "SuspensionSystem.h"
 #include <atomic>
@@ -219,6 +220,13 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
         Shape.IntersectDuringMovement(NearSphere->MakeSphere(), Start, End, Delta));
     Exercise(Boxes, BoxSweep, NearBox, FarBox, TieBox, SelfBox,
         Shape.IntersectDuringMovement(NearBox->MakeBox(), Start, End, Delta));
+
+    // This world has no analytic surfaces: its ground is a plain Unreal box.
+    IConsoleVariable* Backend = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.StaticCollision.Backend"));
+    if (!TestNotNull(TEXT("Static collision backend setting"), Backend)) return false;
+    const int32 PreviousBackend = Backend->GetInt();
+    Backend->Set(0, ECVF_SetByCode);
+    ON_SCOPE_EXIT { Backend->Set(PreviousBackend, ECVF_SetByCode); };
 
     // A sphere that met the hull inside the step and left: the wheel keeps what it reached then, in that step only,
     // and only when nothing else supports it at the end. This is the whole search, not one of its branches.
