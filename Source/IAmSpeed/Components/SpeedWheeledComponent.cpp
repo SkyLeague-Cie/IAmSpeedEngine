@@ -2563,6 +2563,8 @@ void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Del
         if (!Wheel || !Wheel->IsOnGround()) continue;
         const FVector Normal = Wheel->GetHitContactNormal().GetSafeNormal();
         if (Normal.IsNearlyZero() || Up.IsNearlyZero()) continue;
+        const float TireShare = GetTireForceShare(*Wheel);
+        if (TireShare <= 0.f) continue;
         // Car::_UpdateWheels uses the unprojected wheel axle for its curve input.
         FVector CurveAxle = GetPhysRightVector().GetSafeNormal();
         if (Index < 2) CurveAxle = FQuat(Up, Angle).RotateVector(CurveAxle);
@@ -2592,7 +2594,7 @@ void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Del
         const float ContactLat = FVector::DotProduct(ContactVelocity, Axle);
         // btContactConstraint.cpp: damping .2; btVehicleRL.cpp: mass/3, then dt.
         // AddPhysForceAtPoint supplies that same force to the existing IAS integrator.
-        const FVector Force = Axle * (-.2f * ContactLat / Denom) * (PhysicalMass / 3.f) * Grip;
+        const FVector Force = Axle * (-.2f * ContactLat / Denom) * (PhysicalMass / 3.f) * Grip * TireShare;
         const FVector Point = COM + Arm - FVector::DotProduct(Arm, Up) * Up;
         AddPhysForceAtPoint(Force, Point);
         if (bDebug && NumFrame() % DebugEvery == 0)
@@ -2734,6 +2736,8 @@ void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
         if (!Wheel || !Wheel->IsOnGround()) continue;
         const FVector Normal = Wheel->GetHitContactNormal().GetSafeNormal();
         if (Normal.IsNearlyZero() || Up.IsNearlyZero()) continue;
+        const float TireShare = GetTireForceShare(*Wheel);
+        if (TireShare <= 0.f) continue;
         // Car::_UpdateWheels uses the unprojected wheel axle for its curve input.
         FVector CurveAxle = GetPhysRightVector().GetSafeNormal();
         if (Index < 2) CurveAxle = FQuat(Up, Angle).RotateVector(CurveAxle);
@@ -2780,7 +2784,7 @@ void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
             ForceAmount = WheelBrakeLimit > 0.f
                 ? FMath::Clamp(RollingForce, -WheelBrakeLimit, WheelBrakeLimit) * (PhysicalMass / 3.f) : 0.f;
         }
-        const FVector Force = Longitudinal * ForceAmount * Grip;
+        const FVector Force = Longitudinal * ForceAmount * Grip * TireShare;
         const FVector Arm = Contact - COM;
         const FVector Point = COM + Arm - FVector::DotProduct(Arm, Up) * Up;
         AddPhysForceAtPoint(Force, Point);

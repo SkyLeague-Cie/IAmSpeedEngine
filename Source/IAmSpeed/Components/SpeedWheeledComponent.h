@@ -496,6 +496,9 @@ public:
     // True: the lateral tire force stays along the wheel axle, in the body's own plane, and acts where the suspension
     // axis meets the ground. False: the axle is first projected on the ground. Both agree when the body is level.
     virtual bool KeepsLateralTireForceInBodyPlane() const { return false; }
+    // Part of the coming step during which a wheel can use its tire: 1 for a wheel on the ground. A car whose suspension
+    // is shorter than the swept wheel can say 0 while only the swept wheel touches.
+    virtual float GetTireForceShare(const USWheelSubBody& Wheel) const { return 1.f; }
 
 	//=========== Configuration parameters for the movement component ===========
 	// Time in seconds before the component can move at the start of the simulation or after being reset (e.g. after a respawn)
