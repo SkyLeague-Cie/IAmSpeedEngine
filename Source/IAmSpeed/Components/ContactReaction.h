@@ -21,6 +21,34 @@ inline double ContactReaction(double Push, double AlreadyApplied, double Separat
     return FMath::Max(-Push - FMath::Max(Absorbed, 0.0), 0.0);
 }
 
+/**
+ * How far a surface with another normal goes on with the contact of this one, from the dot product of both normals.
+ * All of it while that surface can carry back at least half of a push along this normal (up to 45 degrees), then
+ * smoothly down to none at a right angle, where the other surface says nothing about this contact.
+ */
+inline double ContactContinuity(double NormalDot)
+{
+    const double Share = FMath::Min(2.0 * FMath::Square(FMath::Max(NormalDot, 0.0)), 1.0);
+    return Share * Share * (3.0 - 2.0 * Share);
+}
+
+/**
+ * Mean speed at which a body really leaves a surface during the step.
+ *
+ * @param Leaving		Speed along the normal, above 0: the answer on a plane.
+ * @param GapHere		Present distance along the normal, 0 or below. An overlap left by the last step is not a motion.
+ * @param DotHere		Dot product of the normal and of the one found at the present position.
+ * @param GapAhead		Distance along the normal after the step without any push.
+ * @param DotAhead		Dot product of the normal and of the one found after the step.
+ */
+inline double SpeedAwayFromSurface(double Leaving, double GapHere, double DotHere, double GapAhead, double DotAhead,
+    double StepsPerSecond)
+{
+    const double Overlap = FMath::Max(-GapHere, 0.0) * ContactContinuity(DotHere);
+    const double Measured = FMath::Clamp((GapAhead + Overlap) * StepsPerSecond, 0.0, Leaving);
+    return Leaving - (Leaving - Measured) * ContactContinuity(DotAhead);
+}
+
 struct FAnsweringContact
 {
     FVector Normal = FVector::ZeroVector;

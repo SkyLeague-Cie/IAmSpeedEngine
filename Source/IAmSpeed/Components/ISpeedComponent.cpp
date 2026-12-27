@@ -139,14 +139,8 @@ namespace
 			}
 			return Leaving;
 		}
-		const double Measured = FMath::Clamp((GapAhead - GapHere) / Step, 0.0, Leaving);
-		// The square is the share of a push along Normal that the surface ahead can carry back along Normal:
-		// all of it where the surface goes on smoothly, none for a wall at a right angle.
-		const double Carried = FMath::Square(FMath::Clamp(FVector::DotProduct(NormalAhead, Normal), 0.0, 1.0));
-		// The rest of the push meets no surface. One step of gravity absorbs it already: the full leaving speed would make
-		// a few hundredths of missing share count as a contact that has ended, in every curve taken fast.
-		const double Free = FMath::Min(Leaving, FMath::Max(Measured, Owner.GetNominalGravityAcceleration().Size() * Step));
-		return Free - (Free - Measured) * Carried;
+		return Speed::SpeedAwayFromSurface(Leaving, GapHere, FVector::DotProduct(NormalHere, Normal),
+			GapAhead, FVector::DotProduct(NormalAhead, Normal), GetFullStepsPerSecond());
 	}
 
 	// A call-local view shares the origin formulas without reconstructing fields

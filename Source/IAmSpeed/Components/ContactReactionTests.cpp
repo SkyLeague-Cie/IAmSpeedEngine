@@ -43,6 +43,25 @@ bool FIAmSpeedContactReactionTest::RunTest(const FString&)
     }
     TestEqual(TEXT("largest energy added by one step"), LargestGain, StepOfGravity * StepOfGravity / 8.0, 1.e-4);
 
+    // A plane: the speed along the normal, whatever overlap the last step left.
+    using Speed::SpeedAwayFromSurface;
+    for (const double Overlap : {0.0, 0.001, 0.01, 0.05})
+        for (const double Leaving : {0.1, 1.0, 5.0, 500.0})
+            TestEqual(TEXT("a plane gives the leaving speed"),
+                SpeedAwayFromSurface(Leaving, -Overlap, 1.0, Leaving / Rate - Overlap, 1.0, Rate), Leaving, 1.e-9);
+    // Leaving the floor beside a wall at a right angle: reaching the wall or not, ahead or now, changes nothing.
+    TestEqual(TEXT("overlapping a wall ahead"), SpeedAwayFromSurface(500.0, 0.0, 1.0, -1.0, 0.0, Rate), 500.0, 1.e-9);
+    TestEqual(TEXT("overlapping a wall now"), SpeedAwayFromSurface(500.0, -1.0, 0.0, 0.5, 1.0, Rate), 60.0, 1.e-9);
+    // A curve that turns by 10 degrees in a fast step still holds the sphere.
+    TestEqual(TEXT("meeting a curve again"),
+        SpeedAwayFromSurface(500.0, 0.0, 1.0, 0.0, FMath::Cos(FMath::DegreesToRadians(10.0)), Rate), 0.0, 1.e-9);
+    // Small offset, small difference: neither the angle nor the distance ahead makes a step.
+    for (double Degrees = 0.0; Degrees < 95.0; Degrees += 0.01)
+    {
+        const auto At = [](double Angle) { return Speed::ContactContinuity(FMath::Cos(FMath::DegreesToRadians(Angle))); };
+        if (FMath::Abs(At(Degrees + 0.01) - At(Degrees)) > 0.0006) { AddError(TEXT("the continuity of a contact jumps")); break; }
+    }
+
     const FVector Down(0.0, 0.0, -Gravity), Up = FVector::UpVector, FromWall = FVector::ForwardVector;
     const auto Answered = [Rate](FVector Push, const FVector& Applied, TConstArrayView<FAnsweringContact> Contacts)
     {
