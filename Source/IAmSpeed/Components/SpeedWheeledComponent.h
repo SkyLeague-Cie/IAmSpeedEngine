@@ -496,6 +496,14 @@ public:
 	float GroundSpeedLoss = 0.0f;
 	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly, meta = (ClampMin = "0.0"))
 	float GroundSpinLoss = 0.0f;
+	// Per car, while it drives on its wheels on flat ground: speed (cm/s) along the ground normal below which it stops creeping.
+	// See p.IAmSpeed.WheelFrame.GroundRestSpeed.
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly, meta = (ClampMin = "0.0"))
+	float GroundRestSpeed = 0.0f;
+	// Per car: height (cm) above the mass centre of the point where the reference ground handling measures the slip of each wheel.
+	// See p.IAmSpeed.WheelFrame.GroundSlipPointHeight.
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
+	float GroundSlipPointHeight = 0.0f;
     void ConfigureRocketSimGroundHandlingDefaults();
     // Derived gameplay owners expose their recorded raw boost request and actual fuel.
     virtual bool HasBoostThrottleForRocketSimGroundHandling() const { return false; }

@@ -309,6 +309,11 @@ static TAutoConsoleVariable<float> CVarIAmSpeedGroundSpinLoss(
 	-1.0f,
 	TEXT("Angular velocity in rad/s that a car driving on its wheels loses in a second about each world axis, down to a stop. Negative: each car's own value."),
 	ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedGroundRestSpeed(
+	TEXT("p.IAmSpeed.WheelFrame.GroundRestSpeed"),
+	-1.0f,
+	TEXT("A car driving on its wheels on flat ground does not creep along the ground normal below half of this speed in cm/s; from this speed on nothing changes. Negative: each car's own value."),
+	ECVF_Default);
 static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnContactAtImpactTime(
 	TEXT("p.IAmSpeed.WheelFrame.GroundTurnContactAtImpactTime"),
 	-1,
@@ -332,6 +337,20 @@ bool DrivesOnItsWheels(ISpeedComponent& Owner)
 	for (const USSubBody* Body : Owner.GetSubBodies())
 		if (const UBoxSubBody* Box = Cast<UBoxSubBody>(Body); Box && Box->HasPersistentGroundContact()) return false;
 	return true;
+}
+
+// The normal that all the wheels on the ground share. False on a curve or an edge.
+bool FlatGroundNormal(const USpeedWheeledComponent& Wheeled, FVector& Normal)
+{
+	Normal = FVector::ZeroVector;
+	for (const auto& Wheel : Wheeled.GetWheelSubBodies())
+	{
+		if (!Wheel || !Wheel->IsOnGround()) continue;
+		const FVector Own = Wheel->GetHitContactNormal().GetSafeNormal();
+		if (Own.IsNearlyZero() || (!Normal.IsZero() && !Own.Equals(Normal, 1.e-4))) return false;
+		if (Normal.IsZero()) Normal = Own;
+	}
+	return !Normal.IsZero();
 }
 
 bool TurnsAtEndOfStepRate(ISpeedComponent& Owner, const int32 Forced)
@@ -3037,6 +3056,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     // Before any sub-body copies the state of its car. All forces and the angular speed limit are already applied.
     const float ForcedSpeedLoss = CVarIAmSpeedGroundSpeedLoss.GetValueOnAnyThread();
     const float ForcedSpinLoss = CVarIAmSpeedGroundSpinLoss.GetValueOnAnyThread();
+    const float ForcedRestSpeed = CVarIAmSpeedGroundRestSpeed.GetValueOnAnyThread();
     if (!bPreparedIntervalRouteRequested)
     {
         for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
@@ -3045,11 +3065,14 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             if (!Wheeled) continue;
             const float SpeedLoss = ForcedSpeedLoss < 0.0f ? Wheeled->GroundSpeedLoss : ForcedSpeedLoss;
             const float SpinLoss = ForcedSpinLoss < 0.0f ? Wheeled->GroundSpinLoss : ForcedSpinLoss;
-            if ((SpeedLoss <= 0.0f && SpinLoss <= 0.0f) || !DrivesOnItsWheels(*Comp)) continue;
+            const float RestSpeed = ForcedRestSpeed < 0.0f ? Wheeled->GroundRestSpeed : ForcedRestSpeed;
+            if ((SpeedLoss <= 0.0f && SpinLoss <= 0.0f && RestSpeed <= 0.0f) || !DrivesOnItsWheels(*Comp)) continue;
             if (SpeedLoss > 0.0f)
                 Comp->SetPhysAcceleration(Speed::AccelerationWithLoss(Comp->GetPhysVelocity(), Comp->GetPhysAcceleration(), SpeedLoss, Dt));
             if (SpinLoss > 0.0f)
                 Comp->SetPhysAngularAcceleration(Speed::AccelerationWithLoss(Comp->GetPhysAngularVelocity(), Comp->GetPhysAngularAcceleration(), SpinLoss, Dt));
+            if (FVector Normal; RestSpeed > 0.0f && FlatGroundNormal(*Wheeled, Normal))
+                Comp->SetPhysAcceleration(Speed::AccelerationWithoutCreep(Comp->GetPhysVelocity(), Comp->GetPhysAcceleration(), Normal, RestSpeed, Dt));
         }
     }
     const int32 ForcedGroundTurn = CVarIAmSpeedGroundTurnAtEndOfStepRate.GetValueOnAnyThread();

@@ -81,6 +81,16 @@ bool FIAmSpeedSmallRotationIntegrationTest::RunTest(const FString& Parameters)
 				FMath::Abs(After(FVector(Speed0 + 1.e-5, 0, 0), A * 0).X - After(FVector(Speed0, 0, 0), A * 0).X) <= 1.01e-5);
 	}
 
+	// A car at rest on its wheels does not creep towards or away from the ground; its other motion is untouched.
+	{
+		const FVector Up = FVector::UpVector;
+		const auto After = [&](const double Speed0) { const FVector V(1000, 20, Speed0); return FVector(V + Speed::AccelerationWithoutCreep(V, FVector::ZeroVector, Up, .6, Step) * Step); };
+		TestTrue(TEXT("a creep stops, the rest of the motion stays"), After(.28).Equals(FVector(1000, 20, 0), 1.e-9) && After(-.28).Equals(FVector(1000, 20, 0), 1.e-9));
+		TestTrue(TEXT("a real motion is kept"), After(.61).Equals(FVector(1000, 20, .61), 1.e-9) && After(-30).Equals(FVector(1000, 20, -30), 1.e-9));
+		for (const double Speed0 : { -.6, -.45, -.3, 0., .3, .45, .6 })
+			TestTrue(TEXT("a small change of creep gives a small change of result"), FMath::Abs(After(Speed0 + 1.e-5).Z - After(Speed0).Z) <= 2.01e-5);
+	}
+
 	// The angular velocity a contact reads: the one of the impact time, with no jump where a step ends and the next one starts.
 	const FVector Lever(70, 25, 10), Approach = FVector(1, .1, .1).GetSafeNormal(), Rate(0, 0, 1.5);
 	for (const double Sign : { 1., -1. })

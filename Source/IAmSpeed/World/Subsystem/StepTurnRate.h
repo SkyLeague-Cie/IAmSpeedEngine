@@ -31,6 +31,17 @@ inline FVector AccelerationWithLoss(const FVector& Velocity, const FVector& Acce
 }
 
 /**
+ * Keeps a body from creeping along Normal: below half of RestSpeed it does not move that way, from RestSpeed on nothing changes.
+ * In between the speed rises without a jump. Returns the acceleration to use instead.
+ */
+inline FVector AccelerationWithoutCreep(const FVector& Velocity, const FVector& Acceleration, const FVector& Normal, const double RestSpeed, const double StepSeconds)
+{
+	const double End = FVector::DotProduct(Velocity + Acceleration * StepSeconds, Normal);
+	const double Kept = FMath::Clamp(2.0 * FMath::Abs(End) - RestSpeed, 0.0, FMath::Abs(End));
+	return Acceleration - Normal * ((End - (End < 0.0 ? -Kept : Kept)) / StepSeconds);
+}
+
+/**
  * The part of that change which a body turning at the end-of-step rate has not received yet when it meets something,
  * to take off for the response and to give back after it. Without this, a response just before a step boundary reads
  * one angular velocity, and the same response just after it reads the next one.
