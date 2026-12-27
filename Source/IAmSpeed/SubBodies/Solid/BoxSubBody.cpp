@@ -5370,28 +5370,33 @@ bool UBoxSubBody::RefineCurvedTOI(UWorld* World, SHitResult& Hit, bool bFound, f
     constexpr int32 Pieces = 2;
     const FVector ToCenter = GetLocalOffset() - ParentComponent->GetPhysCenterOfMassLocal();
     const FVector StartCenter = Initial.Location + Initial.Rotation.RotateVector(ToCenter);
-    if (bFound && Hit.ContactFeatureThis != Speed::EContactFeatureKind::Vertex)
-    {
-        // An edge that meets a hollow surface squarely, as in a straight climb, touches it by its two corners: follow them
-        // too. An edge or a face that touches between its corners, on a surface that bulges, keeps the answer of the sweep.
-        constexpr double CornerTouches = 0.05; // cm
-        const FVector SweptCenter = Initial.Integrate(Hit.TOI).Location + Initial.Rotation.RotateVector(ToCenter);
-        const FQuat BoxQ = Initial.Rotation * GetLocalRotation();
-        double Nearest = DBL_MAX;
-        for (int32 Corner = 0; Corner < 8; ++Corner)
-        {
-            const FVector Local((Corner & 1) ? BoxExtent.X : -BoxExtent.X,
-                (Corner & 2) ? BoxExtent.Y : -BoxExtent.Y, (Corner & 4) ? BoxExtent.Z : -BoxExtent.Z);
-            Nearest = FMath::Min(Nearest, (SweptCenter + BoxQ.RotateVector(Local) - Hit.ImpactPoint).SizeSquared());
-        }
-        if (Nearest > CornerTouches * CornerTouches) return true;
-    }
     const auto CornerAt = [&](const int32 Corner, const float Time)
     {
         const SKinematic Pose = Initial.Integrate(Time);
         const FVector Local((Corner & 1) ? BoxExtent.X : -BoxExtent.X,
             (Corner & 2) ? BoxExtent.Y : -BoxExtent.Y, (Corner & 4) ? BoxExtent.Z : -BoxExtent.Z);
         return Pose.Location + Pose.Rotation.RotateVector(ToCenter + GetLocalRotation().RotateVector(Local));
+    };
+    // The sweep found an edge or a face. On a hollow surface it is a squarely landing edge, as in a straight climb, and its
+    // corners touch first: follow them. On a surface that bulges, the box is already inside when its corners arrive, or no
+    // corner arrives: the sweep then keeps its answer.
+    const bool bBetweenCorners = bFound && Hit.ContactFeatureThis != Speed::EContactFeatureKind::Vertex;
+    const auto IsInsideAt = [&](const float Time)
+    {
+        constexpr double Inside = 0.05; // cm
+        const SKinematic Pose = Initial.Integrate(Time);
+        Speed::Analytic::FWorldQuery Box;
+        Box.Shape = Speed::Analytic::EQueryShape::Box;
+        Box.Start = Box.End = FVector3d(Pose.Location + Pose.Rotation.RotateVector(ToCenter));
+        Box.Rotation = FQuat4d(Pose.Rotation * GetLocalRotation());
+        Box.HalfExtent = FVector3d(BoxExtent);
+        Box.bApplyCollisionFilter = true; Box.bAuthorityOnly = true; Box.bIncludeCompactPatches = true;
+        Box.TraceChannel = static_cast<uint8>(GetCollisionChannel());
+        Box.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
+        Box.RequiredSourceId = Hit.SourceId; Box.RequiredSurfaceId = Hit.SurfaceId; Box.RequiredCanonicalGroupId = Hit.CanonicalGroupId;
+        Box.InitialOverlapTolerance = 0;
+        const auto Overlap = StaticWorld->SweepSingle(Box);
+        return Overlap.bHit && Overlap.bStartPenetrating && Overlap.PenetrationDepth > Inside;
     };
     Speed::Analytic::FWorldQuery Probe;
     Probe.Shape = Speed::Analytic::EQueryShape::Ray;
@@ -5428,6 +5433,7 @@ bool UBoxSubBody::RefineCurvedTOI(UWorld* World, SHitResult& Hit, bool bFound, f
             break;
         }
     }
+    if (bBetweenCorners && IsInsideAt(FirstTime)) return true;
     if (FirstCorner == INDEX_NONE) return false;
     const auto Source = Bridge->FindAnalyticSourceComponent(First.SourceId);
     if (!Source.IsValid()) return bFound;
