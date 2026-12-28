@@ -1135,6 +1135,7 @@ bool FStaticWorldQueryAudit::TryCompactAuthorityMulti(
 	}
 	FWorldQuery Query = MakeQuery(
 		Start, End, Rotation, Shape, 0, ObjectTypes, true);
+	const bool bSweepFilter = Projection && Projection->ApplySweepFilter(Query);
 	Query.bAuthorityOnly = true;
 	Query.bIncludeCompactPatches = true;
 	Query.bIncludeTriangles = !bStrict;
@@ -1168,7 +1169,7 @@ bool FStaticWorldQueryAudit::TryCompactAuthorityMulti(
                     GStaticWorldAuditFrame.CanonicalPoseClearCount);
             return true;
         }
-		const bool bProjection = Projection && Projection->IsActive() && prepared &&
+		const bool bProjection = !bSweepFilter && Projection && Projection->IsActive() && prepared &&
 			prepared->MatchesPreparedSnapshot(StaticWorld->GetPreparedSnapshot());
 		const bool bFound = bProjection
 			? prepared->TryFindDeepestSphereProjection(Query, *Projection, Analytic)

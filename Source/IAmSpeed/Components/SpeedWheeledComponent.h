@@ -484,6 +484,9 @@ public:
 	// Per car: turn a step driven on the wheels at the angular velocity of its end. See p.IAmSpeed.WheelFrame.GroundTurnAtEndOfStepRate.
 	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
 	bool bGroundTurnAtEndOfStepRate = false;
+	// Per car, with the turn above: meet a sphere at the angular velocity of the impact time. See p.IAmSpeed.WheelFrame.GroundTurnContactAtImpactTime.
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
+	bool bGroundTurnContactAtImpactTime = false;
 	// Per car: apply the reference ground forces where the suspension axis meets the ground. See p.IAmSpeed.WheelFrame.GroundForceContactAlongSuspension.
 	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
 	bool bGroundForceContactAlongSuspension = false;
@@ -868,6 +871,7 @@ private:
 	std::shared_ptr<FLegacyWheeledIngress> LegacyWheeledIngress;
 	std::unique_ptr<FLegacyWheeledOwner> LegacyWheeledOwner;
 	bool bLegacyWheeledRetired = false;
+	bool RetireRemoteInputAtPausedBoundary(uint32 TimeoutMilliseconds);
 	std::atomic<bool> bInputRetirementRequested{false};
 	std::atomic<bool> bInputRetirementCompleted{false};
 	bool bWheeledEndPlayTeardown = false; // GT-only, excludes physics-state recreation.
@@ -964,6 +968,7 @@ private:
 	friend class FSkycarFlipResetEligibilityTest;
 	friend class FIAmSpeedWheeledInputQueueTest;
 	friend class FIAmSpeedProducedWheeledInputBoundaryTest;
+	friend class FIAmSpeedAdapterRespawnBoundaryTest;
 	friend class FIAmSpeedProducedInputWorkerOrderTest;
 	friend class FIAmSpeedNativeCarsCamera1217;
  friend class FIAmSpeedNativeAnalyticContacts1221;

@@ -36,6 +36,7 @@ void ObserveCallbackStage(uint32 stage,uint64 start);
 #include "IAmSpeed/Components/SafeNetworkPhysicsComponent.h"
 #include "ChaosVehicleWheel.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -979,6 +980,20 @@ bool USpeedWheeledComponent::RetireSpeedWorldAdapterBeforeTeardown()
 	return true;
 }
 
+bool USpeedWheeledComponent::RetireRemoteInputAtPausedBoundary(const uint32 TimeoutMilliseconds)
+{
+	check(IsInGameThread());
+	// The paused worker keeps servicing its boundary, which answers this request.
+	bInputRetirementRequested.store(true, std::memory_order_release);
+	const double Deadline = FPlatformTime::Seconds() + double(TimeoutMilliseconds) / 1000.0;
+	while (!bInputRetirementCompleted.load(std::memory_order_acquire))
+	{
+		if (FPlatformTime::Seconds() >= Deadline) return false;
+		FPlatformProcess::SleepNoStats(.0005f);
+	}
+	return true;
+}
+
 void USpeedWheeledComponent::JoinInputWorkerBeforeStorageDestruction()
 {
 	if (bSpeedWorldAdapterRetiredForTeardown) return;
@@ -1000,15 +1015,18 @@ void USpeedWheeledComponent::JoinInputWorkerBeforeStorageDestruction()
 			const auto View = It->ReadInputRegistryView();
 			auto* Subsystem = World->GetSubsystem<USpeedWorldSubsystem>();
 			const uint64 Actor = Subsystem ? Subsystem->GetSimulationStableId(*this) : 0;
-			bool bStillBound = !View || !Actor;
+			// A remote-driven or driverless car never owns a registry binding, so a
+			// world without any registry does not leave it bound.
+			bool bStillBound = !Actor || (!View && !HasLegacyRemoteInputAuthority());
 			if (View)
 				for (const auto& Binding : View->Bindings)
 					for (const auto& Target : Binding.Actors)
 						bStillBound |= Target.Id == Actor;
 			// A controller may already have retired this actor's session. The
 			// acknowledged pause then protects storage without killing its next run.
-			if (!HasLegacyRemoteInputAuthority() && !bStillBound
-				&& Boundary == ESimulationQuiescence::BoundaryAcknowledged)
+			// A remote ingress is retired by the worker that owns it, while paused.
+			if (!bStillBound && Boundary == ESimulationQuiescence::BoundaryAcknowledged
+				&& (!HasLegacyRemoteInputAuthority() || RetireRemoteInputAtPausedBoundary(1000)))
 			{
 				// Pause ACK does not park ServiceBoundary. Remove the unbound
 				// component under the exclusive service ACK before EndPlay frees

@@ -1,5 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "Engine/EngineTypes.h"
 class ISpeedComponent;class USWheelSubBody;class USphereSubBody;class USpeedWorldSubsystem;
 struct FCollisionShape;struct FCollisionQueryParams;
 namespace Speed {
@@ -55,10 +56,16 @@ class IAMSPEED_API FNativeSphereProjectionScope final
     FVector Center=FVector::ZeroVector;
     float Radius=0;
     int32 Pass=INDEX_NONE;
+    uint64 SweepObjectTypes=0;
+    uint8 SweepChannel=uint8(ECC_WorldDynamic);
     FNativeSphereProjectionScope(const USphereSubBody&,const ISpeedComponent&,const FVector&,float,int32);
     bool Matches(const Analytic::FWorldQuery&,const FPreparedCanonicalStaticQueryService&) const;
 public:
     bool IsActive() const {return Step&&Phase;}
+    // A sphere on its own collision channel may cross surfaces that ignore this
+    // channel. The projection must then use the filter of its sweeps, or it would
+    // push the sphere back out. Spheres on the ordinary channel keep the object query.
+    bool ApplySweepFilter(Analytic::FWorldQuery& Query) const;
     FNativeSphereProjectionScope(const FNativeSphereProjectionScope&)=delete;
     FNativeSphereProjectionScope& operator=(const FNativeSphereProjectionScope&)=delete;
 };

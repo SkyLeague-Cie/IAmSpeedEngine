@@ -111,10 +111,12 @@ bool URayWheelSubBody::SweepSuspensionOnSpheres(
 	bool bHit = false;
 	float BestTOI = Delta;
 	SHitResult BestHit;
-	for (const TWeakObjectPtr<USphereSubBody>& OtherSphere : ExternalSphereSubBodies)
+	for (const TWeakObjectPtr<USphereSubBody>& OtherSphereRef : ExternalSphereSubBodies)
 	{
-		if (!OtherSphere.IsValid() || OtherSphere->GetOwner() == GetOwner()
-			|| IgnoredComponents.Contains(OtherSphere.Get()))
+		// The game thread can destroy this body during the step: resolve it once.
+		const USphereSubBody* OtherSphere = OtherSphereRef.Get();
+		if (!OtherSphere || OtherSphere->GetOwner() == GetOwner()
+			|| IgnoredComponents.Contains(OtherSphere))
 		{
 			continue;
 		}
@@ -124,8 +126,8 @@ bool URayWheelSubBody::SweepSuspensionOnSpheres(
 		{
 			BestTOI = Hit.TOI;
 			BestHit = Hit;
-			BestHit.SubBody = OtherSphere.Get();
-			BestHit.Component = OtherSphere.Get();
+			BestHit.SubBody = OtherSphereRef;
+			BestHit.Component = OtherSphereRef;
 			bHit = true;
 		}
 	}
@@ -159,10 +161,12 @@ bool URayWheelSubBody::SweepSuspensionOnBoxes(
 	bool bHit = false;
 	float BestTOI = Delta;
 	SHitResult BestHit;
-	for (const TWeakObjectPtr<UBoxSubBody>& OtherBox : ExternalBoxSubBodies)
+	for (const TWeakObjectPtr<UBoxSubBody>& OtherBoxRef : ExternalBoxSubBodies)
 	{
-		if (!OtherBox.IsValid() || OtherBox->GetOwner() == GetOwner()
-			|| IgnoredComponents.Contains(OtherBox.Get()))
+		// The game thread can destroy this body during the step: resolve it once.
+		const UBoxSubBody* OtherBox = OtherBoxRef.Get();
+		if (!OtherBox || OtherBox->GetOwner() == GetOwner()
+			|| IgnoredComponents.Contains(OtherBox))
 		{
 			continue;
 		}
@@ -172,8 +176,8 @@ bool URayWheelSubBody::SweepSuspensionOnBoxes(
 		{
 			BestTOI = Hit.TOI;
 			BestHit = Hit;
-			BestHit.SubBody = OtherBox.Get();
-			BestHit.Component = OtherBox.Get();
+			BestHit.SubBody = OtherBoxRef;
+			BestHit.Component = OtherBoxRef;
 			bHit = true;
 		}
 	}

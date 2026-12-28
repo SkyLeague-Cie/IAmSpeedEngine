@@ -147,9 +147,19 @@ TAutoConsoleVariable<int32> Enabled(TEXT("p.IAmSpeed.AnalyticWorld.NativeExactSp
 FNativeSphereProjectionScope::FNativeSphereProjectionScope(const USphereSubBody& body,const ISpeedComponent& owner,
     const FVector& center,float radius,int32 pass)
 {
+    SweepChannel=uint8(static_cast<const USSubBody&>(body).GetCollisionChannel());
+    SweepObjectTypes=Speed::GetBlockingResponseMask(static_cast<const USSubBody&>(body).GetResponseParams().CollisionResponse);
     if(NativeSphereProjectionDetail::Enabled.GetValueOnAnyThread()!=1||!Requested()||!StepScope||!OwnerProbePhase)return;
     Body=&body;Owner=&owner;Step=StepScope;Phase=OwnerProbePhase;Snapshot=Step->Snapshot.Get();
     Center=center;Radius=radius;Pass=pass;
+}
+bool FNativeSphereProjectionScope::ApplySweepFilter(Analytic::FWorldQuery& Query) const
+{
+    if(SweepChannel==uint8(ECC_WorldDynamic))return false;
+    Query.bObjectQuery=false;
+    Query.TraceChannel=SweepChannel;
+    Query.BlockingObjectTypes=SweepObjectTypes;
+    return true;
 }
 bool FNativeSphereProjectionScope::Matches(const Analytic::FWorldQuery& query,const FPreparedCanonicalStaticQueryService& service) const
 {

@@ -16,6 +16,7 @@
 #include "HAL/IConsoleManager.h"
 #include "PreparedNativeFrameConsumer.h"
 #include "PreparedNativeWheelProbe.h"
+#include "CollisionResponseMask.h"
 #include "PreparedNativeOwnerPoseMutation.h"
 #include "CanonicalFixedSphereWheelProbe.h"
 #include "PreparedSleepingSphereSupport.h"

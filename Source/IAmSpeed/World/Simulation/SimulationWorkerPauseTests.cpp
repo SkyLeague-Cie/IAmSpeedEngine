@@ -91,6 +91,50 @@ bool FSpeedWorkerLifecycleBoundaryTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSpeedWorkerResumeDuringPausedServiceTest,
+    "IAmSpeed.Simulation.WorkerResumeDuringPausedService", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FSpeedWorkerResumeDuringPausedServiceTest::RunTest(const FString&)
+{
+    FEvent* Entered = FPlatformProcess::GetSynchEventFromPool(true);
+    FEvent* Release = FPlatformProcess::GetSynchEventFromPool(true);
+    TAtomic<int32> Services = 0;
+    TAtomic<int32> Frames = 0;
+    TAtomic<int32> FramesAfterPausedService = 0;
+    bool bLastServicePaused = false; // Worker thread only.
+    FSimulationWorker Worker([&]()
+    {
+        if (bLastServicePaused) ++FramesAfterPausedService;
+        ++Frames;
+        return ESimulationWorkerResult::Advanced;
+    }, [](FSimulationWorkerWaitContext& Wait)
+    {
+        Wait.WaitUntil(FPlatformTime::Seconds() + .001);
+    }, [&](bool bPaused)
+    {
+        bLastServicePaused = bPaused;
+        if (++Services == 1) { Entered->Trigger(); Release->Wait(5000); }
+        return ESimulationBoundaryResult::Ready;
+    });
+    ON_SCOPE_EXIT
+    {
+        Release->Trigger();
+        Worker.StopAndJoin();
+        FPlatformProcess::ReturnSynchEventToPool(Entered);
+        FPlatformProcess::ReturnSynchEventToPool(Release);
+    };
+    if (!TestTrue(TEXT("worker starts paused"), Worker.Start(true))
+        || !TestTrue(TEXT("paused service is in flight"), Entered->Wait(1000))) return false;
+    // The resume lands between the paused service and the park.
+    Worker.Resume();
+    Release->Trigger();
+    const double Deadline = FPlatformTime::Seconds() + 1.0;
+    while (Frames.Load() == 0 && FPlatformTime::Seconds() < Deadline)
+        FPlatformProcess::SleepNoStats(.001f);
+    TestTrue(TEXT("physical work resumes"), Frames.Load() > 0);
+    TestEqual(TEXT("no frame relies on a paused service"), FramesAfterPausedService.Load(), 0);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSpeedWorkerExclusiveBoundaryTest,
     "IAmSpeed.Simulation.WorkerExclusiveBoundary", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FSpeedWorkerExclusiveBoundaryTest::RunTest(const FString&)

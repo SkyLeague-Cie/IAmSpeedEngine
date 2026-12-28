@@ -223,6 +223,20 @@ for (uint32 Replacement=0;Replacement<2;++Replacement)
     const auto OldFence=Session->Journal->BeginAcquisition();
     if (!TestTrue(TEXT("V2 public configure before possession"),Controller->ConfigureInputSessionV2(Session))) return false;
     const auto BindId=Driver->NextInputCommandId; Watch.store(BindId); Controller->Possess(Car);
+    if (!Replacement)
+    {
+        // A resume issued before the registry is published leaves the worker
+        // running over a device that is bound but still paused. It must keep
+        // servicing commands, take no frame and stay alive until the Resume.
+        if (!TestTrue(TEXT("V2 early resume has a bound device"),Await([&]{return Captured(BindId,EBoundaryStatus::Applied);}))) return false;
+        const auto Before=Steps.load(), Calls=BoundaryCalls.load();
+        Budget.store(Before+1); Driver->bOwnedSimulationPaused.Store(false); Driver->SimulationWorker->Resume();
+        const bool Serviced=Await([&]{return BoundaryCalls.load()>=Calls+4;});
+        Budget.store(Before);
+        if (!TestTrue(TEXT("V2 early resume keeps the boundary serviced"),Serviced)
+            ||!TestTrue(TEXT("V2 early resume takes no physical frame"),Steps.load()==Before && !Failed.load())
+            ||!TestTrue(TEXT("V2 early resume can still be paused"),Driver->TryPauseOwnedSimulation()==ESimulationQuiescence::BoundaryAcknowledged)) return false;
+    }
     if (!TestTrue(TEXT("V2 true Bind applied"),Await([&]{return Captured(BindId,EBoundaryStatus::Applied);}))
         ||!TestTrue(TEXT("V2 controller handles actual Bind"),Service())
         ||!TestTrue(TEXT("V2 registry bound by receipt"),Session->RegistryBound)) return false;
