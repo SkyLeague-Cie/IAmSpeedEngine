@@ -2130,6 +2130,7 @@ void ISpeedWheeledComponent::PostIntegrateKinematics(const float& delta)
 				RetainedHit.Location = SweepEnd - ReachGap * N;
 				RetainedHit.ImpactPoint = RetainedHit.Location - Radius * N;
 				RetainedHit.PenetrationDepth = FMath::Max(0.0f, -ReachGap);
+				if (!DoesWheelReachGround(*Wheel, RetainedHit)) continue;
 				Wheel->SetHit(RetainedHit);
 				Wheel->SetOnGround(true);
 				NotifyWheelOnGroundStateChanged();

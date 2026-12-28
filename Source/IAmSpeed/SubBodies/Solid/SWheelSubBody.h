@@ -222,6 +222,10 @@ public:
     /** Exact point and normal of the static world where the suspension axis through the wheel centre meets it. On a curve the
      * wheel touches beside its axis, where the surface has another direction. False without a contact or an exact static world. */
     bool TryTraceSuspensionAxis(FVector& OutPoint, FVector& OutNormal) const;
+    /** Where the suspension axis crosses the plane of a contact, touching or not. False when the axis is almost along the plane. */
+    bool TryGetSuspensionAxisPointOnPlane(const FVector& PlanePoint, const FVector& PlaneNormal, FVector& OutPoint) const;
+    /** First static surface along the suspension axis, from the hub and over this length, touching or not. */
+    bool TryTraceSuspensionAxisOverLength(double Length, FVector& OutPoint, FVector& OutNormal) const;
     void SetHitContactNormal(const FVector& ImpactNormal);
     const SWheelRenderData& GetRenderData() const;
     void SetRollAngle(const float& angle);

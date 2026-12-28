@@ -68,6 +68,9 @@ class IAMSPEED_API ISpeedWheeledComponent : public ISpeedComponent
 		float& OutForce) const;
 	// A vehicle whose own law already covers the ceiling keeps its whole force there.
 	virtual bool KeepsSuspensionForceOnCeiling() const { return false; }
+	// A wheel is swept as a sphere. A vehicle whose suspension is a ray may refuse a hit that its suspension does not reach:
+	// the wheel then stays in the air, without drive, brake or support.
+	virtual bool DoesWheelReachGround(const USWheelSubBody& Wheel, const SHitResult& Hit) const { return true; }
 	// Returns the spring compression represented by the canonical support pose.
 	// Vehicle presets may add persistent supported loads without changing the
 	// generic suspension law or the contact geometry.

@@ -759,7 +759,7 @@ bool USWheelSubBody::SweepSuspensionOnGround(SHitResult& OutHit, const float& de
     SHitResult ProbeHit;
     const bool bHasGroundHit = ProbeSuspensionOnGroundObserved(ProbeHit, delta,
         bObservePrimarySuspension ? &PrimarySuspensionMiss : nullptr);
-    if (bHasGroundHit)
+    if (bHasGroundHit && (!WheelComponent || WheelComponent->DoesWheelReachGround(*this, ProbeHit)))
     {
         OutHit = ProbeHit;
         SetOnGround(true);
@@ -1805,27 +1805,36 @@ FVector USWheelSubBody::GetHitContactNormal() const
 
 bool USWheelSubBody::TryGetSuspensionAxisContactPoint(FVector& OutPoint) const
 {
-    if (!ParentComponent || !IsOnGround()) return false;
+    return IsOnGround() && TryGetSuspensionAxisPointOnPlane(GetHitContactPoint(), GetHitContactNormal(), OutPoint);
+}
+
+bool USWheelSubBody::TryGetSuspensionAxisPointOnPlane(const FVector& PlanePoint, const FVector& PlaneNormal, FVector& OutPoint) const
+{
+    if (!ParentComponent) return false;
     const FVector Up = ParentComponent->GetPhysUpVector().GetSafeNormal();
-    const FVector Normal = GetHitContactNormal().GetSafeNormal();
+    const FVector Normal = PlaneNormal.GetSafeNormal();
     const double Slope = FVector::DotProduct(Up, Normal);
     if (Slope < 0.1) return false;
     const FVector Hub = WorldPos();
-    OutPoint = Hub - Up * (FVector::DotProduct(Hub - GetHitContactPoint(), Normal) / Slope);
+    OutPoint = Hub - Up * (FVector::DotProduct(Hub - PlanePoint, Normal) / Slope);
     return true;
 }
 
 bool USWheelSubBody::TryTraceSuspensionAxis(FVector& OutPoint, FVector& OutNormal) const
 {
-    const Speed::IStaticCollisionWorld* World = ParentComponent && IsOnGround() && !IsOnDynamicObject()
-        ? ParentComponent->GetStaticCollisionWorldForFrame() : nullptr;
+    // A steep axis meets the surface further than the radius; the contact below it is never two radii away in a normal climb.
+    return IsOnGround() && !IsOnDynamicObject() && TryTraceSuspensionAxisOverLength(2.0 * Radius(), OutPoint, OutNormal);
+}
+
+bool USWheelSubBody::TryTraceSuspensionAxisOverLength(const double Length, FVector& OutPoint, FVector& OutNormal) const
+{
+    const Speed::IStaticCollisionWorld* World = ParentComponent ? ParentComponent->GetStaticCollisionWorldForFrame() : nullptr;
     if (!World) return false;
     const FVector Up = ParentComponent->GetPhysUpVector().GetSafeNormal();
     Speed::Analytic::FWorldQuery Query;
     Query.Shape = Speed::Analytic::EQueryShape::Ray;
-    // A steep axis meets the surface further than the radius; the contact below it is never two radii away in a normal climb.
     Query.Start = WorldPos();
-    Query.End = Query.Start - 2.0 * Radius() * Up;
+    Query.End = Query.Start - Length * Up;
     Query.TraceChannel = static_cast<uint8>(GetCollisionChannel());
     Query.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
     Query.bApplyCollisionFilter = true;
