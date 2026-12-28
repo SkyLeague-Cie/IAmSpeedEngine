@@ -1002,6 +1002,9 @@ uint32 FSimulationWorker::Run()
 #endif
 				continue;
 			}
+			// The boundary was serviced for a pause that a Resume has just ended. Its
+			// Ready only allows a park, so service it again before any physical frame.
+			if (bPauseAtBoundary) continue;
 			PauseAcknowledgedEvent->Reset();
 			const ESimulationWorkerResult Result = [&]()
             {
