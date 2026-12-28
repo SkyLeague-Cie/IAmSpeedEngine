@@ -6116,7 +6116,9 @@ bool UBoxSubBody::TryResolveCurvedImpact()
     bool bTooEarly = false;
     if (!SolveCurvedContact(CurrentHit.ImpactPoint, N, Bounce, &bTooEarly)) return bTooEarly;
 
-    RegisterCurrentHitAsConstraint();
+    // The push just given is the whole answer. A held contact would also cancel every force that presses the car towards the
+    // surface, as if its center were held: with only the nose on a ramp, the rear would no longer be pulled down.
+    if (GetBoxImpactOnCurves() < 2) RegisterCurrentHitAsConstraint();
     LastResolvedGroundHitFrame = ParentComponent->NumFrame();
     LastWallOrGutterFrame = ParentComponent->NumFrame();
     LastWallOrGutterN = N;
