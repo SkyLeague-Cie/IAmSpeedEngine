@@ -2276,6 +2276,42 @@ bool UBoxSubBody::SweepVsBoxes(UWorld* World, SHitResult& OutHit, const float& D
 // ======= ResolveHit Methods =================================================
 // ============================================================================
 
+namespace
+{
+enum class EStaticContactAnswer : uint8 { ExactFace, ExactPlanar, General, None };
+
+#if !UE_BUILD_SHIPPING
+bool LogsStaticContacts()
+{
+    static const bool bLogs = FParse::Param(FCommandLine::Get(), TEXT("SpeedBoxStaticContacts"));
+    return bLogs;
+}
+
+// Read-only: which law answers each contact of a box with a static surface.
+// Each kind of answer has its own count, written for the first contacts and
+// then at each power of two, so that a long rest cannot hide a missing answer.
+void ReportStaticContact(const SHitResult& Hit, const EStaticContactAnswer Answer,
+    const bool bBlockedByOthers, const bool bRestForce)
+{
+    if (!LogsStaticContacts() || Hit.SourceId == 0 || Hit.SubBody.IsValid()) return;
+    static std::atomic<uint64> Counts[4];
+    static const TCHAR* Names[] = { TEXT("face"), TEXT("planar"), TEXT("general"), TEXT("NONE") };
+    const uint64 Count = Counts[uint8(Answer)].fetch_add(1, std::memory_order_relaxed) + 1;
+    if (Count > 24 && !FMath::IsPowerOfTwo(Count)) return;
+    const UPrimitiveComponent* Component = Hit.Component.Get();
+    UE_LOG(LogTemp, Display, TEXT("[BoxStaticContact] answer=%s count=%llu source=%llu surface=%llu primitive=%llu toi=%.9g ")
+        TEXT("point=%s normal=(%.17g,%.17g,%.17g) face_kind=%d may_vary=%d error=%.9g overlap=%d depth=%.9g material=%u ")
+        TEXT("component=%s class=%s object_type=%d blocked_by_constraints=%d rest_force=%d"),
+        Names[uint8(Answer)], Count, Hit.SourceId, Hit.SurfaceId, Hit.PrimitiveId, double(Hit.TOI),
+        *Hit.ImpactPoint.ToString(), double(Hit.ImpactNormal.X), double(Hit.ImpactNormal.Y), double(Hit.ImpactNormal.Z),
+        int32(Hit.ContactFeatureOther), Hit.bSurfaceNormalMayVary ? 1 : 0, double(Hit.GeometricErrorBoundCm),
+        Hit.bStartPenetrating ? 1 : 0, double(Hit.PenetrationDepth), uint32(Hit.MaterialId),
+        Component ? *Component->GetName() : TEXT("None"), Component ? *Component->GetClass()->GetName() : TEXT("None"),
+        Component ? int32(Component->GetCollisionObjectType()) : -1, bBlockedByOthers ? 1 : 0, bRestForce ? 1 : 0);
+}
+#endif
+}
+
 void UBoxSubBody::ResolveCurrentHitPrv(const float& delta, const float& SimTime)
 {
     if (!CurrentHit.bBlockingHit || !ParentComponent)
@@ -2283,8 +2319,16 @@ void UBoxSubBody::ResolveCurrentHitPrv(const float& delta, const float& SimTime)
 
     if(auto* Other=Cast<USolidSubBody>(CurrentHit.SubBody.Get()))
         if(ResolvePrescribedContact(*this,*Other,CurrentHit,CurrentHit.PenetrationDepth))return;
-    if (TryResolveExactFaceImpact()) return;
-    if (TryResolveExactPlanarImpact()) return;
+#if !UE_BUILD_SHIPPING
+    const bool bBlockedByOthers = LogsStaticContacts() && IsExactWorldAnswerBlocked();
+    const auto Report = [&](const EStaticContactAnswer Answer)
+    { ReportStaticContact(CurrentHit, Answer, bBlockedByOthers, HasToApplyRestForce()); };
+#else
+    const auto Report = [](EStaticContactAnswer) {};
+#endif
+    if (TryResolveExactFaceImpact()) { Report(EStaticContactAnswer::ExactFace); return; }
+    if (TryResolveExactPlanarImpact()) { Report(EStaticContactAnswer::ExactPlanar); return; }
+    Report(CurrentHit.Component.IsValid() ? EStaticContactAnswer::General : EStaticContactAnswer::None);
 
 	RegisterCurrentHitAsConstraint();
 

@@ -126,11 +126,36 @@ falls without rotating follows the same rule.
 
 `IAmSpeed.PhysicalLaws.BoxEquilibrium.CutFloor` compares four drops on one large
 face, on the same plane cut into triangles, and on triangles from two sources.
-It also checks that a 30 cm step does not hold the box, that the former rule
-fails, and that one large face gives the same bits with both rules.
-Outside Shipping, `[CoplanarFaceSupport]` log lines name the first 64 faces accepted this way.
+It also checks that the former rule fails, and that one large face and a 30 cm
+step give the same bits with both rules.
+Outside Shipping, `[CoplanarFaceSupport]` log lines name the first 64 faces
+accepted this way.
 
 Limits: triangles of an imported slope are often not exactly coplanar once their
-vertices are rounded; those contacts keep the general collision response. The
-prepared execution (`-SpeedPreparedIntervalWorld`) always keeps the former rule.
-Status: written, not compiled or run yet.
+vertices are rounded; those contacts keep the general collision response. A box
+that slides across the cuts also keeps it: the exact sliding answer needs one
+face under each corner for the whole path. The measured slide of 500 cm/s ends
+1.8 cm and 0.3 degree away from the one on a large face. The prepared execution
+(`-SpeedPreparedIntervalWorld`) always keeps the former rule.
+
+## Surfaces without a component
+
+An analytic surface can declare a source id only: a road built at run time, for
+example. A sphere answers it by its surface identity. A box asks for a static
+component, and otherwise gives no impulse: it is stopped at the surface while its
+speed keeps growing. With `p.IAmSpeed.AnalyticWorld.BindUnownedSources 1`
+(default 0, read when the world starts), all these sources share one static
+contact component, as the faces of one stadium do. It has no shape and does not
+change which bodies a surface blocks. Spheres and wheels then also see a static
+component there. Sources that have their own component are left alone.
+
+`IAmSpeed.PhysicalLaws.BoxEquilibrium.UnownedSource` drops the same box on such a
+floor without a contact, with the shared one, and with a component of its own.
+The first never rests; the last two must give the same bits.
+
+Logs: `[AnalyticSourceBinding] Unowned sources=` once per world. Outside Shipping,
+`-SpeedBoxStaticContacts` adds `[BoxStaticContact]` lines with the law that
+answered each contact (`face`, `planar`, `general`, or `NONE`) and its count.
+
+Status: the missing answer was observed in a game map. This setting and the last
+version of both tests are not compiled or run yet.

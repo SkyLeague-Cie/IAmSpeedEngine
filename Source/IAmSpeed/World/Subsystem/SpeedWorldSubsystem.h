@@ -87,6 +87,7 @@ class IAMSPEED_API USpeedWorldSubsystem : public UWorldSubsystem
 	friend class FIAmSpeedDestroyedBodyStepTest;
 	friend class FIAmSpeedSphereOwnChannelTest;
 	friend class FIAmSpeedBoxCutFloorTest;
+	friend class FIAmSpeedBoxUnownedSourceTest;
 	friend class FIAmSpeedLiveBoundary01621Test;
 	friend class FSkyReplayLiveFreeplayHelpers01621Test;
 	friend class FIAmSpeedProducedInputWorkerOrderTest;
@@ -257,6 +258,11 @@ private:
     int32 AuthoringAppendedPlanes = 0;
     uint8 AnalyticWorldBuildAttempt = 0;
 	void BuildAnalyticWorldFromLoadedSources();
+	// Contact of every analytic surface whose source has no component of its own.
+	UPROPERTY(Transient)
+	TObjectPtr<UPrimitiveComponent> UnownedSourceContact;
+	void BindUnownedSources(UWorld& World, const Speed::Analytic::FAnalyticWorldData& Data,
+		TMap<uint64, TWeakObjectPtr<UPrimitiveComponent>>& Bindings);
 
     void RebuildSortedIfNeeded();
 	void AddComponent(ISpeedComponent& Comp);
