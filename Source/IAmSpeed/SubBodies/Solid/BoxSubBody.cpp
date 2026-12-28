@@ -183,6 +183,14 @@ static TAutoConsoleVariable<float> CVarIAmSpeedBoxImpactPushAhead(
     TEXT("How much of the push that its forces are giving a box counts when it hits a static face with a wheel down, or a curve, in seconds. The box still stops at the surface at the exact time; ")
     TEXT("the part of that answer which the push makes needless is taken back at the end of the step. 0 (default): none. Must match on every simulating peer."),
     ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxImpactPushAheadFrom(
+    TEXT("p.IAmSpeed.Box.ImpactPushAheadFromSpeed"), 0.f,
+    TEXT("Closing speed of the impact, in cm/s, below which ImpactPushAhead counts for nothing. It then grows in a straight line up to ImpactPushAheadFullSpeed. Must match on every simulating peer."),
+    ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxImpactPushAheadFull(
+    TEXT("p.IAmSpeed.Box.ImpactPushAheadFullSpeed"), 0.f,
+    TEXT("Closing speed of the impact, in cm/s, from which ImpactPushAhead counts in full. Not above ImpactPushAheadFromSpeed (default): it counts at every speed. Must match on every simulating peer."),
+    ECVF_Default);
 
 static TAutoConsoleVariable<int32> CVarIAmSpeedBoxFloorFrictionOnImpact(
     TEXT("p.IAmSpeed.Box.FloorFrictionOnImpact"), 0,
@@ -1055,13 +1063,25 @@ bool UBoxSubBody::PublishExactStaticSupport()
     return true;
 }
 
-bool UBoxSubBody::GetStateWithPushAhead(const SKinematic& State, FVector& OutVelocity, FVector& OutSpin) const
+bool UBoxSubBody::GetStateWithPushAhead(const SKinematic& State, const double Closing, FVector& OutVelocity, FVector& OutSpin) const
 {
     const double Seconds = FMath::Clamp(double(CVarIAmSpeedBoxImpactPushAhead.GetValueOnAnyThread()), 0., 0.05);
     if (Seconds <= 0) return false;
+    const double From = CVarIAmSpeedBoxImpactPushAheadFrom.GetValueOnAnyThread(), Full = CVarIAmSpeedBoxImpactPushAheadFull.GetValueOnAnyThread();
+    const double Share = Full > From ? FMath::Clamp((Closing - From) / (Full - From), 0., 1.) : 1.;
+    if (Share <= 0) return false;
     // An earlier answer of this step may still hold a part that will be taken back.
-    OutVelocity = State.Velocity - NeedlessPush + Seconds * State.Acceleration;
-    OutSpin = State.AngularVelocity - NeedlessTurn + Seconds * State.AngularAcceleration;
+    OutVelocity = State.Velocity - NeedlessPush;
+    OutSpin = State.AngularVelocity - NeedlessTurn;
+    FVector Push = Seconds * State.Acceleration, Turn = Seconds * State.AngularAcceleration;
+    FVector OwnPush, OwnTurn;
+    if (ParentComponent && ParentComponent->TryGetPushDuringImpact(Seconds, OutVelocity, OutSpin, OwnPush, OwnTurn))
+    {
+        Push = OwnPush;
+        Turn = OwnTurn;
+    }
+    OutVelocity += Share * Push;
+    OutSpin += Share * Turn;
     return true;
 }
 
@@ -5963,7 +5983,11 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
             bCornersTogether ? MakeArrayView(CornerTargets,Count) : TConstArrayView<double>());
         Response=Bounded2996.Contact;
         FVector VelocityAhead, SpinAhead;
-        if (Response.bSolved && bCornersTogether && GetStateWithPushAhead(State, VelocityAhead, SpinAhead))
+        double ImpactClosing = 0; // of the corners that touch now
+        for (int32 I = 0; I < Count; ++I)
+            if (ContactGaps2996[I] == 0) ImpactClosing = FMath::Max(ImpactClosing, -FVector::DotProduct(
+                State.Velocity + FVector::CrossProduct(State.AngularVelocity, Points[I] - State.Location), N));
+        if (Response.bSolved && bCornersTogether && GetStateWithPushAhead(State, ImpactClosing, VelocityAhead, SpinAhead))
         {
             double TargetsAhead[4] = {};
             for (int32 I = 0; I < Count; ++I)
@@ -6160,7 +6184,7 @@ bool UBoxSubBody::SolveCurvedContact(const FVector& Touch, const FVector& N, con
     if (!Answer.Contact.bSolved) return false;
 
     FVector VelocityAhead, SpinAhead;
-    if (GetBoxImpactOnCurves() >= 2 && GetStateWithPushAhead(State, VelocityAhead, SpinAhead))
+    if (GetBoxImpactOnCurves() >= 2 && GetStateWithPushAhead(State, ApproachAt(Touch), VelocityAhead, SpinAhead))
     {
         // Ahead on a hollow curve, the surface has turned towards the box: the speeds asked of the corners are relative to it.
         const double SurfaceComing = GetSurfaceComingSpeed(*World, Touch, N,

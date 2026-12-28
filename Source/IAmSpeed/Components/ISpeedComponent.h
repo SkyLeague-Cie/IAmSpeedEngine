@@ -423,6 +423,9 @@ public:
 	 * A body that limits its spin once per step can use it, so that the same contact just before or just after a step boundary
 	 * lets it turn as far. Does nothing by default. */
 	virtual void ObserveContactSpin(double SpeedBefore, double SpeedAfter, double StepShare) {}
+	/** Change of velocity and spin that the forces of this body will give during the coming Seconds, from its present pose, if a part
+	 * that has just hit something did not hold it. False (default): the acceleration of the step is used instead. */
+	virtual bool TryGetPushDuringImpact(double Seconds, const FVector& Velocity, const FVector& Spin, FVector& OutVelocity, FVector& OutSpin) const { return false; }
 
 	void AddExternalSubBodies(const TArray<USSubBody*>& ExtSubBodies);
 	void RemoveExternalSubBodies(const TArray<USSubBody*>& ExtSubBodies);
