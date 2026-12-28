@@ -4,6 +4,8 @@
 #include <iostream>
 #include <cstdlib>
 #include <atomic>
+#include <chrono>
+#include <mutex>
 #include <thread>
 #include "Car/Input/SkyGameActions.h"
 
@@ -573,6 +575,39 @@ int main()
         auto Bind=Command(1,0); Bind.Binding=Scenario();
         Check(Queue->Submit(Bind)==ECommandAdmission::Enqueued && Registry.ServiceBoundary(),"static scenario binds");
         Check(!Registry.AppendExactScenarioFrame(1,1,1,Bind.Binding.Scenario.back()),"static descriptor cannot opt into authoring later");
+    }
+    {
+        // A reader that sees a final receipt must also see its registry. Hold
+        // the publication open: the detach receipt may not become final first.
+        auto Queue=std::make_shared<FInputSessionCommands>();
+        auto Bind=Command(1,0); Bind.Binding=Scenario();
+        auto Detach=Command(2,1,EBoundaryOperation::Detach); Detach.Session=1; Detach.Epoch=1;
+        Check(Queue->Submit(Bind)==ECommandAdmission::Enqueued,"publication order bind queued");
+        std::shared_ptr<const FInputRegistryView> Published; std::mutex PublishedGate;
+        std::atomic<bool> Bound{false}, Queued{false}, Publishing{false}, Serviced{false};
+        const auto Store=[&](const std::shared_ptr<const FInputRegistryView>& View)
+        { std::lock_guard<std::mutex> Lock(PublishedGate); Published=View; };
+        std::thread Worker([&]
+        {
+            FInputSessionRegistry Registry(Queue,42);
+            Check(Registry.ServiceBoundary(0,Store),"publication order bind serviced"); Bound=true;
+            while (!Queued.load()) std::this_thread::yield();
+            Check(Registry.ServiceBoundary(1,[&](const auto& View)
+            {
+                Publishing=true; std::this_thread::sleep_for(std::chrono::milliseconds(50)); Store(View);
+            }),"publication order detach serviced");
+            Serviced=true;
+        });
+        while (!Bound.load()) std::this_thread::yield();
+        { std::lock_guard<std::mutex> Lock(PublishedGate); Check(Published && Published->Bindings.size()==1,"bound session published"); }
+        Check(Queue->Submit(Detach)==ECommandAdmission::Enqueued,"publication order detach queued"); Queued=true;
+        while (!Publishing.load()) std::this_thread::yield();
+        std::optional<FBoundaryReceipt> Receipt;
+        do Receipt=Queue->Read(2); while (Receipt && Receipt->Status==EBoundaryStatus::Pending);
+        Check(Receipt && Receipt->Status==EBoundaryStatus::Applied,"detach applied");
+        { std::lock_guard<std::mutex> Lock(PublishedGate);
+            Check(Published->Version==2 && Published->Bindings.empty(),"applied detach receipt never precedes its registry"); }
+        Worker.join(); Check(Serviced.load(),"publication order worker finished");
     }
     std::cout<<"PASS InputSessionRegistryProbe checks="<<Checks<<" native=none gameplay=none\n";
 }

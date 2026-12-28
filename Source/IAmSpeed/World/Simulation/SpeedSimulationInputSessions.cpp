@@ -67,6 +67,7 @@ ESimulationBoundaryResult ASpeedPhysicsSimulation::ServiceInputSessionBoundary(b
         if (!InputSessionRegistry)
             InputSessionRegistry = std::make_unique<FInputSessionRegistry>(InputSessionCommands, InputWorkerGeneration);
         bool Ready = false;
+        std::shared_ptr<const FInputRegistryView> View;
         {
             FScopeLock Lock(&InputSessionAdmissionMutex);
             bPauseRequested = bPauseRequested || bOwnedSimulationPaused.Load();
@@ -90,10 +91,19 @@ ESimulationBoundaryResult ASpeedPhysicsSimulation::ServiceInputSessionBoundary(b
                 InputObservations[Observation.first] = Observation.second;
             }
             PendingInputObservations.clear();
-            Ready = InputSessionRegistry->ServiceBoundary(CanonicalNumFrame);
+            // The game thread reads a receipt, then this registry. Publish it
+            // before the receipt, or a detached session still looks bound.
+            Ready = InputSessionRegistry->ServiceBoundary(CanonicalNumFrame, [this, &View](const auto& Serviced)
+            {
+                View = Serviced;
+                PublishedInputRegistry.store(View, std::memory_order_seq_cst);
+            });
         }
-        const auto View = InputSessionRegistry->ReadRegistry();
-        PublishedInputRegistry.store(View, std::memory_order_seq_cst);
+        if (!View) // Refused before any command was serviced.
+        {
+            View = InputSessionRegistry->ReadRegistry();
+            PublishedInputRegistry.store(View, std::memory_order_seq_cst);
+        }
         if (bPauseRequested && (!bInputNeutralizedDuringPause || NeutralizedInputRegistryVersion != View->Version))
         {
             if (!SpeedWorldSubsystem || !SpeedWorldSubsystem->NeutralizeCanonicalInputs(*View))
