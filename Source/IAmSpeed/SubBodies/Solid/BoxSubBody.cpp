@@ -178,6 +178,12 @@ static TAutoConsoleVariable<float> CVarIAmSpeedBoxContactResponseTime(
  TEXT("Physical contact regularization horizon in seconds, independent of frame dt. Critical effective spring/damper CFM and positive-gap candidate closing bounds. 0 selects rigid contacts. No positional snapping or adjusted TOI."));
 
 
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxImpactPushAhead(
+    TEXT("p.IAmSpeed.Box.ImpactPushAhead"), 0.f,
+    TEXT("How much of the push that its forces are giving a box counts when it hits a static face with a wheel down, or a curve, in seconds. The box still stops at the surface at the exact time; ")
+    TEXT("the part of that answer which the push makes needless is taken back at the end of the step. 0 (default): none. Must match on every simulating peer."),
+    ECVF_Default);
+
 static TAutoConsoleVariable<int32> CVarIAmSpeedBoxFloorFrictionOnImpact(
     TEXT("p.IAmSpeed.Box.FloorFrictionOnImpact"), 0,
     TEXT("1: a box whose floor friction waits for a lasting contact also has it on the first contact with a flat floor. ")
@@ -1000,6 +1006,7 @@ bool UBoxSubBody::EvaluateStaticBoxSupport(const Speed::IStaticCollisionWorld& W
 void UBoxSubBody::PostPhysicsUpdate()
 {
     Super::PostPhysicsUpdate();
+    TakeBackNeedlessPush();
 #if !UE_BUILD_SHIPPING
     const uint64 roofBoxSupport=::RoofPostProfile::CallbackCurrent?FPlatformTime::Cycles64():0;
 #endif
@@ -1042,9 +1049,32 @@ bool UBoxSubBody::PublishExactStaticSupport()
     return true;
 }
 
+bool UBoxSubBody::GetStateWithPushAhead(const SKinematic& State, FVector& OutVelocity, FVector& OutSpin) const
+{
+    const double Seconds = FMath::Clamp(double(CVarIAmSpeedBoxImpactPushAhead.GetValueOnAnyThread()), 0., 0.05);
+    if (Seconds <= 0) return false;
+    // An earlier answer of this step may still hold a part that will be taken back.
+    OutVelocity = State.Velocity - NeedlessPush + Seconds * State.Acceleration;
+    OutSpin = State.AngularVelocity - NeedlessTurn + Seconds * State.AngularAcceleration;
+    return true;
+}
+
+void UBoxSubBody::TakeBackNeedlessPush()
+{
+    if (NeedlessPush.IsZero() && NeedlessTurn.IsZero()) return;
+    const FVector Push = NeedlessPush, Turn = NeedlessTurn;
+    NeedlessPush = NeedlessTurn = FVector::ZeroVector;
+    if (!ParentComponent || ParentComponent->IsFrozen()) return;
+    const SKinematic State = ParentComponent->GetKinematicState();
+    ParentComponent->SetPhysCOMVelocity(State.Velocity - Push);
+    ParentComponent->SetPhysAngularVelocity(State.AngularVelocity - Turn);
+    ParentComponent->UpdateSubBodiesKinematics();
+}
+
 void UBoxSubBody::ResetForFrame(const float& Delta)
 {
     Super::ResetForFrame(Delta);
+    NeedlessPush = NeedlessTurn = FVector::ZeroVector;
 
     const bool bVariableNormalSupportReady =
         !GroundHit.bSurfaceNormalMayVary ||
@@ -5904,6 +5934,27 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
         Bounded2996=Speed::SolveBoundedPlanarContact(MakeArrayView(Points,Count),MakeArrayView(ContactGaps2996,Count),N,State.Location,State.Velocity,State.AngularVelocity,InvMass,InvI,ImpactRestitution,GetStaticWorldContactFriction(World,N),ParentComponent->GetPhysMaxSpeed(),ParentComponent->GetPhysMaxAngularSpeed(),ResponseTime2996,false,
             bCornersTogether ? MakeArrayView(CornerTargets,Count) : TConstArrayView<double>());
         Response=Bounded2996.Contact;
+        FVector VelocityAhead, SpinAhead;
+        if (Response.bSolved && bCornersTogether && GetStateWithPushAhead(State, VelocityAhead, SpinAhead))
+        {
+            double TargetsAhead[4] = {};
+            for (int32 I = 0; I < Count; ++I)
+            {
+                const double Approach = FMath::Max(0., -FVector::DotProduct(
+                    VelocityAhead + FVector::CrossProduct(SpinAhead, Points[I] - State.Location), N));
+                TargetsAhead[I] = FMath::Max(-Approach, ImpactRestitution * Approach -
+                    (1. + ImpactRestitution) * ContactGaps2996[I] / ResponseTime2996);
+            }
+            constexpr double NoLimit = 1e9; // the owner limits its own speeds afterwards
+            const auto Ahead = Speed::SolveBoundedPlanarContact(MakeArrayView(Points, Count), MakeArrayView(ContactGaps2996, Count), N,
+                State.Location, VelocityAhead, SpinAhead, InvMass, InvI, ImpactRestitution, GetStaticWorldContactFriction(World, N),
+                NoLimit, NoLimit, ResponseTime2996, false, MakeArrayView(TargetsAhead, Count));
+            if (Ahead.Contact.bSolved)
+            {
+                NeedlessPush += Response.DeltaVelocity - Ahead.Contact.DeltaVelocity;
+                NeedlessTurn += Response.DeltaAngularVelocity - Ahead.Contact.DeltaAngularVelocity;
+            }
+        }
         if(!Response.bSolved)UE_LOG(BoxSubBodyLog,Warning,TEXT("[CoupledContact2996Rejected] frame=%u count=%d responseTime=%.17g"),ParentComponent->NumFrame(),Count,ResponseTime2996);
     }else{
         Response=Speed::SolvePlanarCoulombImpulse(MakeArrayView(Points,Count),N,State.Location,State.Velocity,State.AngularVelocity,InvMass,InvI,ImpactRestitution,GetStaticWorldContactFriction(World,N));
@@ -6079,6 +6130,25 @@ bool UBoxSubBody::SolveCurvedContact(const FVector& Touch, const FVector& N, con
             *Answer.Contact.DeltaVelocity.ToString(), *Answer.Contact.DeltaAngularVelocity.ToString());
 #endif
     if (!Answer.Contact.bSolved) return false;
+
+    FVector VelocityAhead, SpinAhead;
+    if (GetBoxImpactOnCurves() >= 2 && GetStateWithPushAhead(State, VelocityAhead, SpinAhead))
+    {
+        for (int32 I = 0; I < Count; ++I)
+        {
+            const double Approach = FMath::Max(0., -FVector::DotProduct(
+                VelocityAhead + FVector::CrossProduct(SpinAhead, Points[I] - State.Location), N));
+            Targets[I] = FMath::Max(-Approach, Bounce * Approach - (1. + Bounce) * Gaps[I] / Horizon);
+        }
+        const auto Ahead = Speed::SolveBoundedPlanarContact(MakeArrayView(Points, Count), MakeArrayView(Gaps, Count), N,
+            State.Location, VelocityAhead, SpinAhead, 1. / ParentComponent->GetPhysMass(), RotateLocalInverseInertia(BoxQ),
+            Bounce, GetStaticWorldContactFriction(World, N), NoLimit, NoLimit, Horizon, false, MakeArrayView(Targets, Count));
+        if (Ahead.Contact.bSolved)
+        {
+            NeedlessPush += Answer.Contact.DeltaVelocity - Ahead.Contact.DeltaVelocity;
+            NeedlessTurn += Answer.Contact.DeltaAngularVelocity - Ahead.Contact.DeltaAngularVelocity;
+        }
+    }
 
     ParentComponent->SetPhysCOMVelocity(State.Velocity + Answer.Contact.DeltaVelocity);
     ParentComponent->SetPhysAngularVelocity(State.AngularVelocity + Answer.Contact.DeltaAngularVelocity);

@@ -442,6 +442,12 @@ private:
     int32 LastResolvedGroundHitFrame = INDEX_NONE;
     float RestOfStepForResponse = 0.f; // never outlives the response it was set for
     bool bPushAlreadyInVelocity = false;
+    /** Velocity and spin that the box would have if the push of its forces, for the time set by ImpactPushAhead, had already been given. False when that setting is off. */
+    bool GetStateWithPushAhead(const SKinematic& State, FVector& OutVelocity, FVector& OutSpin) const;
+    /** Ends the step: removes from the owner the part of its impacts that the push of its forces makes needless. */
+    void TakeBackNeedlessPush();
+    FVector NeedlessPush = FVector::ZeroVector; // both are zero between steps
+    FVector NeedlessTurn = FVector::ZeroVector;
     bool bHasGroundContact = false; // true if we have at least one ground contact this frame
     bool bFreshEdgeRecoverCandidate = false; // one-frame edge contact kept for car-level auto-recover
     float StableTime = 0.f;

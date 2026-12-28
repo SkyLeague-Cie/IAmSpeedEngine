@@ -36,6 +36,20 @@ A vehicle body can ask that its floor friction waits for a lasting contact
 
 It also changes a body that lands on its roof.
 
+## `p.IAmSpeed.Box.ImpactPushAhead`
+
+A trial value, in seconds. 0 (default) is off. It acts on the impacts answered by
+`ImpactWithWheelsDown` 1 and by `ImpactOnCurves` 2 or 3.
+
+An impact stops the box at the surface at its exact time. The suspension may already be
+turning the box away from the surface, so a part of that answer is needless a moment later.
+With a value above 0, the impact is also solved with the velocity that the forces will have
+given after that time. The box still stops at the surface, and the difference between the two
+answers is taken back at the end of the step.
+
+The time counts from the impact, not to the end of the step. The same impact just before or
+just after a step boundary therefore gives nearly the same result.
+
 ## Known gaps
 
 - Curved surfaces have their own setting: see [a box that hits a curved static surface](BoxImpactOnCurves.md).
