@@ -2137,7 +2137,7 @@ bool UBoxSubBody::SweepTOI(const float& RemainingDelta, float& OutTOI)
 
 static TAutoConsoleVariable<int32> CVarIAmSpeedBoxImpactOnCurves(
     TEXT("p.IAmSpeed.Box.ImpactOnCurves"), 0,
-    TEXT("1: a box that hits a curved static surface keeps its ordinary bounce and friction, solved on the plane that touches the surface there. ")
+    TEXT("1: a box that hits a curved static surface keeps its ordinary bounce and friction, solved on the plane that touches the surface there. 2: as 1 without bounce, and friction also acts while the box slides along the surface. 3: as 2 with bounce. ")
     TEXT("0 (default): the older answer limits that push, and the correction at the end of the step does the rest. Must match on every simulating peer."),
     ECVF_Default);
 static int32 GetBoxImpactOnCurves() { return CVarIAmSpeedBoxImpactOnCurves.GetValueOnAnyThread(); }

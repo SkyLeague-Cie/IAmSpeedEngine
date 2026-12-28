@@ -8,8 +8,10 @@ simulating peer.
 | --- | --- |
 | 0 (default) | The push is limited to a small value. The correction at the end of the step then removes the speed towards the surface, without bounce or friction. The result depends on when the impact falls in the step. |
 | 1 | The box keeps its ordinary bounce and friction, solved on the plane that touches the surface at the point of impact. |
+| 2 | As 1, but without bounce. Friction also acts while the box keeps sliding along the surface. |
+| 3 | As 1, with bounce, and friction also acts while the box keeps sliding along the surface. |
 
-With 1:
+With 1, 2 or 3:
 
 - Corners that would land within `p.IAmSpeed.Box.ContactResponseTime` answer together. The
   speed asked of each goes in a straight line from its bounce to its own approach speed.
@@ -18,6 +20,20 @@ With 1:
 - Wheels do not hold the box. Contacts of other parts that do not move still do, and send
   the impact to the older answer.
 - The speed limits of the owner are applied after the push.
+- With 2 or 3 the push is the whole answer. The contact is not held afterwards, so forces that
+  press the body towards the surface keep acting on it.
+- A box that has not reached the surface yet gets no push. The next sweep of the step finds the
+  real contact.
+
+## The spin that a contact gives
+
+A body can limit its spin once per step, after it has turned. A contact found late in a step
+would then turn the body for almost no time, and the same contact found just after the step
+boundary would turn it for a whole step. After each contact, the solver calls
+`ObserveContactSpin` on the body that answered it, with its spin before and after and the part
+of the step already gone. The default does nothing. A body can use it to carry the missing turn
+to its next step. A value carried from one step to the next must be saved, restored and sent
+with the rest of the state of the body.
 
 ## Known gaps
 

@@ -18,6 +18,9 @@ together, whether a wheel touches or not. The speed asked of each corner goes in
 straight line from its full bounce, when it touches, to its own approach speed, when it is
 too far to matter. A small change of attitude therefore gives a small change of the answer.
 
+The same holds on a flat wall. Where a ramp meets a flat wall, 0 makes the answer change at
+the seam as soon as a wheel touches, and two starts that are close together can end apart.
+
 This applies to impacts that bounce. Slower contacts and the correction at the end of the
 step are unchanged.
 
@@ -35,5 +38,5 @@ It also changes a body that lands on its roof.
 
 ## Known gaps
 
-- Curved surfaces do not use the exact answer and are not changed.
+- Curved surfaces have their own setting: see [a box that hits a curved static surface](BoxImpactOnCurves.md).
 - A wheel at the end of its suspension travel gives its own answer after the box.
