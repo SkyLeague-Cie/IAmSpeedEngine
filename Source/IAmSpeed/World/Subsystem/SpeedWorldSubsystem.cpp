@@ -3848,9 +3848,14 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             if (RestingBox)
                 RestingBox->SetRestOfStepForResponse(++StaticBoxContacts.FindOrAdd(RestingBox) > RestTogetherAfterContacts
                     ? FMath::Max(0.f, Dt - TimePassed) : 0.f);
+            ISpeedComponent* SpinningOwner = Resolver->GetParentComponent();
+            const double SpinBeforeContact = SpinningOwner ? SpinningOwner->GetPhysAngularVelocity().Size() : 0.0;
             PhysicalStep.BeginOrdinaryResponseCall(2);
             if(!PhysicalStep.DispatchNativeResponse(2,*Resolver,Hit.Hit,SubDelta,SimTime))Resolver->ResolveCurrentHit(SubDelta, SimTime);
             PhysicalStep.EndOrdinaryResponseCall(2);
+            if (SpinningOwner && Dt > 0.f)
+                SpinningOwner->ObserveContactSpin(SpinBeforeContact, SpinningOwner->GetPhysAngularVelocity().Size(),
+                    FMath::Clamp(double(TimePassed) / double(Dt), 0.0, 1.0));
             if (RestingBox)
             {
                 ISpeedComponent* Owner = RestingBox->HasPutPushIntoVelocity() ? RestingBox->GetParentComponent() : nullptr;
