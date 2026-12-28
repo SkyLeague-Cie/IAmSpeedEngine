@@ -1113,6 +1113,12 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedBoxOlderAnswerOnBulges(
     TEXT("0 (default): it also answers there, with the corners near the tangent plane. Must match on every simulating peer."),
     ECVF_Default);
 
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxCurveAnswerTolerance(
+    TEXT("p.IAmSpeed.Box.CurveAnswerTolerance"), 0.f,
+    TEXT("cm/s. ImpactOnCurves keeps an answer that still changes by less than this when its calculation ends. ")
+    TEXT("0 (default): it drops such an answer and the older one acts. Must match on every simulating peer."),
+    ECVF_Default);
+
 bool UBoxSubBody::KeepsOlderAnswerAt(const FVector& Touch, const FVector& N) const
 {
     if (CVarIAmSpeedBoxOlderAnswerOnBulges.GetValueOnAnyThread() == 0 || GetBoxImpactOnCurves() == 0 || !ParentComponent || N.IsNearlyZero()) return false;
@@ -6223,7 +6229,8 @@ bool UBoxSubBody::SolveCurvedContact(const FVector& Touch, const FVector& N, con
     constexpr double NoLimit = 1e9;
     const auto Answer = Speed::SolveBoundedPlanarContact(MakeArrayView(Points, Count), MakeArrayView(Gaps, Count), N,
         State.Location, State.Velocity, State.AngularVelocity, 1. / ParentComponent->GetPhysMass(), RotateLocalInverseInertia(BoxQ),
-        Bounce, GetStaticWorldContactFriction(World, N), NoLimit, NoLimit, Horizon, false, MakeArrayView(Targets, Count));
+        Bounce, GetStaticWorldContactFriction(World, N), NoLimit, NoLimit, Horizon, false, MakeArrayView(Targets, Count),
+        FMath::Max(0., double(CVarIAmSpeedBoxCurveAnswerTolerance.GetValueOnAnyThread())));
 #if !UE_BUILD_SHIPPING
     if (CVarIAmSpeedAutoRecoverContactDebug.GetValueOnAnyThread() != 0)
         UE_LOG(BoxSubBodyLog, Display, TEXT("[CurvedImpact] kind=%s p=%s com=%s q=%s corner=%d frame=%u solved=%d count=%d nearest=%.9g closing=%.9g bounce=%.9g toi=%.9g n=%s v=%s w=%s dv=%s dw=%s"),

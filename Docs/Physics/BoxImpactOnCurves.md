@@ -35,6 +35,15 @@ With 1, 2 or 3:
 - A box that has not reached the surface yet gets no push. The next sweep of the step finds the
   real contact.
 
+## A face that lands almost flat
+
+With corners almost at the same distance from the surface, the calculation settles very slowly
+and may end before its strict limit. The box then took the older answer, which can differ by
+hundreds of cm/s. With `p.IAmSpeed.Box.CurveAnswerTolerance` above 0, the last answer is kept if
+it still changed, and misses the conditions of the contact, by no more than that many cm/s. The
+calculation takes no more turns. The default, 0, changes nothing. It must match on every
+simulating peer.
+
 ## Surfaces that bulge
 
 The answer takes the corners near the tangent plane for the points that touch. A box touches a

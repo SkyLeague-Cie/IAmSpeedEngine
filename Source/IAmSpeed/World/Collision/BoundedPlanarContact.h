@@ -13,6 +13,9 @@ namespace Speed {
  * path curves back onto the plane during T must leave it by that much.
  * PointTargets replaces gaps, compliance and restitution: each point leaves the
  * plane at no less than its own target speed (negative: it may still approach).
+ * AcceptedError (cm/s, 0: none): with two corners almost at the same distance the
+ * iteration settles very slowly. The last turn is then a valid answer if it changed
+ * the speeds, and misses the contact conditions, by no more than this.
  */
 struct FBoundedPlanarContact {
  FPlanarNormalImpulse Contact;
@@ -43,7 +46,7 @@ inline FBoundedPlanarContact SolveBoundedPlanarContact(
  TConstArrayView<FVector> Points,TConstArrayView<double> Gaps,const FVector& N,
  const FVector& COM,const FVector& V0,const FVector& W0,double InvMass,
  const FMatrix& InvI,double Restitution,double Friction,double LinearCap,double AngularCap,
- double ComplianceSeconds,bool bSignedGaps=false,TConstArrayView<double> PointTargets={})
+ double ComplianceSeconds,bool bSignedGaps=false,TConstArrayView<double> PointTargets={},double AcceptedError=0)
 {
  FBoundedPlanarContact Out;const int Count=Points.Num();
  if(Count<1||Count>4||Gaps.Num()!=Count||!FMath::IsFinite(InvMass)||!FMath::IsFinite(LinearCap)||!FMath::IsFinite(AngularCap)||!FMath::IsFinite(ComplianceSeconds)||!FMath::IsFinite(Restitution)||!FMath::IsFinite(Friction)||InvMass<=0||LinearCap<=0||AngularCap<=0||ComplianceSeconds<0||Restitution<0||Restitution>1||Friction<0||V0.ContainsNaN()||W0.ContainsNaN()||N.ContainsNaN()||COM.ContainsNaN()||FMath::Abs(N.SizeSquared()-1)>1e-10)return Out;
@@ -85,18 +88,20 @@ inline FBoundedPlanarContact SolveBoundedPlanarContact(
  }
  FVector V=V0,W=W0,CapV=FVector::ZeroVector,CapW=FVector::ZeroVector;
  const double Tol=2e-11*FMath::Max(1.,V0.Size()+W0.Size()*R[0].Size());
- for(int Iter=0;Iter<512;++Iter){const FVector OldV=V,OldW=W;
+ constexpr int Turns=512;
+ for(int Iter=0;Iter<Turns;++Iter){const FVector OldV=V,OldW=W;
   for(int I=0;I<Count;++I){double VN=FVector::DotProduct(V+FVector::CrossProduct(W,R[I]),N);double Next=FMath::Max(0.,FMath::Max(JN[I]+(Target[I]-VN-CFM[I]*JN[I])/(KN[I]+CFM[I]),JN[I]+(Floor[I]-VN)/KN[I]));double D=Next-JN[I];JN[I]=Next;V+=N*(InvMass*D);W+=AN[I]*D;}
   for(int I=0;I<Count;++I){FVector VP=V+FVector::CrossProduct(W,R[I]);double A=FVector::DotProduct(VP,U),B=FVector::DotProduct(VP,T);FVector Next=JT[I]-U*((K11[I]*A-K01[I]*B)/Det[I])-T*((K00[I]*B-K01[I]*A)/Det[I]);double Max=Friction*JN[I],Size=Next.Size();if(Size>Max)Next*=Max/Size;FVector D=Next-JT[I];JT[I]=Next;V+=D*InvMass;W+=InvI.TransformVector(FVector::CrossProduct(R[I],D));}
   const FVector FreeV=V-CapV;V=FreeV.GetClampedToMaxSize(LinearCap);CapV=V-FreeV;
   const FVector FreeW=W-CapW;if(!BoundedContact::ProjectAngular(FreeW,InvI,AngularCap,W))return Out;CapW=W-FreeW;
   const double Change=FMath::Max((V-OldV).Size(),(W-OldW).Size()*FMath::Max(1.,R[0].Size()));
   if(V.ContainsNaN()||W.ContainsNaN())return Out;
-  if(Change>Tol)continue;
+  const bool bKeepLast=Iter==Turns-1&&AcceptedError>0&&Change<=AcceptedError;
+  if(Change>Tol&&!bKeepLast)continue;
   double Residual=0;
   for(int I=0;I<Count;++I){const FVector VP=V+FVector::CrossProduct(W,R[I]);double VN=FVector::DotProduct(VP,N),Desired=FMath::Max(Floor[I],Target[I]-CFM[I]*JN[I]);Residual=FMath::Max(Residual,JN[I]>Tol/InvMass?FMath::Abs(VN-Desired):FMath::Max(0.,Desired-VN));Residual=FMath::Max(Residual,FMath::Max(0.,JT[I].Size()-Friction*JN[I])*InvMass);const FVector Slip=VP-N*VN;if(Slip.Size()>Tol && JT[I].Size()>Tol/InvMass){const double Dot=FVector::DotProduct(JT[I],Slip);Residual=FMath::Max(Residual,FMath::Max(0.,Dot/(1.+JT[I].Size())));}}
   Residual=FMath::Max(Residual,FMath::Max(0.,V.Size()-LinearCap));Residual=FMath::Max(Residual,FMath::Max(0.,W.Size()-AngularCap)*FMath::Max(1.,R[0].Size()));
-  if(Residual>32*Tol)continue;
+  if(Residual>(bKeepLast?FMath::Max(AcceptedError,32*Tol):32*Tol))continue;
   Out.Contact.DeltaVelocity=V-V0;Out.Contact.DeltaAngularVelocity=W-W0;Out.Contact.IterationCount=Iter+1;Out.Contact.bSolved=true;Out.MaximumResidual=Residual;Out.LimitDeltaVelocity=CapV;Out.LimitDeltaAngularVelocity=CapW;
   for(int I=0;I<Count;++I){Out.Contact.Impulses[I]=JN[I];Out.Contact.TangentImpulses[I]=JT[I];}return Out;
  }
