@@ -1059,6 +1059,26 @@ bool UBoxSubBody::GetStateWithPushAhead(const SKinematic& State, FVector& OutVel
     return true;
 }
 
+double UBoxSubBody::GetSurfaceComingSpeed(const Speed::IStaticCollisionWorld& World, const FVector& Touch, const FVector& N,
+    const FVector& PointVelocity) const
+{
+    const double Seconds = FMath::Clamp(double(CVarIAmSpeedBoxImpactPushAhead.GetValueOnAnyThread()), 0., 0.05);
+    const FVector Along = PointVelocity - FVector::DotProduct(PointVelocity, N) * N;
+    constexpr double Reach = 10.; // cm, on both sides of the tangent plane
+    Speed::Analytic::FWorldQuery Query;
+    Query.Shape = Speed::Analytic::EQueryShape::Ray;
+    Query.Start = Touch + Seconds * Along + Reach * N;
+    Query.End = Query.Start - 2. * Reach * N;
+    Query.TraceChannel = static_cast<uint8>(GetCollisionChannel());
+    Query.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
+    Query.bApplyCollisionFilter = true;
+    Query.bAuthorityOnly = true;
+    Query.bIncludeCompactPatches = true;
+    const Speed::Analytic::FWorldHit Hit = World.SweepSingle(Query);
+    if (!Hit.bHit || Hit.bStartPenetrating) return 0.;
+    return FMath::Max(0., -FVector::DotProduct(Along, FVector(Hit.Normal).GetSafeNormal()));
+}
+
 void UBoxSubBody::TakeBackNeedlessPush()
 {
     if (NeedlessPush.IsZero() && NeedlessTurn.IsZero()) return;
@@ -6134,11 +6154,14 @@ bool UBoxSubBody::SolveCurvedContact(const FVector& Touch, const FVector& N, con
     FVector VelocityAhead, SpinAhead;
     if (GetBoxImpactOnCurves() >= 2 && GetStateWithPushAhead(State, VelocityAhead, SpinAhead))
     {
+        // Ahead on a hollow curve, the surface has turned towards the box: the speeds asked of the corners are relative to it.
+        const double SurfaceComing = GetSurfaceComingSpeed(*World, Touch, N,
+            State.Velocity + FVector::CrossProduct(State.AngularVelocity, Touch - State.Location));
         for (int32 I = 0; I < Count; ++I)
         {
-            const double Approach = FMath::Max(0., -FVector::DotProduct(
+            const double Approach = FMath::Max(0., SurfaceComing - FVector::DotProduct(
                 VelocityAhead + FVector::CrossProduct(SpinAhead, Points[I] - State.Location), N));
-            Targets[I] = FMath::Max(-Approach, Bounce * Approach - (1. + Bounce) * Gaps[I] / Horizon);
+            Targets[I] = SurfaceComing + FMath::Max(-Approach, Bounce * Approach - (1. + Bounce) * Gaps[I] / Horizon);
         }
         const auto Ahead = Speed::SolveBoundedPlanarContact(MakeArrayView(Points, Count), MakeArrayView(Gaps, Count), N,
             State.Location, VelocityAhead, SpinAhead, 1. / ParentComponent->GetPhysMass(), RotateLocalInverseInertia(BoxQ),

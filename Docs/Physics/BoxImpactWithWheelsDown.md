@@ -47,6 +47,9 @@ With a value above 0, the impact is also solved with the velocity that the force
 given after that time. The box still stops at the surface, and the difference between the two
 answers is taken back at the end of the step.
 
+On a hollow curve the surface also comes towards the box during that time. Its direction is read
+where the corner will be, so the box is asked to follow the curve. On a flat face this adds nothing.
+
 The time counts from the impact, not to the end of the step. The same impact just before or
 just after a step boundary therefore gives nearly the same result.
 
