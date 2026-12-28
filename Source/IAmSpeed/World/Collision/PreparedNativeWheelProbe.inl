@@ -148,7 +148,7 @@ FNativeSphereProjectionScope::FNativeSphereProjectionScope(const USphereSubBody&
     const FVector& center,float radius,int32 pass)
 {
     SweepChannel=uint8(static_cast<const USSubBody&>(body).GetCollisionChannel());
-    SweepObjectTypes=Speed::GetBlockingResponseMask(body.GetResponseParams().CollisionResponse);
+    SweepObjectTypes=Speed::GetBlockingResponseMask(static_cast<const USSubBody&>(body).GetResponseParams().CollisionResponse);
     if(NativeSphereProjectionDetail::Enabled.GetValueOnAnyThread()!=1||!Requested()||!StepScope||!OwnerProbePhase)return;
     Body=&body;Owner=&owner;Step=StepScope;Phase=OwnerProbePhase;Snapshot=Step->Snapshot.Get();
     Center=center;Radius=radius;Pass=pass;
