@@ -313,6 +313,91 @@ bool FIAmSpeedDestroyedBodyStepTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedSphereOwnChannelTest,
+	"IAmSpeed.World.SphereOwnChannel",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIAmSpeedSphereOwnChannelTest::RunTest(const FString&)
+{
+	IConsoleVariable* Backend = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.StaticCollision.Backend"));
+	if (!TestNotNull(TEXT("static collision backend exists"), Backend)) return false;
+	const int32 OldBackend = Backend->GetInt();
+	Backend->Set(2, ECVF_SetByCode);
+	ON_SCOPE_EXIT { Backend->Set(OldBackend, ECVF_SetByCode); };
+	const UWorld::InitializationValues WorldOptions = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).RequiresHitProxies(false).CreateNavigation(false)
+		.CreateAISystem(false).ShouldSimulatePhysics(false).SetTransactional(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr,
+		true, ERHIFeatureLevel::Num, &WorldOptions);
+	if (!TestNotNull(TEXT("canonical test world can be created"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+	USpeedWorldSubsystem* Bridge = World->GetSubsystem<USpeedWorldSubsystem>();
+	if (!TestNotNull(TEXT("canonical test world owns its runtime bridge"), Bridge)) return false;
+	AActor* FloorActor = World->SpawnActor<AActor>();
+	UBoxComponent* Floor = NewObject<UBoxComponent>(FloorActor);
+	FloorActor->AddInstanceComponent(Floor);
+	Floor->SetMobility(EComponentMobility::Static);
+	Floor->SetCollisionObjectType(ECC_WorldStatic);
+	Floor->SetCollisionResponseToAllChannels(ECR_Block);
+	Bridge->AnalyticSourceComponents.Add(1, Floor);
+
+	constexpr ECollisionChannel OwnChannel = ECC_PhysicsBody;
+	constexpr double Radius = 30;
+	struct FCase { const TCHAR* Name; bool bOpenFloor; bool bOwnChannel; bool bPasses; };
+	for (const FCase& Case : {
+		FCase{ TEXT("ordinary sphere, ordinary floor"), false, false, false },
+		FCase{ TEXT("ordinary sphere, open floor"), true, false, false },
+		FCase{ TEXT("own channel, ordinary floor"), false, true, false },
+		FCase{ TEXT("own channel, open floor"), true, true, true } })
+	for (const bool bStartsInside : { false, true })
+	{
+		auto Data = MakeShared<Speed::Analytic::FAnalyticWorldData>();
+		Speed::Analytic::FBoundedPlane Plane;
+		Plane.SourceId = 1; Plane.SurfaceId = 2; Plane.FeatureId = 3; Plane.PrimitiveId = 4;
+		Plane.HalfExtents = FVector2d(10000, 10000);
+		Plane.BlockingChannels = Case.bOpenFloor ? MAX_uint64 & ~(uint64(1) << uint32(OwnChannel)) : MAX_uint64;
+		Plane.bAuthorityEligible = true;
+		Data->Planes.Add(Plane);
+		if (!TestTrue(TEXT("finite test plane validates"), Data->FinalizeAndValidate())) return false;
+		Bridge->AnalyticWorldData = Data;
+		Bridge->SimulationWorld.SetStaticCollisionWorld(MakeUnique<Speed::FAnalyticStaticCollisionWorld>(*Data));
+
+		AActor* Actor = World->SpawnActor<AActor>();
+		FBoxLawBody Body(*Actor);
+		Body.Config.Radius = Radius;
+		USphereSubBody* Sphere = NewObject<USphereSubBody>(Actor);
+		Sphere->SetRadiusForConfiguration(Radius);
+		Body.Bodies = { Sphere };
+		Sphere->Initialize(&Body);
+		if (Case.bOwnChannel) Sphere->SetCollisionChannelForConfiguration(OwnChannel);
+		Actor->AddInstanceComponent(Sphere);
+		Body.State.Location = FVector(0, 0, bStartsInside ? 10 : Radius + 10);
+		Body.State.Velocity = FVector(300, 0, bStartsInside ? 0 : -500);
+		Body.PreviousRotation = Body.State.Rotation;
+		Body.UpdateSubBodiesKinematics();
+		Bridge->AddComponent(Body);
+		ON_SCOPE_EXIT { Bridge->RemoveComponent(Body); Actor->Destroy(); };
+		double Lowest = DBL_MAX;
+		for (int32 Frame = 0; Frame < 120; ++Frame)
+		{
+			const FCanonicalFrameContext Context(Frame);
+			Bridge->PrepareCanonicalFrame(Context);
+			Bridge->Step(Context.PhysicalDeltaTime, Context.SimTime, Frame);
+			Lowest = FMath::Min(Lowest, double(Body.State.Location.Z));
+		}
+		AddInfo(FString::Printf(TEXT("[SphereOwnChannel] case=%s inside=%d lowest=%.9g velocity=%s"),
+			Case.Name, bStartsInside ? 1 : 0, Lowest, *Body.State.Velocity.ToString()));
+		if (Case.bPasses)
+		{
+			TestTrue(TEXT("the sphere falls through a floor that ignores its channel"), Lowest < -Radius);
+			TestEqual(TEXT("the floor does not brake a sphere that passes through"), double(Body.State.Velocity.X), 300.0, .01);
+		}
+		else TestTrue(FString::Printf(TEXT("%s stays blocked"), Case.Name), Lowest > Radius - .1);
+	}
+	return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedBoxEquilibriumWorldTest,
 	"IAmSpeed.PhysicalLaws.BoxEquilibrium.CanonicalDrops",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
