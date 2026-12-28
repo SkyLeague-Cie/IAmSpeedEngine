@@ -5,6 +5,7 @@
 #include "RawAcquisitionJournal.h"
 #include "Testing/TestInputProducerV2.h"
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -451,11 +452,23 @@ private:
     std::uint64_t BoundaryObservationOrdinal = 0;
 public:
 
+    using FPublishRegistry = std::function<void(const std::shared_ptr<const FInputRegistryView>&)>;
     // Called between transactions, including while the simulation is paused.
-    bool ServiceBoundary(std::optional<FFrameNumber> ActualWorkerFrame = std::nullopt)
+    // Publish receives the resulting registry while receipts are still hidden:
+    // whoever reads a final receipt can then read the registry it describes.
+    // It runs under Commands->Gate, so it must not call the command bridge.
+    bool ServiceBoundary(std::optional<FFrameNumber> ActualWorkerFrame = std::nullopt, const FPublishRegistry& Publish = {})
     {
         if (!IsWorker() || Pending) return false;
         std::lock_guard<std::mutex> Lock(Commands->Gate);
+        const bool Ready = ServiceLockedBoundary(ActualWorkerFrame);
+        if (Publish) Publish(ReadRegistry());
+        return Ready;
+    }
+
+private:
+    bool ServiceLockedBoundary(std::optional<FFrameNumber> ActualWorkerFrame)
+    {
         if (Commands->StopRequested)
         {
             MakeTerminal();
@@ -535,6 +548,8 @@ public:
         }
         return !Terminal && !Waiting;
     }
+
+public:
     bool PrepareFrame(FFrameNumber N)
     {
         if (!IsWorker()) return false;
