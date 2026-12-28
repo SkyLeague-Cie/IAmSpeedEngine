@@ -444,8 +444,9 @@ private:
     bool bPushAlreadyInVelocity = false;
     /** Velocity and spin that the box would have if the push of its forces, for the time set by ImpactPushAhead, had already been given. False when that setting is off. */
     bool GetStateWithPushAhead(const SKinematic& State, FVector& OutVelocity, FVector& OutSpin) const;
-    /** Speed at which a hollow surface comes towards a point that slides along it, for the time set by ImpactPushAhead. Zero on a flat face. */
-    double GetSurfaceComingSpeed(const Speed::IStaticCollisionWorld& World, const FVector& Touch, const FVector& N, const FVector& PointVelocity) const;
+    /** Speed at which a hollow surface comes towards a point that slides along it, over the given seconds ahead of it, or behind it when negative. Zero on a flat face. */
+    double GetSurfaceComingSpeed(const Speed::IStaticCollisionWorld& World, const FVector& Touch, const FVector& N, const FVector& PointVelocity, double Seconds) const;
+    double StepSecondsForBounce = 0.; // set at the start of every step
     /** Ends the step: removes from the owner the part of its impacts that the push of its forces makes needless. */
     void TakeBackNeedlessPush();
     FVector NeedlessPush = FVector::ZeroVector; // both are zero between steps

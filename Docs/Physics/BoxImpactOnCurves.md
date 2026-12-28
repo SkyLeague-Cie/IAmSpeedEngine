@@ -9,7 +9,7 @@ simulating peer.
 | 0 (default) | The push is limited to a small value. The correction at the end of the step then removes the speed towards the surface, without bounce or friction. The result depends on when the impact falls in the step. |
 | 1 | The box keeps its ordinary bounce and friction, solved on the plane that touches the surface at the point of impact. |
 | 2 | As 1, but without bounce. Friction also acts while the box keeps sliding along the surface. |
-| 3 | As 1, with bounce, and friction also acts while the box keeps sliding along the surface. |
+| 3 | As 2, but a real impact keeps its bounce. A box that slides along the curve does not bounce. |
 
 With 1, 2 or 3:
 
@@ -17,6 +17,11 @@ With 1, 2 or 3:
   speed asked of each goes in a straight line from its bounce to its own approach speed.
 - The bounce grows from zero at the impact threshold of the body to its full value at twice
   that threshold. A slower contact keeps the older answer and slides along the surface.
+- With 3, that threshold rises to the speed at which the surface turns towards the sliding box
+  in one step, measured one step ahead of the contact and one step behind it. Only the speed
+  beyond it is an impact.
+- With 2 or 3, `p.IAmSpeed.GutterSlideDamping` and its companions no longer act: they stood in
+  for the friction that the box now has.
 - Wheels do not hold the box. Contacts of other parts that do not move still do, and send
   the impact to the older answer.
 - The speed limits of the owner are applied after the push.

@@ -396,6 +396,12 @@ namespace
             return;
         }
 
+        // The box then has its real friction on the curve. This stand-in would brake it twice, and only in some steps.
+        if (GetBoxImpactOnCurves() >= 2)
+        {
+            return;
+        }
+
         const float Damping = CVarIAmSpeedGutterSlideDamping.GetValueOnAnyThread();
         const FVector N = SupportNormal.GetSafeNormal();
         if (N.IsNearlyZero())
@@ -1060,9 +1066,8 @@ bool UBoxSubBody::GetStateWithPushAhead(const SKinematic& State, FVector& OutVel
 }
 
 double UBoxSubBody::GetSurfaceComingSpeed(const Speed::IStaticCollisionWorld& World, const FVector& Touch, const FVector& N,
-    const FVector& PointVelocity) const
+    const FVector& PointVelocity, const double Seconds) const
 {
-    const double Seconds = FMath::Clamp(double(CVarIAmSpeedBoxImpactPushAhead.GetValueOnAnyThread()), 0., 0.05);
     const FVector Along = PointVelocity - FVector::DotProduct(PointVelocity, N) * N;
     constexpr double Reach = 10.; // cm, on both sides of the tangent plane
     Speed::Analytic::FWorldQuery Query;
@@ -1076,7 +1081,9 @@ double UBoxSubBody::GetSurfaceComingSpeed(const Speed::IStaticCollisionWorld& Wo
     Query.bIncludeCompactPatches = true;
     const Speed::Analytic::FWorldHit Hit = World.SweepSingle(Query);
     if (!Hit.bHit || Hit.bStartPenetrating) return 0.;
-    return FMath::Max(0., -FVector::DotProduct(Along, FVector(Hit.Normal).GetSafeNormal()));
+    // Behind the point (negative time), the surface has already turned by the same measure with the opposite sign.
+    const double Turned = FVector::DotProduct(Along, FVector(Hit.Normal).GetSafeNormal());
+    return FMath::Max(0., Seconds < 0. ? Turned : -Turned);
 }
 
 void UBoxSubBody::TakeBackNeedlessPush()
@@ -1095,6 +1102,7 @@ void UBoxSubBody::ResetForFrame(const float& Delta)
 {
     Super::ResetForFrame(Delta);
     NeedlessPush = NeedlessTurn = FVector::ZeroVector;
+    StepSecondsForBounce = FMath::Clamp(double(Delta), 0., 0.05);
 
     const bool bVariableNormalSupportReady =
         !GroundHit.bSurfaceNormalMayVary ||
@@ -6156,7 +6164,8 @@ bool UBoxSubBody::SolveCurvedContact(const FVector& Touch, const FVector& N, con
     {
         // Ahead on a hollow curve, the surface has turned towards the box: the speeds asked of the corners are relative to it.
         const double SurfaceComing = GetSurfaceComingSpeed(*World, Touch, N,
-            State.Velocity + FVector::CrossProduct(State.AngularVelocity, Touch - State.Location));
+            State.Velocity + FVector::CrossProduct(State.AngularVelocity, Touch - State.Location),
+            FMath::Clamp(double(CVarIAmSpeedBoxImpactPushAhead.GetValueOnAnyThread()), 0., 0.05));
         for (int32 I = 0; I < Count; ++I)
         {
             const double Approach = FMath::Max(0., SurfaceComing - FVector::DotProduct(
@@ -6202,8 +6211,14 @@ bool UBoxSubBody::TryResolveCurvedImpact()
     const double Threshold = FMath::Max(1., double(GetImpactThreshold()));
     const double Closing = ApproachAt(CurrentHit.ImpactPoint);
     if (Closing <= Threshold) return false;
-    const double Bounce = CVarIAmSpeedBoxImpactOnCurves.GetValueOnAnyThread() == 2 ? 0.
-        : GetRestitution() * FMath::Min(1., (Closing - Threshold) / Threshold);
+    // A box that slides along a hollow curve meets the surface again in every step, at the speed the surface turns towards it
+    // in that step. That is not an impact and must not bounce: only the speed beyond it does.
+    const FVector PointVelocity = State.Velocity + FVector::CrossProduct(State.AngularVelocity, CurrentHit.ImpactPoint - State.Location);
+    const double Sliding = GetBoxImpactOnCurves() < 3 ? Threshold : FMath::Max3(Threshold,
+        GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, StepSecondsForBounce),
+        GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, -StepSecondsForBounce));
+    const double Bounce = GetBoxImpactOnCurves() == 2 ? 0.
+        : GetRestitution() * FMath::Clamp((Closing - Sliding) / Sliding, 0., 1.);
 
     // Nothing to answer yet: the next sweep of this step finds the real contact, and the end of the step keeps the box outside.
     bool bTooEarly = false;
