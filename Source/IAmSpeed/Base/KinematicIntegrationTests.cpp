@@ -68,6 +68,94 @@ bool FIAmSpeedSmallRotationIntegrationTest::RunTest(const FString& Parameters)
 				TestFalse(TEXT("this test sees a turn rule that depends on the cuts"), Wrong.Rotation.Equals(Whole.Rotation, 1.e-6));
 		}
 	}
+
+	// The angular velocity a contact reads: the one of the impact time, with no jump where a step ends and the next one starts.
+	const FVector Lever(70, 25, 10), Approach = FVector(1, .1, .1).GetSafeNormal(), Rate(0, 0, 1.5);
+	for (const double Sign : { 1., -1. })
+	{
+		const FVector First(0, 0, .16 * Sign), Second(0, 0, -.12 * Sign);
+		const FVector Before = Rate + First - Speed::TurnStillToCome(First, 0., Step, Lever, Approach, 900.);
+		const FVector After = Rate + First + Second - Speed::TurnStillToCome(Second, Step, Step, Lever, Approach, 900.);
+		TestTrue(TEXT("a contact reads the same angular velocity on both sides of a step boundary"), Before.Equals(After, 1.e-12));
+		TestTrue(TEXT("half way through the step, half of the change is still to come"),
+			Speed::TurnStillToCome(First, .5 * Step, Step, Lever, Approach, 900.).Equals(.5 * First, 1.e-9));
+		FVector Previous = Speed::TurnStillToCome(First, Step, Step, Lever, Approach, 0.);
+		for (double Closing = 0.; Closing <= 40.; Closing += .05)
+		{
+			const FVector Rest = Speed::TurnStillToCome(First, Step, Step, Lever, Approach, Closing);
+			TestTrue(TEXT("an approaching contact stays an approaching one"),
+				Closing - FVector::DotProduct(FVector::CrossProduct(Rest, Lever), Approach) >= .1 * Closing - 1.e-9);
+			TestTrue(TEXT("a graze stays a graze"),
+				Closing - FVector::DotProduct(FVector::CrossProduct(Rest, Lever), Approach) <= 1.9 * Closing + 1.e-9);
+			TestTrue(TEXT("a slightly faster approach changes the rate slightly"), (Rest - Previous).Size() <= .004);
+			Previous = Rest;
+		}
+	}
+
+	// Whole contacts: response, turn given back, push. Bodies like a car on its wheels and a free sphere, no rebound or some.
+	const auto Around = [&](const FVector& W, const FVector& R) { return FVector::DotProduct(FVector::CrossProduct(W, R), Approach); };
+	const FMatrix CarInv = FScaleMatrix(FVector(1. / 1.2e5, 1. / 2.e5, 1. / 2.6e5)), SphereInv = FScaleMatrix(FVector(1. / 1.e5));
+	constexpr float CarMass = 180.f, SphereMass = 30.f;
+	struct FPair { Speed::FKinematicState Car, Sphere; };
+	const auto Closing = [&](const FPair& P)
+	{
+		return FVector::DotProduct(FVector(P.Car.Velocity) - FVector(P.Sphere.Velocity), Approach)
+			+ Around(P.Car.AngularVelocity, Lever) - Around(P.Sphere.AngularVelocity, Lever - FVector(P.Sphere.Location));
+	};
+	const auto Give = [&](FPair& P, const FVector& J)
+	{
+		P.Sphere.Velocity += J / SphereMass; P.Car.Velocity -= J / CarMass;
+		P.Car.AngularVelocity -= CarInv.TransformVector(FVector::CrossProduct(Lever, J));
+	};
+	// One contact of a step whose change of rate is Change, with Left of the step to go. Returns the approach that remains.
+	const auto Meet = [&](FPair& P, const FVector& Change, const double Left, const double Rebound, const bool bPush)
+	{
+		const FVector Rest = Speed::TurnStillToCome(Change, Left * Step, Step, Lever, Approach, Closing(P));
+		P.Car.AngularVelocity -= Rest;
+		const FVector AxN = FVector::CrossProduct(Lever, Approach);
+		Give(P, Approach * ((1. + Rebound) * Closing(P) / (1. / CarMass + 1. / SphereMass + FVector::DotProduct(AxN, CarInv.TransformVector(AxN)))));
+		P.Car.AngularVelocity += Rest;
+		if (bPush) Give(P, Speed::PushOfTurnGivenBack(Lever, Approach, Around(Rest, Lever), P.Car, CarMass, CarInv, P.Sphere, SphereMass, SphereInv));
+		return Closing(P);
+	};
+	const FVector Turn(0, 0, -.16);
+	const double Gain = Around(Turn, Lever);
+	TestTrue(TEXT("this change of rate brings the contact point closer"), Gain > 2.);
+	// Next to a miss, which gives nothing, whether the turn still to come brings the car closer or takes it away.
+	for (const double Sign : { 1., -1. })
+	{
+		FPair Graze;
+		Graze.Car.AngularVelocity = FVector(0, 0, 1.5);
+		Graze.Sphere.Location = Lever + Approach * 100.;
+		const FVector Before = Approach * (Around(Graze.Car.AngularVelocity, Lever) - .01);
+		Graze.Sphere.Velocity = Before;
+		Meet(Graze, Turn * Sign, 1., 0., true);
+		TestTrue(TEXT("a graze hardly moves the sphere"), (FVector(Graze.Sphere.Velocity) - Before).Size() <= .05);
+	}
+	for (const double Rebound : { 0., .3, .6 })
+	for (const double Speed0 : { 1., 5., 15., 40., 900. })
+	{
+		FPair Start;
+		Start.Car.AngularVelocity = FVector(0, 0, 1.5);
+		Start.Sphere.Location = Lever + Approach * 100.;
+		Start.Sphere.Velocity = Approach * (Around(Start.Car.AngularVelocity, Lever) - Speed0);
+		// Just before the boundary, then the next step with the same contact if it closes again.
+		FPair Early = Start;
+		Meet(Early, FVector::ZeroVector, 0., Rebound, true);
+		Early.Car.AngularVelocity += Turn;
+		if (Closing(Early) > 1.e-9) Meet(Early, Turn, 1., Rebound, true);
+		// Just after it.
+		FPair Late = Start;
+		Late.Car.AngularVelocity += Turn;
+		FPair NoPush = Late, EndRate = Late;
+		TestTrue(TEXT("the contact does not come back in the step"), Meet(Late, Turn, 1., Rebound, true) <= 1.e-6);
+		if (Rebound == 0.) TestTrue(TEXT("this test sees a contact that comes back"), Meet(NoPush, Turn, 1., Rebound, false) > 1.);
+		Meet(EndRate, FVector::ZeroVector, 0., Rebound, true);
+		const double Jump = (FVector(Late.Sphere.Velocity) - FVector(Early.Sphere.Velocity)).Size();
+		const double Former = (FVector(EndRate.Sphere.Velocity) - FVector(Early.Sphere.Velocity)).Size();
+		AddInfo(FString::Printf(TEXT("Rebound %.1f approach %.0f cm/s: jump at the boundary %.4f cm/s, at the end-of-step rate %.4f"), Rebound, Speed0, Jump, Former));
+		TestTrue(TEXT("the same contact on both sides of a step boundary leaves the sphere at the same speed"), Jump <= .01);
+	}
 	return true;
 }
 #endif
