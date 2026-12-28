@@ -17,11 +17,14 @@ With 1, 2 or 3:
   speed asked of each goes in a straight line from its bounce to its own approach speed.
 - The bounce grows from zero at the impact threshold of the body to its full value at twice
   that threshold. A slower contact keeps the older answer and slides along the surface.
-- With 3, that threshold rises to four times the speed at which the surface turns towards the
-  sliding box in one step, measured one step ahead of the contact and one step behind it. A box
-  that slides without bounce meets the curve at two to four times that speed, because it cannot
-  always turn as fast as the curve. Only the speed beyond it is an impact. A box that hits the
-  curve head on has almost no sliding speed and keeps its full bounce.
+- With 3, that threshold rises to the speed of the contacts that a box makes while it slides.
+  In one step the surface turns towards the box by some speed, measured one step ahead of the
+  contact and one step behind it. Part of the answer goes into the spin of the box. A box at its
+  spin limit loses that part at the end of the step, and the next contact has to give it again.
+  The threshold is therefore the speed of the turn times `1 + m d^2 / I`, with `m` the mass, `d`
+  the distance from the centre of mass to the contact along the slide, and `I` the inertia about
+  the axis of the turn. Only the speed beyond it is an impact. A box that hits the curve head on
+  has almost no sliding speed and keeps its full bounce.
 - With 2 or 3, `p.IAmSpeed.GutterSlideDamping` and its companions no longer act: they stood in
   for the friction that the box now has.
 - Wheels do not hold the box. Contacts of other parts that do not move still do, and send

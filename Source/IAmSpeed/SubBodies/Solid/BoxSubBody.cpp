@@ -6211,14 +6211,26 @@ bool UBoxSubBody::TryResolveCurvedImpact()
     const double Threshold = FMath::Max(1., double(GetImpactThreshold()));
     const double Closing = ApproachAt(CurrentHit.ImpactPoint);
     if (Closing <= Threshold) return false;
-    // A box that slides along a hollow curve meets the surface again and again, faster when its spin limit keeps it from
-    // turning with the curve. That is not an impact and must not bounce. Measured on boxes that slide without bounce, these
-    // contacts come at two to four times the speed at which the surface turns towards the box in one step.
-    constexpr double SlidingContact = 4.;
-    const FVector PointVelocity = State.Velocity + FVector::CrossProduct(State.AngularVelocity, CurrentHit.ImpactPoint - State.Location);
-    const double Sliding = GetBoxImpactOnCurves() < 3 ? Threshold : FMath::Max3(Threshold,
-        SlidingContact * GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, StepSecondsForBounce),
-        SlidingContact * GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, -StepSecondsForBounce));
+    // A box that slides along a hollow curve meets the surface again and again. That is not an impact and must not bounce.
+    // In each step the surface turns towards the box by some speed. The answer goes partly into the box's spin, and a box at
+    // its spin limit loses that part at the end of the step: the next contact then has to give it again. Contacts settle at the
+    // speed of the turn divided by the part of the answer that goes into the box's velocity, which its shape and mass set.
+    double Sliding = Threshold;
+    if (GetBoxImpactOnCurves() >= 3)
+    {
+        const FVector Arm = CurrentHit.ImpactPoint - State.Location;
+        const FVector PointVelocity = State.Velocity + FVector::CrossProduct(State.AngularVelocity, Arm);
+        const FVector Direction = (PointVelocity - FVector::DotProduct(PointVelocity, N) * N).GetSafeNormal();
+        const FVector Axis = FVector::CrossProduct(N, Direction);
+        const FMatrix InverseInertia = RotateLocalInverseInertia(State.Rotation * GetLocalRotation());
+        const double AlongArm = FVector::DotProduct(Arm, Direction);
+        const double PerVelocityShare = 1. + ParentComponent->GetPhysMass() * AlongArm * AlongArm *
+            FVector::DotProduct(Axis, FVector(InverseInertia.TransformVector(Axis)));
+        const double Turn = FMath::Max(
+            GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, StepSecondsForBounce),
+            GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, -StepSecondsForBounce));
+        Sliding = FMath::Max(Threshold, PerVelocityShare * Turn);
+    }
     const double Bounce = GetBoxImpactOnCurves() == 2 ? 0.
         : GetRestitution() * FMath::Clamp((Closing - Sliding) / Sliding, 0., 1.);
 
