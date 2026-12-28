@@ -50,6 +50,7 @@ void ObserveCallbackStage(uint32 stage,uint64 start);
 #include "PhysicsEngine/BodySetup.h"
 #include "HAL/IConsoleManager.h"
 #include "Math/QuatRotationTranslationMatrix.h"
+#include "Algo/StableSort.h"
 
 DEFINE_LOG_CATEGORY(BoxSubBodyLog);
 #if !UE_BUILD_SHIPPING
@@ -1337,7 +1338,7 @@ bool UBoxSubBody::ProjectEstablishedStaticContactImpl(
     // established wheel pivot. Let the coupled pose transaction satisfy both
     // manifolds; declining only the impulse after this translation is too late.
     const bool bExactPlanarEnabled = ParentComponent->GetStaticCollisionWorldForFrame() != nullptr &&
-        !ParentComponent->HasActivePhysicalConstraintsOtherThan(this);
+        !IsExactWorldAnswerBlocked();
     const auto IsUsableSeed = [bExactPlanarEnabled](const SHitResult& Hit)
     {
         return Hit.SourceId != 0 && Hit.SurfaceId != 0 &&
@@ -5121,7 +5122,7 @@ static Speed::Analytic::FWorldHit SweepExactBoxManifoldWitness(const Speed::ISta
 bool UBoxSubBody::TryGetStaticContactAcceleration(FVector& Linear, FVector& Angular) const
 {
     Linear = Angular = FVector::ZeroVector;
-    if (ParentComponent && ParentComponent->HasActivePhysicalConstraintsOtherThan(this)) return false;
+    if (ParentComponent && IsExactWorldAnswerBlocked()) return false;
     const Speed::IStaticCollisionWorld* World = ParentComponent ? ParentComponent->GetStaticCollisionWorldForFrame() : nullptr;
     if (!World || !HasToApplyRestForce() || !CurrentHit.bBlockingHit ||
         CurrentHit.SourceId == 0 || CurrentHit.bSurfaceNormalMayVary || CurrentHit.GeometricErrorBoundCm != 0 ||
@@ -5439,12 +5440,25 @@ void UBoxSubBody::ProjectPlanarEventRoundoff(SKinematic& State, const SHitResult
     State = Candidate;
 }
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedBoxExactAnswerWithMovingContacts(
+    TEXT("p.IAmSpeed.Box.ExactAnswerWithMovingContacts"), 1,
+    TEXT("1 (default): a box keeps its exact answer on the static world while a body that moves (a ball on a wheel) touches another part of its owner. ")
+    TEXT("0: any contact of another part sends it to the older answer, one corner at a time. Must match on every simulating peer."),
+    ECVF_Default);
+
+bool UBoxSubBody::IsExactWorldAnswerBlocked() const
+{
+    return CVarIAmSpeedBoxExactAnswerWithMovingContacts.GetValueOnAnyThread() != 0
+        ? ParentComponent->HasFixedConstraintsOtherThan(this)
+        : ParentComponent->HasActivePhysicalConstraintsOtherThan(this);
+}
+
 bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
 {
     // This kernel uses free-body inverse inertia. Existing constraints from
     // other sub-bodies belong to the coupled response, not a later correction
     // applied after committing an incompatible independent box impulse.
-    if (ParentComponent->HasActivePhysicalConstraintsOtherThan(this)) return false;
+    if (IsExactWorldAnswerBlocked()) return false;
     const Speed::IStaticCollisionWorld* World = ParentComponent->GetStaticCollisionWorldForFrame();
     if (!World || !HasToApplyRestForce() || CurrentHit.SourceId == 0 ||
         CurrentHit.bSurfaceNormalMayVary || CurrentHit.GeometricErrorBoundCm != 0 ||
@@ -5533,7 +5547,111 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
     }
     Speed::FPlanarNormalImpulse Response;
     Speed::FBoundedPlanarContact Bounded2996;
-    if(Coupled2996){
+    // A box coming to rest rocks from corner to corner: each answer lifts another corner, which returns
+    // sooner. That series has no last term. Once the world has seen several contacts in this step, answer
+    // the rest of the step at once: its push goes into the velocity first, then the lowest corners are
+    // solved together so that none crosses the face before the end of the step. The world removes the
+    // acceleration, so the gaps change in a straight line and no corner comes back early.
+    // A real impact keeps its own bounce and its own answer.
+    const double RestOfStep = Coupled2996 && bNotifyImpact && !bInitialOverlapManifold && ImpactRestitution == 0
+        ? double(RestOfStepForResponse) : 0.;
+    bool bRestedTogether = false;
+    if (RestOfStep > 1e-7)
+    {
+        FVector PushedVelocity = State.Velocity + RestOfStep * State.Acceleration;
+        FVector PushedSpin = State.AngularVelocity + RestOfStep * State.AngularAcceleration;
+        int32 Order[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        Algo::StableSort(Order, [&Gaps](const int32 A, const int32 B) { return Gaps[A] < Gaps[B]; });
+        FVector RestPoints[4];
+        double RestGaps[4] = {};
+        int32 RestCount = 0;
+        bool bTouchingRowsKept = true;
+        for (const int32 Corner : Order)
+        {
+            if (RestCount == 4) break;
+            const bool bTouching = Gaps[Corner] - MinimumGap <= Roundoff;
+            const double Span = FMath::Abs(Gaps[Corner]) + 0.01;
+            Probe.Start = Vertices[Corner] + Span * N;
+            Probe.End = Vertices[Corner] - Span * N;
+            const auto Witness = SweepExactBoxManifoldWitness(*World, Probe, CurrentHit);
+            if (!Witness.bHit || Witness.bStartPenetrating || Witness.bSurfaceNormalMayVary ||
+                Witness.GeometricErrorBoundCm != 0 || Witness.SurfaceFeatureKind != Speed::EContactFeatureKind::Face ||
+                !Witness.Normal.Equals(N, 32 * DBL_EPSILON))
+            {
+                // A corner that does not stand over this same face is not a row; its own surface answers it.
+                bTouchingRowsKept &= !bTouching;
+                continue;
+            }
+            // Rotation bends the path of a corner: keep the part that would bring it into the face.
+            const FVector Arm = Vertices[Corner] - State.Location;
+            const double Bend = FVector::DotProduct(FVector::CrossProduct(PushedSpin, FVector::CrossProduct(PushedSpin, Arm)), N);
+            RestPoints[RestCount] = Witness.Point;
+            RestGaps[RestCount++] = (bTouching ? 0. : Gaps[Corner]) + .5 * RestOfStep * RestOfStep * FMath::Min(0., Bend);
+        }
+        if (bTouchingRowsKept && RestCount > 0)
+        {
+            const double MaxSpeed = ParentComponent->GetPhysMaxSpeed(), MaxSpin = ParentComponent->GetPhysMaxAngularSpeed();
+            const double Friction = GetStaticWorldContactFriction(World, N);
+            if (Friction <= 0)
+            {
+                // Without friction the answer is exact: each corner may close its own gap by the end of the step.
+                double SpeedToSpare[4] = {};
+                for (int32 I = 0; I < RestCount; ++I) SpeedToSpare[I] = RestGaps[I] / RestOfStep;
+                const auto SolveCorners = [&]()
+                {
+                    Bounded2996.Contact = Speed::SolvePlanarNormalImpulse(MakeArrayView(RestPoints, RestCount), N, State.Location,
+                        PushedVelocity, PushedSpin, InvMass, InvI, 0, MakeArrayView(SpeedToSpare, RestCount));
+                };
+                SolveCorners();
+                // An impact has no friction here, but the support that carries the push does: this answer replaces that
+                // support, so it keeps its drag, shared between the corners like their load and never past the stop.
+                const double Carried = -FVector::DotProduct(State.Acceleration, N) * RestOfStep / InvMass;
+                double Load = 0;
+                for (int32 I = 0; I < RestCount; ++I) Load += Bounded2996.Contact.Impulses[I];
+                if (Bounded2996.Contact.bSolved && Carried > 0 && Load > 0 && GetDynamicFriction() > 0)
+                {
+                    for (int32 I = 0; I < RestCount; ++I)
+                    {
+                        const FVector Lever = RestPoints[I] - State.Location;
+                        const FVector PointVelocity = PushedVelocity + FVector::CrossProduct(PushedSpin, Lever);
+                        const FVector Slip = PointVelocity - FVector::DotProduct(PointVelocity, N) * N;
+                        const double SlipSpeed = Slip.Size();
+                        if (SlipSpeed <= UE_DOUBLE_SMALL_NUMBER) continue;
+                        const FVector Along = Slip / SlipSpeed;
+                        const FVector Turn = FVector::CrossProduct(Lever, Along);
+                        const double Stop = SlipSpeed / (InvMass + FVector::DotProduct(Turn, InvI.TransformVector(Turn)));
+                        const double Drag = FMath::Min(Stop, double(GetDynamicFriction()) * FMath::Min(Carried, Load) * Bounded2996.Contact.Impulses[I] / Load);
+                        PushedVelocity -= Drag * InvMass * Along;
+                        PushedSpin -= Drag * InvI.TransformVector(Turn);
+                    }
+                    SolveCorners(); // the drag acts below the centre of mass and changes the load of each corner
+                }
+                bRestedTogether = Bounded2996.Contact.bSolved &&
+                    (PushedVelocity + Bounded2996.Contact.DeltaVelocity).SizeSquared() <= MaxSpeed * MaxSpeed &&
+                    (PushedSpin + Bounded2996.Contact.DeltaAngularVelocity).SizeSquared() <= MaxSpin * MaxSpin;
+            }
+            if (!bRestedTogether)
+            {
+                Bounded2996 = Speed::SolveBoundedPlanarContact(MakeArrayView(RestPoints, RestCount), MakeArrayView(RestGaps, RestCount), N,
+                    State.Location, PushedVelocity, PushedSpin, InvMass, InvI, 0, Friction, MaxSpeed, MaxSpin, RestOfStep, true);
+                bRestedTogether = Bounded2996.Contact.bSolved;
+            }
+        }
+#if !UE_BUILD_SHIPPING
+        if (CVarIAmSpeedAutoRecoverContactDebug.GetValueOnAnyThread() != 0)
+            UE_LOG(BoxSubBodyLog, Display, TEXT("[RestTogether] frame=%u solved=%d iterations=%u touching=%d rows=%d rest=%.9g gaps=[%.9g,%.9g,%.9g,%.9g]"),
+                ParentComponent->NumFrame(), bRestedTogether ? 1 : 0, Bounded2996.Contact.IterationCount, Count, RestCount, RestOfStep,
+                RestGaps[0], RestGaps[1], RestGaps[2], RestGaps[3]);
+#endif
+        if (bRestedTogether)
+        {
+            Response = Bounded2996.Contact;
+            State.Velocity = PushedVelocity;
+            State.AngularVelocity = PushedSpin;
+        }
+    }
+    if(bRestedTogether){
+    }else if(Coupled2996){
         Bounded2996=Speed::SolveBoundedPlanarContact(MakeArrayView(Points,Count),MakeArrayView(ContactGaps2996,Count),N,State.Location,State.Velocity,State.AngularVelocity,InvMass,InvI,ImpactRestitution,GetStaticWorldContactFriction(World,N),ParentComponent->GetPhysMaxSpeed(),ParentComponent->GetPhysMaxAngularSpeed(),ResponseTime2996);
         Response=Bounded2996.Contact;
         if(!Response.bSolved)UE_LOG(BoxSubBodyLog,Warning,TEXT("[CoupledContact2996Rejected] frame=%u count=%d responseTime=%.17g"),ParentComponent->NumFrame(),Count,ResponseTime2996);
@@ -5644,13 +5762,14 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
     CurrentGroundContactsWS.Reset(Count);
     for (int32 I = 0; I < Count; ++I) CurrentGroundContactsWS.Add(Points[I]);
     LastResolvedGroundHitFrame = ParentComponent->NumFrame();
+    bPushAlreadyInVelocity = bRestedTogether;
     if (bNotifyImpact) ParentComponent->RcvImpactOnSubBody(*this, CurrentHit.ImpactPoint);
     return true;
 }
 
 bool UBoxSubBody::TryResolveExactFaceImpact()
 {
-    if (ParentComponent->HasActivePhysicalConstraintsOtherThan(this)) return false;
+    if (IsExactWorldAnswerBlocked()) return false;
     const Speed::IStaticCollisionWorld* World = ParentComponent->GetStaticCollisionWorldForFrame();
     if (!World || !HasToApplyRestForce() || CurrentHit.SourceId == 0 ||
         CurrentHit.bSurfaceNormalMayVary || CurrentHit.GeometricErrorBoundCm != 0 ||

@@ -53,6 +53,14 @@ flag clears. The same guard applies before planar position projection: moving
 the box alone could lift another valid support before the coupled solve.
 This is a state-dependent support query, not a box/vehicle subtype test.
 
+A body that moves, such as a ball resting on a wheel, answers its own contact and
+does not hold the box. `p.IAmSpeed.Box.ExactAnswerWithMovingContacts` chooses the
+rule for the isolated reaction kernel and for the guard before planar position
+projection: 0 defers to any other contact, 1 only to surfaces that do not move
+(`HasFixedConstraintsOtherThan`). Only the correction of a roof corner found below
+the plane keeps the stricter query in both cases. See
+`Docs/Physics/BoxComingToRest.md`.
+
 Post-transport velocity feasibility uses the fresh geometric projection
 witness, not a previous CCD event on a nearby plane. Such a projection has
 zero restitution and does not replay an impact notification. Restitution is

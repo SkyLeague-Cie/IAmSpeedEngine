@@ -419,8 +419,19 @@ bool FIAmSpeedBoxEquilibriumWorldTest::RunTest(const FString& Parameters)
     // Stage02 frame2979 authors only pose/velocities at frame start.
     // Gravity/zero external angular acceleration are reset by the production fixture.
     // Observe actual World dispatch, not a duplicate call to the pair helper.
+    // The step runs twice. RestTogetherAfterContacts=0 answers corner by corner: the same corners come back within
+    // the step, and those returns must be answered. Above 0 the rest of the step gets one joint answer, so no corner
+    // has to come back. Both answers must finish the same step physically and in the same state.
     if (SelectedCell.IsEmpty())
     {
+        IConsoleVariable* Together = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.Box.RestTogetherAfterContacts"));
+        if (!TestNotNull(TEXT("Stage02 seed: joint answer switch exists"), Together)) return false;
+        const int32 OldTogether = Together->GetInt();
+        ON_SCOPE_EXIT { Together->Set(OldTogether, ECVF_SetByCode); };
+        SKinematic CornerByCorner;
+        for (const int32 TogetherAfter : { 0, 4 })
+        {
+        Together->Set(TogetherAfter, ECVF_SetByCode);
         AActor* ReturnActor = World->SpawnActor<AActor>();
         FBoxLawBody Body(*ReturnActor);
         Body.State.Location = FVector(7.0528285513881812,4.9581409305892645,20.001249557755372);
@@ -430,6 +441,7 @@ bool FIAmSpeedBoxEquilibriumWorldTest::RunTest(const FString& Parameters)
         Body.State.Acceleration = Body.GetNominalGravityAcceleration();
         Body.PreviousRotation = Body.State.Rotation;Body.UpdateSubBodiesKinematics();
         Bridge->AddComponent(Body);
+        const SKinematic Start = Body.State;
         ON_SCOPE_EXIT { Bridge->RemoveComponent(Body);ReturnActor->Destroy(); };
         struct FReturnDispatchTrace
         {
@@ -476,6 +488,8 @@ bool FIAmSpeedBoxEquilibriumWorldTest::RunTest(const FString& Parameters)
             TestTrue(TEXT("Stage02 seed: fourth exact vertex is distinct from both earlier vertices"),Fourth.Corner>=0&&Fourth.Corner!=Trace.Events[0].Corner&&Fourth.Corner!=Trace.Events[1].Corner&&Fourth.Corner!=Trace.Events[2].Corner);
             TestTrue(TEXT("Stage02 seed: fourth actual arrival advances positive physical time"),Fourth.TOI>0&&Fourth.TimePassed>Trace.Events[2].TimePassed&&Fourth.TimePassed<Context.PhysicalDeltaTime);
             TestFalse(TEXT("Stage02 seed: fourth exact static vertex is not component-ignored"),Fourth.bIgnored);
+            if(TogetherAfter==0)
+            {
             bool bInterveningOtherVertex=false,bFourthReturned=false;
             for(int32 Index=4;Index<Trace.Count;++Index)
             {
@@ -503,6 +517,36 @@ bool FIAmSpeedBoxEquilibriumWorldTest::RunTest(const FString& Parameters)
                 if(PriorCount>=2&&bAdvancing&&bOtherBetween&&Event.TimePassed>LastTime)bThirdProgressResolution=true;
             }
             TestTrue(TEXT("Stage02 seed: exact identity resolves a third time nonignored after another vertex at strictly advancing actual time"),!Trace.Overflow&&bThirdProgressResolution);
+            }
+        }
+        const SKinematic End = Body.State;
+        const double Dt = Context.PhysicalDeltaTime, Gravity = Body.GetNominalGravityAcceleration().Size();
+        const auto Energy = [&Body, Gravity](const SKinematic& K)
+        {
+            // Uniform box: spin energy on its own axes, height energy from the floor.
+            const FVector E = Body.Config.BoxExtent, W = K.Rotation.UnrotateVector(K.AngularVelocity);
+            return Body.Config.Mass * (.5 * K.Velocity.SizeSquared() + Gravity * K.Location.Z +
+                ((E.Y * E.Y + E.Z * E.Z) * W.X * W.X + (E.X * E.X + E.Z * E.Z) * W.Y * W.Y + (E.X * E.X + E.Y * E.Y) * W.Z * W.Z) / 6);
+        };
+        const double Before = Energy(Start), After = Energy(End), Reach = Body.Config.BoxExtent.Size();
+        const double SideChange = FVector2D(End.Velocity - Start.Velocity).Size();
+        AddInfo(FString::Printf(TEXT("[Stage02End] Together=%d Events=%d Limit=%d LowestClearance=%.17g EnergyChange=%.17g SideChange=%.17g Z=%.17g V=(%.17g,%.17g,%.17g) W=(%.17g,%.17g,%.17g)"),
+            TogetherAfter, Trace.Count, Bridge->GetLastStepDiagnostics().bIterationLimitReached ? 1 : 0, Body.MinimumClearance, After - Before, SideChange, double(End.Location.Z),
+            double(End.Velocity.X), double(End.Velocity.Y), double(End.Velocity.Z), double(End.AngularVelocity.X), double(End.AngularVelocity.Y), double(End.AngularVelocity.Z)));
+        for (int32 Index = 0; Index < Trace.Count; ++Index) TestFalse(TEXT("Stage02 seed: no corner is ignored"), Trace.Events[Index].bIgnored);
+        TestFalse(TEXT("Stage02 seed: the step ends within its iteration budget"), Bridge->GetLastStepDiagnostics().bIterationLimitReached);
+        TestTrue(TEXT("Stage02 seed: no corner enters the floor at any moment of the step"), Body.MinimumClearance >= -.001);
+        TestTrue(TEXT("Stage02 seed: contacts without bounce add no energy"), After <= Before + 1e-6 * FMath::Abs(Before));
+        TestTrue(TEXT("Stage02 seed: sideways speed changes by no more than friction allows"),
+            SideChange <= Body.Config.DynamicFriction * (Gravity * Dt + FMath::Abs(double(Start.Velocity.Z))));
+        if (TogetherAfter == 0) CornerByCorner = End;
+        else
+        {
+            TestTrue(TEXT("Stage02 seed: the joint answer needs no more contacts"), Trace.Count <= 6);
+            TestTrue(TEXT("Stage02 seed: the joint answer ends at the same place"), FVector::Distance(End.Location, CornerByCorner.Location) <= .01);
+            TestTrue(TEXT("Stage02 seed: the joint answer ends with every corner at the same speed within 1 cm/s"),
+                (End.Velocity - CornerByCorner.Velocity).Size() + Reach * (End.AngularVelocity - CornerByCorner.AngularVelocity).Size() <= 1);
+        }
         }
     }
     // Complement the real dispatch oracle with the existing four-hit fallback:
@@ -644,6 +688,18 @@ bool FIAmSpeedBoxEquilibriumWorldTest::RunTest(const FString& Parameters)
 		Body.RegisterPhysicalConstraint(Contact);
 		TestTrue(TEXT("another sub-body's live support requires a coupled solve"),
 			Body.HasActivePhysicalConstraintsOtherThan(Body.Box));
+		TestTrue(TEXT("a wheel on a surface that does not move holds the owner"),
+			Body.HasFixedConstraintsOtherThan(Body.Box));
+		USphereSubBody* Ball = NewObject<USphereSubBody>(GuardActor);
+		Ball->SetMobility(EComponentMobility::Movable);
+		Body.ClearPhysicalConstraints();
+		Contact.OtherComponent = Ball;
+		Body.RegisterPhysicalConstraint(Contact);
+		TestTrue(TEXT("a ball on another sub-body is an active constraint"),
+			Body.HasActivePhysicalConstraintsOtherThan(Body.Box));
+		TestFalse(TEXT("a ball on another sub-body does not hold the owner"),
+			Body.HasFixedConstraintsOtherThan(Body.Box));
+		Contact.OtherComponent = Floor;
 		Body.ClearPhysicalConstraints();
 		TestFalse(TEXT("released support cannot keep the isolated solve disabled"),
 			Body.HasActivePhysicalConstraintsOtherThan(Body.Box));

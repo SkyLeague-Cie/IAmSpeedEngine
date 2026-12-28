@@ -1226,6 +1226,18 @@ bool ISpeedComponent::HasActivePhysicalConstraintsOtherThan(const USSubBody* Sou
 	return false;
 }
 
+bool ISpeedComponent::HasFixedConstraintsOtherThan(const USSubBody* Source) const
+{
+	for (const FPhysicalContactConstraint& Constraint : PhysicalConstraints)
+	{
+		const UPrimitiveComponent* Other = Constraint.OtherComponent.Get();
+		if (Constraint.SourceSubBody.Get() != Source && !(Other && Other->GetMobility() == EComponentMobility::Movable) &&
+			IsPhysicalConstraintStillRelevant(Constraint))
+			return true;
+	}
+	return false;
+}
+
 bool ISpeedComponent::IsPhysicalConstraintStillRelevant(const FPhysicalContactConstraint& Constraint) const
 {
 	if (!Constraint.IsValid())

@@ -422,6 +422,9 @@ public:
 	/** True when another sub-body supplies a live constraint: an isolated
 	 * rigid-body contact response must then defer to the coupled solver. */
 	virtual bool HasActivePhysicalConstraintsOtherThan(const USSubBody* Source) const;
+	/** As above, but only for constraints that hold the body: those of surfaces that do not move. A body that moves
+	 * answers its own contact, so it does not stop an isolated response on the static world. */
+	virtual bool HasFixedConstraintsOtherThan(const USSubBody* Source) const;
 
 	virtual ~ISpeedComponent() = default;
     // Lifetime-invariant adapter type, used by values-only snapshot references.

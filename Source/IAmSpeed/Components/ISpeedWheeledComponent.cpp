@@ -1358,6 +1358,19 @@ bool ISpeedWheeledComponent::HasActivePhysicalConstraintsOtherThan(const USSubBo
 	return false;
 }
 
+bool ISpeedWheeledComponent::HasFixedConstraintsOtherThan(const USSubBody* Source) const
+{
+	if (ISpeedComponent::HasFixedConstraintsOtherThan(Source)) return true;
+	for (const SWheelGroundContact& Contact : GetPendingWheelContacts())
+	{
+		const UPrimitiveComponent* Surface = Contact.SurfaceComponent.Get();
+		if (Contact.Wheel && Contact.Wheel != Source && Surface && Surface->GetMobility() != EComponentMobility::Movable) return true;
+	}
+	for (const USWheelSubBody* Wheel : GetWheelSubBodies())
+		if (Wheel && Wheel != Source && Wheel->IsOnGround() && !Wheel->IsOnDynamicObject()) return true;
+	return false;
+}
+
 bool ISpeedWheeledComponent::OneWheelOnGround() const
 {
 	const auto& WheelSubBodies = GetWheelSubBodies();

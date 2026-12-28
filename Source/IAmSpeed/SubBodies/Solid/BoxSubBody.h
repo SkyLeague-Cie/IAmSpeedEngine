@@ -124,6 +124,11 @@ public:
     const TArray<FVector>& GetGroundContacts() const;
     const TArray<FVector>& GetPhysicsTickGroundContacts() const;
     int32 GetLastResolvedGroundHitFrame() const { return LastResolvedGroundHitFrame; }
+    /** Set by the world around one response only: the rest of the step, once this box has already
+     * answered several static contacts in it. 0 answers the arriving corner alone. */
+    void SetRestOfStepForResponse(const float Seconds) { RestOfStepForResponse = Seconds; bPushAlreadyInVelocity = false; }
+    /** True when that response put the acceleration of the rest of the step into the velocity. */
+    bool HasPutPushIntoVelocity() const { return bPushAlreadyInVelocity; }
     /** Rechecks a resolved exact planar provider at the current pose, without publishing contact. */
     bool HasCurrentExactPlanarContact() const;
     bool IsConcaveGroundContact() const;
@@ -212,6 +217,8 @@ private:
     bool TryResolveExactFaceImpact();
     /** Resolves certified planar vertex/edge/face witnesses simultaneously;
      * geometry acquisition and position feasibility remain separate phases. */
+    // True when another part of the owner is held, so that this box cannot answer the static world on its own.
+    bool IsExactWorldAnswerBlocked() const;
     bool TryResolveExactPlanarImpact(bool bNotifyImpact = true);
     /** Refines a candidate plane against the owner-integrated vertices and
      * already established unilateral support; returns only a new contact. */
@@ -425,6 +432,8 @@ private:
 
     bool bGroundContactStable = false; // true if every contact point were stable last frame
     int32 LastResolvedGroundHitFrame = INDEX_NONE;
+    float RestOfStepForResponse = 0.f; // never outlives the response it was set for
+    bool bPushAlreadyInVelocity = false;
     bool bHasGroundContact = false; // true if we have at least one ground contact this frame
     bool bFreshEdgeRecoverCandidate = false; // one-frame edge contact kept for car-level auto-recover
     float StableTime = 0.f;
