@@ -157,5 +157,6 @@ Logs: `[AnalyticSourceBinding] Unowned sources=` once per world. Outside Shippin
 `-SpeedBoxStaticContacts` adds `[BoxStaticContact]` lines with the law that
 answered each contact (`face`, `planar`, `general`, or `NONE`) and its count.
 
-Status: the missing answer was observed in a game map. This setting and the last
-version of both tests are not compiled or run yet.
+Status: both tests pass on Windows. In a game map built this way, a box dropped on
+its top face keeps gaining speed with the setting at 0; at 1 it comes to rest on
+the `face` and `planar` answers.
