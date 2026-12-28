@@ -61,6 +61,7 @@ ESimulationBoundaryResult ASpeedPhysicsSimulation::ServiceInputSessionBoundary(b
         return ESimulationBoundaryResult::Failed;
     using namespace Speed::Input::V2;
     if (!bInputSessionAdmissionRequested.Load()) return ESimulationBoundaryResult::Ready;
+    const bool bWorkerParksAtBoundary = bPauseRequested;
     try
     {
         if (!InputSessionRegistry)
@@ -109,6 +110,14 @@ ESimulationBoundaryResult ASpeedPhysicsSimulation::ServiceInputSessionBoundary(b
             else { if (bPauseRequested) I->second->Pause(); ++I; }
         }
         if (bPauseRequested) PublishedInputFrame.store(std::shared_ptr<const FRegistryFrame>{}, std::memory_order_seq_cst);
+        // A bound device starts paused and becomes active only through its own
+        // Resume. A resume issued before this registry was published cannot see
+        // that session, so its owner decides here: keep servicing commands and
+        // take no physical frame until every session is active. A worker about
+        // to park still reports Ready, because it must acknowledge that pause.
+        if (!bWorkerParksAtBoundary && std::any_of(View->Phases.begin(), View->Phases.end(),
+            [](const auto& Owner) { return Owner.Phase != ESessionPhase::Active; }))
+            return ESimulationBoundaryResult::Waiting;
         return Ready ? ESimulationBoundaryResult::Ready : ESimulationBoundaryResult::Waiting;
     }
     catch (...)

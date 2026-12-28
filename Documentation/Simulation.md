@@ -45,6 +45,10 @@ The canonical owner executes the ordered frame transaction:
 5. Produce admitted presentation outputs and validate input completion.
 6. Publish the common frame packet, commit the frame and advance its journal.
 
+While any bound input session is paused, the owner keeps servicing boundary
+commands but takes no physical frame, even if a resume was requested before the
+session was published. The session's own Resume lets frames continue.
+
 Independent calculations can run on other threads within these phases. They
 join before their results are consumed at the original owner boundary. The
 implementation does not parallelize consecutive dependent physical frames or
