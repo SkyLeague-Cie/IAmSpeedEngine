@@ -4,6 +4,7 @@
 #include "RealTimeSimulation.h"
 #include "../Subsystem/SpeedWorldSubsystem.h"
 #include "HAL/Event.h"
+#include "HAL/PlatformMisc.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTLS.h"
 #include "HAL/PlatformTime.h"
@@ -63,6 +64,19 @@ bool ValidateMainOutputScope(FString Root,FString Log,FString User,FString Saved
        !FPaths::IsSamePath(Saved,FPaths::Combine(User,TEXT("Saved"))))return false;
     OutRoot=MoveTemp(Root);OutSaved=MoveTemp(Saved);return true;
 }
+// Folder outside the project where a developer allows diagnostic files. Unset: only the declared Saved folder is allowed.
+const TCHAR* PrivateAuditRootVariable = TEXT("IAMSPEED_PRIVATE_AUDIT_ROOT");
+bool IsUnderPrivateAuditRoot(const FString& Full)
+{
+    FString Allowed = FPlatformMisc::GetEnvironmentVariable(PrivateAuditRootVariable);
+    if (Allowed.IsEmpty() || FPaths::IsRelative(Allowed)) return false;
+    Allowed = FPaths::ConvertRelativePathToFull(Allowed);
+    FPaths::NormalizeDirectoryName(Allowed);
+    if (!FPaths::CollapseRelativeDirectories(Allowed)) return false;
+    // A whole drive or the file system root is not a private folder.
+    if (Allowed.IsEmpty() || Allowed.EndsWith(TEXT("/")) || Allowed.EndsWith(TEXT(":"))) return false;
+    return Full.StartsWith(Allowed + TEXT("/"), ESearchCase::IgnoreCase);
+}
 bool PrivatePath(const FString& Path)
 {
     if (Path.IsEmpty() || FPaths::IsRelative(Path)) return false;
@@ -73,10 +87,10 @@ bool PrivatePath(const FString& Path)
     if(GetDeclaredMainNativeOutputRoot(Root,Saved))
     {
         if(FPaths::IsUnderDirectory(Full,Saved))return true;
-        // A declared stage confines its own files even on the legacy E: drive.
+        // A declared stage confines its own files even inside the private audit folder.
         if(FPaths::IsUnderDirectory(Full,Root))return false;
     }
-    return Full.StartsWith(TEXT("E:/UELeadPrivate/"),ESearchCase::IgnoreCase);
+    return IsUnderPrivateAuditRoot(Full);
 }
 struct FBinaryHeader
 {
@@ -1271,7 +1285,20 @@ bool FSpeedMainNativeOutputScopeTest::RunTest(const FString&)
     TestFalse(TEXT("relative output refused"),PrivatePath(TEXT("scope-test.bin")));
     TestFalse(TEXT("Saved sibling refused"),PrivatePath(FPaths::Combine(Saved+TEXT("-sibling"),TEXT("scope-test.bin"))));
     TestFalse(TEXT("parent escape refused"),PrivatePath(FPaths::Combine(Saved,TEXT("../scope-test.bin"))));
-    TestTrue(TEXT("legacy private native transport preserved"),PrivatePath(TEXT("E:/UELeadPrivate/LegacyAudit/scope-test.bin")));
+    {
+        const FString Previous=FPlatformMisc::GetEnvironmentVariable(PrivateAuditRootVariable);
+        ON_SCOPE_EXIT { FPlatformMisc::SetEnvironmentVar(PrivateAuditRootVariable,*Previous); };
+        const FString Allowed=FPaths::Combine(FPaths::GetPath(Root)+TEXT("-private-audit"),TEXT("Allowed"));
+        const FString File=FPaths::Combine(Allowed,TEXT("scope-test.bin"));
+        FPlatformMisc::SetEnvironmentVar(PrivateAuditRootVariable,TEXT(""));
+        TestFalse(TEXT("no private folder is allowed by default"),PrivatePath(File));
+        FPlatformMisc::SetEnvironmentVar(PrivateAuditRootVariable,*Allowed);
+        TestTrue(TEXT("declared private folder allowed"),PrivatePath(File));
+        TestFalse(TEXT("sibling of the private folder refused"),PrivatePath(FPaths::Combine(Allowed+TEXT("-sibling"),TEXT("scope-test.bin"))));
+        TestFalse(TEXT("escape from the private folder refused"),PrivatePath(FPaths::Combine(Allowed,TEXT("../scope-test.bin"))));
+        FPlatformMisc::SetEnvironmentVar(PrivateAuditRootVariable,TEXT("relative"));
+        TestFalse(TEXT("relative private folder refused"),PrivatePath(File));
+    }
     struct FBad{FString R,L,U,S,P;};
     const FBad Bad[]={
         {TEXT("relative"),Log,User,Saved,Project},

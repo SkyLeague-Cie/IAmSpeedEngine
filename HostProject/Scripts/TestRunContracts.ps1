@@ -188,7 +188,7 @@ try {
             'foreign_output' { $badGraph.actions[0].produced=@((Join-Path $FixtureRoot 'Foreign\bad.dll')) }
             'no_compile' { $badGraph.actions[0].type='Copy' }
             'count' { $badGraph.action_count=3 }
-            'forbidden_input' { $badGraph.actions[0].prerequisite_items=@('E:\Documents\Unreal Projects\SkyLeague\Source\blocked.cpp') }
+            'forbidden_input' { $badGraph.actions[0].prerequisite_items=@('D:\Example\PhysicsFinal\Source\blocked.cpp') }
             'relative_output' { $badGraph.actions[0].produced=@('relative.obj') }
         }
         $badGraph | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $graphFixturePath -Encoding utf8
