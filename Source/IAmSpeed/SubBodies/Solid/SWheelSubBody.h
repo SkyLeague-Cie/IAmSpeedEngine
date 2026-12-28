@@ -219,6 +219,9 @@ public:
     FVector GetHitContactPoint() const;
     /** Where the suspension axis through the wheel centre meets the contact plane. False without a contact, or when the axis is nearly parallel to the plane. */
     bool TryGetSuspensionAxisContactPoint(FVector& OutPoint) const;
+    /** Exact point and normal of the static world where the suspension axis through the wheel centre meets it. On a curve the
+     * wheel touches beside its axis, where the surface has another direction. False without a contact or an exact static world. */
+    bool TryTraceSuspensionAxis(FVector& OutPoint, FVector& OutNormal) const;
     void SetHitContactNormal(const FVector& ImpactNormal);
     const SWheelRenderData& GetRenderData() const;
     void SetRollAngle(const float& angle);

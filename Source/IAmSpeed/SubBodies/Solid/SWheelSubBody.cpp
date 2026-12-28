@@ -7,6 +7,8 @@
 #include "IAmSpeed/World/Collision/PreparedNativeWheelProbe.h"
 #include "Engine/World.h"
 #include "IAmSpeed/World/Analytic/AnalyticWorldQuery.h"
+#include "IAmSpeed/World/Collision/StaticCollisionWorld.h"
+#include "IAmSpeed/World/Collision/CollisionResponseMask.h"
 #include "CylinderSubBody.h"
 #include "CylinderSweep.h"
 #include <stdexcept>
@@ -1809,6 +1811,29 @@ bool USWheelSubBody::TryGetSuspensionAxisContactPoint(FVector& OutPoint) const
     if (Slope < 0.1) return false;
     const FVector Hub = WorldPos();
     OutPoint = Hub - Up * (FVector::DotProduct(Hub - GetHitContactPoint(), Normal) / Slope);
+    return true;
+}
+
+bool USWheelSubBody::TryTraceSuspensionAxis(FVector& OutPoint, FVector& OutNormal) const
+{
+    const Speed::IStaticCollisionWorld* World = ParentComponent && IsOnGround() && !IsOnDynamicObject()
+        ? ParentComponent->GetStaticCollisionWorldForFrame() : nullptr;
+    if (!World) return false;
+    const FVector Up = ParentComponent->GetPhysUpVector().GetSafeNormal();
+    Speed::Analytic::FWorldQuery Query;
+    Query.Shape = Speed::Analytic::EQueryShape::Ray;
+    // A steep axis meets the surface further than the radius; the contact below it is never two radii away in a normal climb.
+    Query.Start = WorldPos();
+    Query.End = Query.Start - 2.0 * Radius() * Up;
+    Query.TraceChannel = static_cast<uint8>(GetCollisionChannel());
+    Query.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
+    Query.bApplyCollisionFilter = true;
+    Query.bAuthorityOnly = true;
+    Query.bIncludeCompactPatches = true;
+    const Speed::Analytic::FWorldHit Hit = World->SweepSingle(Query);
+    if (!Hit.bHit || Hit.bStartPenetrating || FVector::DotProduct(Up, FVector(Hit.Normal)) < 0.1) return false;
+    OutPoint = FVector(Hit.Point);
+    OutNormal = FVector(Hit.Normal).GetSafeNormal();
     return true;
 }
 
