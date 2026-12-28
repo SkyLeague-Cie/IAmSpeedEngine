@@ -1109,7 +1109,7 @@ double UBoxSubBody::GetSurfaceComingSpeed(const Speed::IStaticCollisionWorld& Wo
 
 static TAutoConsoleVariable<int32> CVarIAmSpeedBoxOlderAnswerOnBulges(
     TEXT("p.IAmSpeed.Box.OlderAnswerOnBulges"), 0,
-    TEXT("1: ImpactOnCurves leaves surfaces that bulge towards the box, such as a round post, to the older answer. ")
+    TEXT("1: ImpactOnCurves leaves surfaces that bulge towards the box, such as a round post, and those that fall away under its centre to the older answer. ")
     TEXT("0 (default): it also answers there, with the corners near the tangent plane. Must match on every simulating peer."),
     ECVF_Default);
 
@@ -1133,7 +1133,45 @@ bool UBoxSubBody::KeepsOlderAnswerAt(const FVector& Touch, const FVector& N) con
 
 bool UBoxSubBody::SurfaceBulgesAt(const Speed::IStaticCollisionWorld& World, const FVector& Touch, const FVector& N) const
 {
-    constexpr double Aside = 2., Reach = 10., Bulge = 0.05; // cm: Bulge is the drop of a cylinder of 40 cm radius
+    constexpr double Aside = 2., Reach = 10., Bulge = 0.05, FallsAway = 1.; // cm: Bulge is the drop of a cylinder of 40 cm radius
+    const auto Sweep = [&](const FVector& Start, const double Length)
+    {
+        Speed::Analytic::FWorldQuery Query;
+        Query.Shape = Speed::Analytic::EQueryShape::Ray;
+        Query.Start = Start;
+        Query.End = Start - Length * N;
+        Query.TraceChannel = static_cast<uint8>(GetCollisionChannel());
+        Query.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
+        Query.bApplyCollisionFilter = true;
+        Query.bAuthorityOnly = true;
+        Query.bIncludeCompactPatches = true;
+        return World.SweepSingle(Query);
+    };
+    // Beside a post, one edge of the box touches the flat wall while its centre faces the post or the opening. The tangent
+    // plane does not carry the box there. The centre is always on the free side, so a hollow surface is met before the plane.
+    // The timing asks before the body has moved and the answer once it touches: both look where the centre is at the contact.
+    const SKinematic State = ParentComponent->GetKinematicState();
+    const FQuat BoxQ = State.Rotation * GetLocalRotation();
+    const FVector BoxCenter = State.Location + State.Rotation.RotateVector(GetLocalOffset() - ParentComponent->GetPhysCenterOfMassLocal());
+    // Within this step at most. A corner already there may slide or leave: the contact is now, whatever the others do.
+    constexpr double Touches = 0.05; // cm
+    double Arrival = StepSecondsForBounce;
+    for (int32 Corner = 0; Corner < 8; ++Corner)
+    {
+        const FVector Point = BoxCenter + BoxQ.RotateVector(FVector((Corner & 1) ? BoxExtent.X : -BoxExtent.X,
+            (Corner & 2) ? BoxExtent.Y : -BoxExtent.Y, (Corner & 4) ? BoxExtent.Z : -BoxExtent.Z));
+        const double Gap = FMath::Max(0., FVector::DotProduct(Point - Touch, N));
+        const double Approach = -FVector::DotProduct(State.Velocity + FVector::CrossProduct(State.AngularVelocity, Point - State.Location), N);
+        if (Gap <= Touches) Arrival = 0.;
+        else if (Approach > 0.) Arrival = FMath::Min(Arrival, Gap / Approach);
+    }
+    const FVector Center = State.Location + Arrival * State.Velocity;
+    const double Height = FVector::DotProduct(Center - Touch, N);
+    if (Height > 0.)
+    {
+        const Speed::Analytic::FWorldHit Under = Sweep(Center, Height + FallsAway);
+        if (!Under.bHit) return true;
+    }
     FVector First, Second;
     N.FindBestAxisVectors(First, Second);
     double Drop[4] = {};
@@ -1141,16 +1179,7 @@ bool UBoxSubBody::SurfaceBulgesAt(const Speed::IStaticCollisionWorld& World, con
     {
         // On a cylinder, the drops of the two directions add up to the same value however they lie around its axis.
         const FVector Direction = (I & 1 ? -1. : 1.) * (I < 2 ? First : Second);
-        Speed::Analytic::FWorldQuery Query;
-        Query.Shape = Speed::Analytic::EQueryShape::Ray;
-        Query.Start = Touch + Aside * Direction + Reach * N;
-        Query.End = Query.Start - 2. * Reach * N;
-        Query.TraceChannel = static_cast<uint8>(GetCollisionChannel());
-        Query.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
-        Query.bApplyCollisionFilter = true;
-        Query.bAuthorityOnly = true;
-        Query.bIncludeCompactPatches = true;
-        const Speed::Analytic::FWorldHit Hit = World.SweepSingle(Query);
+        const Speed::Analytic::FWorldHit Hit = Sweep(Touch + Aside * Direction + Reach * N, 2. * Reach);
         if (Hit.bHit && !Hit.bStartPenetrating) Drop[I] = FVector::DotProduct(Touch - FVector(Hit.Point), N);
     }
     return Drop[0] + Drop[1] + Drop[2] + Drop[3] > 2. * Bulge;

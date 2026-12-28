@@ -448,7 +448,7 @@ private:
     double GetSurfaceComingSpeed(const Speed::IStaticCollisionWorld& World, const FVector& Touch, const FVector& N, const FVector& PointVelocity, double Seconds) const;
     /** True where ImpactOnCurves leaves the contact to the older answer: see OlderAnswerOnBulges. */
     bool KeepsOlderAnswerAt(const FVector& Touch, const FVector& N) const;
-    /** True when the surface falls away from its tangent plane around Touch, like a goal post. */
+    /** True when the surface falls away from its tangent plane around the contact, or under the centre of the body. */
     bool SurfaceBulgesAt(const Speed::IStaticCollisionWorld& World, const FVector& Touch, const FVector& N) const;
     double StepSecondsForBounce = 0.; // set at the start of every step
     /** Ends the step: removes from the owner the part of its impacts that the push of its forces makes needless. */

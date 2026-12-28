@@ -53,6 +53,10 @@ the gutter damping are those of value 0. The surface bulges where it falls at le
 from its tangent plane in total, 2 cm to each side of the contact in two directions. The default,
 0, changes nothing. It must match on every simulating peer.
 
+The same holds where no surface lies under the centre of the body, down to 1 cm below the tangent
+plane. Beside a post, an edge of the box touches the flat wall while its centre faces the opening:
+the plane does not carry the box there.
+
 ## The spin that a contact gives
 
 A body can limit its spin once per step, after it has turned. A contact found late in a step
@@ -66,6 +70,7 @@ with the rest of the state of the body.
 ## Known gaps
 
 - With `OlderAnswerOnBulges`, the answer changes at once where a surface goes from bulging to
-  hollow, at the foot of a post or around an opening.
+  hollow, at the foot of a post or around an opening, and where the centre of the body passes the edge
+  of a wall.
 - The correction at the end of the step has no friction.
 - The gap of a neighbouring corner is measured to the tangent plane, not to the surface.
