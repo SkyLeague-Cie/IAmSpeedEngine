@@ -1033,7 +1033,8 @@ void USWheelSubBody::UpdateSuspension(const float& delta)
 			-0.999f, 0.0f);
 		const float CeilingFadeAlpha = FMath::GetMappedRangeValueClamped(
 			FVector2D(-1.0f, CeilingFadeStart), FVector2D(0.0f, 1.0f), Dot);
-		const float SuspensionScale = FMath::SmoothStep(0.0f, 1.0f, CeilingFadeAlpha);
+		const float SuspensionScale = WheelComponent && WheelComponent->KeepsSuspensionForceOnCeiling()
+			? 1.0f : FMath::SmoothStep(0.0f, 1.0f, CeilingFadeAlpha);
 
         // apply suspension scale
         SuspensionForce *= SuspensionScale;
