@@ -55,11 +55,6 @@ namespace
 		TEXT("2: contacts with the static world. 3: both. Must match on every simulating peer."),
 		ECVF_Default);
 
-	double GetFullStepsPerSecond()
-	{
-		return Speed::SimUtils::ComputePhysicsFPS(UPhysicsSettings::Get()->AsyncFixedTimeStepSize);
-	}
-
 	bool IsCentredSphere(const ISpeedComponent& Owner, const FPhysicalContactConstraint& Constraint)
 	{
 		const USphereSubBody* Sphere = Cast<USphereSubBody>(Constraint.SourceSubBody.Get());
@@ -121,7 +116,8 @@ namespace
 		UWorld* World = Sphere ? Sphere->GetWorld() : nullptr;
 		if (!World) return Leaving;
 		constexpr double Lift = 1.0;
-		const double Step = 1.0 / GetFullStepsPerSecond();
+		const double StepsPerSecond = Owner.GetFullStepsPerSecond();
+		const double Step = 1.0 / StepsPerSecond;
 		const FVector Here = Owner.GetPhysCOM();
 		FVector NormalHere, NormalAhead;
 		bool bAnsweredHere = false, bAnsweredAhead = false;
@@ -140,7 +136,7 @@ namespace
 			return Leaving;
 		}
 		return Speed::SpeedAwayFromSurface(Leaving, GapHere, FVector::DotProduct(NormalHere, Normal),
-			GapAhead, FVector::DotProduct(NormalAhead, Normal), GetFullStepsPerSecond());
+			GapAhead, FVector::DotProduct(NormalAhead, Normal), StepsPerSecond);
 	}
 
 	// A call-local view shares the origin formulas without reconstructing fields
@@ -711,11 +707,7 @@ SKinematic ISpeedComponent::GetOriginKinematicStateForFrame(const unsigned int& 
 
 void ISpeedComponent::ResetForFrame(const float& Delta)
 {
-#if !UE_BUILD_SHIPPING
-	ensureMsgf(CVarIAmSpeedContactAnswersOnlyApproach.GetValueOnAnyThread() == 0 ||
-		FMath::IsNearlyEqual(double(Delta) * GetFullStepsPerSecond(), 1.0, 1.e-3),
-		TEXT("The contact rule expects %f steps per second, this step lasts %f s"), GetFullStepsPerSecond(), Delta);
-#endif
+	FrameStepsPerSecond = Speed::SimUtils::ComputePhysicsFPS(Delta);
 	for (int32 ConstraintIdx = PhysicalConstraints.Num() - 1; ConstraintIdx >= 0; --ConstraintIdx)
 	{
 		FPhysicalContactConstraint& Constraint = PhysicalConstraints[ConstraintIdx];
@@ -1368,6 +1360,12 @@ void ISpeedComponent::ProjectLinearDeltaAgainstConstraints(FVector& DeltaLinear)
 			break;
 		}
 	}
+}
+
+double ISpeedComponent::GetFullStepsPerSecond() const
+{
+	return FrameStepsPerSecond > 0.0 ? FrameStepsPerSecond
+		: double(Speed::SimUtils::ComputePhysicsFPS(UPhysicsSettings::Get()->AsyncFixedTimeStepSize));
 }
 
 double ISpeedComponent::GetAbsorbingSeparation(const FVector& Normal, const FVector& ContactPoint,
