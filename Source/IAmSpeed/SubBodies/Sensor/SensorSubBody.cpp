@@ -77,7 +77,8 @@ void USensorSubBody::PostPhysicsUpdate()
         if (!bTouched)
         {
             if (C) OnEndOverlap.Broadcast(this, C);
-            OverlapsSet.Remove(C);
+            // By its own weak reference: null is looked up in another hash bucket once the set grows.
+            OverlapsSet.Remove(OverlapsOrdered[i]);
             OverlapsOrdered.RemoveAtSwap(i);
         }
     }
