@@ -35,6 +35,15 @@ With 1, 2 or 3:
 - A box that has not reached the surface yet gets no push. The next sweep of the step finds the
   real contact.
 
+## Surfaces that bulge
+
+The answer takes the corners near the tangent plane for the points that touch. A box touches a
+surface that bulges, such as a round post, between its corners. With
+`p.IAmSpeed.Box.OlderAnswerOnBulges=1`, such a contact, its timing, the slide that follows and
+the gutter damping are those of value 0. The surface bulges where it falls at least 0.1 cm away
+from its tangent plane in total, 2 cm to each side of the contact in two directions. The default,
+0, changes nothing. It must match on every simulating peer.
+
 ## The spin that a contact gives
 
 A body can limit its spin once per step, after it has turned. A contact found late in a step
@@ -47,5 +56,7 @@ with the rest of the state of the body.
 
 ## Known gaps
 
+- With `OlderAnswerOnBulges`, the answer changes at once where a surface goes from bulging to
+  hollow, at the foot of a post or around an opening.
 - The correction at the end of the step has no friction.
 - The gap of a neighbouring corner is measured to the tangent plane, not to the surface.
