@@ -53,6 +53,12 @@ where the corner will be, so the box is asked to follow the curve. On a flat fac
 The time counts from the impact, not to the end of the step. The same impact just before or
 just after a step boundary therefore gives nearly the same result.
 
+Two settings limit it to hard impacts. The push counts for nothing below `p.IAmSpeed.Box.ImpactPushAheadFromSpeed` (closing speed in
+cm/s), then grows in a straight line up to `p.IAmSpeed.Box.ImpactPushAheadFullSpeed`. With both at 0 (default) it counts at every speed.
+
+A body whose forces grow quickly while it is pressed can override `ISpeedComponent::TryGetPushDuringImpact` and return the push read
+from the pose of the impact. Without it, the acceleration of the step is used.
+
 ## Known gaps
 
 - Curved surfaces have their own setting: see [a box that hits a curved static surface](BoxImpactOnCurves.md).
