@@ -180,7 +180,7 @@ static TAutoConsoleVariable<float> CVarIAmSpeedBoxContactResponseTime(
 
 static TAutoConsoleVariable<float> CVarIAmSpeedBoxImpactPushAhead(
     TEXT("p.IAmSpeed.Box.ImpactPushAhead"), 0.f,
-    TEXT("How much of the push that its forces are giving a box counts when it hits a static face with a wheel down, or a curve, in seconds. The box still stops at the surface at the exact time; ")
+    TEXT("How much of the push that its forces are giving a box counts when it hits a flat static face with a wheel down, in seconds. Curves do not use it. The box still stops at the surface at the exact time; ")
     TEXT("the part of that answer which the push makes needless is taken back at the end of the step. 0 (default): none. Must match on every simulating peer."),
     ECVF_Default);
 static TAutoConsoleVariable<float> CVarIAmSpeedBoxImpactPushAheadFrom(
@@ -6182,29 +6182,6 @@ bool UBoxSubBody::SolveCurvedContact(const FVector& Touch, const FVector& N, con
             *Answer.Contact.DeltaVelocity.ToString(), *Answer.Contact.DeltaAngularVelocity.ToString());
 #endif
     if (!Answer.Contact.bSolved) return false;
-
-    FVector VelocityAhead, SpinAhead;
-    if (GetBoxImpactOnCurves() >= 2 && GetStateWithPushAhead(State, ApproachAt(Touch), VelocityAhead, SpinAhead))
-    {
-        // Ahead on a hollow curve, the surface has turned towards the box: the speeds asked of the corners are relative to it.
-        const double SurfaceComing = GetSurfaceComingSpeed(*World, Touch, N,
-            State.Velocity + FVector::CrossProduct(State.AngularVelocity, Touch - State.Location),
-            FMath::Clamp(double(CVarIAmSpeedBoxImpactPushAhead.GetValueOnAnyThread()), 0., 0.05));
-        for (int32 I = 0; I < Count; ++I)
-        {
-            const double Approach = FMath::Max(0., SurfaceComing - FVector::DotProduct(
-                VelocityAhead + FVector::CrossProduct(SpinAhead, Points[I] - State.Location), N));
-            Targets[I] = SurfaceComing + FMath::Max(-Approach, Bounce * Approach - (1. + Bounce) * Gaps[I] / Horizon);
-        }
-        const auto Ahead = Speed::SolveBoundedPlanarContact(MakeArrayView(Points, Count), MakeArrayView(Gaps, Count), N,
-            State.Location, VelocityAhead, SpinAhead, 1. / ParentComponent->GetPhysMass(), RotateLocalInverseInertia(BoxQ),
-            Bounce, GetStaticWorldContactFriction(World, N), NoLimit, NoLimit, Horizon, false, MakeArrayView(Targets, Count));
-        if (Ahead.Contact.bSolved)
-        {
-            NeedlessPush += Answer.Contact.DeltaVelocity - Ahead.Contact.DeltaVelocity;
-            NeedlessTurn += Answer.Contact.DeltaAngularVelocity - Ahead.Contact.DeltaAngularVelocity;
-        }
-    }
 
     ParentComponent->SetPhysCOMVelocity(State.Velocity + Answer.Contact.DeltaVelocity);
     ParentComponent->SetPhysAngularVelocity(State.AngularVelocity + Answer.Contact.DeltaAngularVelocity);
