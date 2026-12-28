@@ -114,6 +114,9 @@ public:
     {
         return double(GetRadius()) + double(GetWorldStaticContactOffsetCm());
     }
+	// Static surfaces can let one sphere through by ignoring its channel. Call this
+	// while the simulation is paused, before the first step of the sphere.
+	void SetCollisionChannelForConfiguration(ECollisionChannel Channel) { CollisionChannel = Channel; }
 	void SetRadiusForConfiguration(float NewRadius)
 	{
 		SetRadius(NewRadius);
