@@ -162,6 +162,9 @@ namespace
 	TAutoConsoleVariable<int32> CVarTensorProviderBoundsIndexNative(
 		TEXT("p.IAmSpeed.AnalyticWorld.TensorProviderBoundsIndexNative"), 1,
 		TEXT("Build the ordered direct Tensor provider BVH when the query service is constructed. Set to 0 for comparison."));
+	TAutoConsoleVariable<int32> CVarBoxSurfaceClosestPairNormal(
+		TEXT("p.IAmSpeed.Analytic.BoxSurfaceClosestPairNormal"), 1,
+		TEXT("First contact of a swept box with a curved surface. 1: keep a normal fixed by a box face or edge where the surface can have it. 0: for comparison, always use the surface normal at a support corner of the box."));
 #if !UE_BUILD_SHIPPING
 	TAutoConsoleVariable<int32> CVarIAmSpeedAnalyticWorldTensorProviderBoundsIndex(
 		TEXT("p.IAmSpeed.AnalyticWorld.TensorProviderBoundsIndex"), 0,
@@ -169,6 +172,9 @@ namespace
 	TAutoConsoleVariable<int32> CVarTensorSphereFinalNormal(
 		TEXT("p.IAmSpeed.AnalyticWorld.TensorSphereFinalNormal"), 0,
 		TEXT("Smooth only the final tensor sphere sweep winner when its normal filter is unconditional."));
+	static TAutoConsoleVariable<int32> CVarBoxCellCandidateTrace(
+		TEXT("p.IAmSpeed.Analytic.BoxCellCandidateTrace"), 0,
+		TEXT("Diagnostic only: log every surface cell candidate of a swept box, with its normal before and after smoothing."));
 	TAutoConsoleVariable<int32> CVarTensorSphereFinalNormalProfile(
 		TEXT("p.IAmSpeed.AnalyticWorld.TensorSphereFinalNormalProfile"), 0,
 		TEXT("Report eligible tensor sphere candidates and final smoothings. Passive diagnostics."));
@@ -3674,6 +3680,8 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 	const bool bReuseMovingSphereEdges = Query.Shape == EQueryShape::Sphere && Query.Start != Query.End &&
 		CVarTensorMovingSphereReuseEdges.GetValueOnAnyThread() != 0;
 #endif
+	const bool bBoxClosestPairNormal = Query.Shape == EQueryShape::Box &&
+		CVarBoxSurfaceClosestPairNormal.GetValueOnAnyThread() != 0;
 	static constexpr int32 CornerIndices[2][3] = {
 		{ 0, 2, 3 }, { 0, 3, 1 } };
 	const auto Smooth = [&](FWorldHit& Candidate, const FVector3d (&TriangleVertices)[3],
@@ -3713,6 +3721,65 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 		}
 		return false;
 	};
+	// The support corner named by the triangle sweep is arbitrary when the box
+	// touches with a face or an edge: rounding can pick the far end, and the
+	// surface normal there belongs to another place. Read the closest pair instead.
+	const auto SmoothBox = [&](FWorldHit& Candidate, const FVector3d (&TriangleVertices)[3],
+		const FVector2d (&ParameterCorners)[4], const FTensorBezierApproximationCell& Cell, const int32 TriangleIndex)
+	{
+		FVector3d FacetNormal = FVector3d::CrossProduct(
+			TriangleVertices[1] - TriangleVertices[0],
+			TriangleVertices[2] - TriangleVertices[0]).GetSafeNormal();
+		const uint8 Concave = FVector3d::DotProduct(Query.Start - TriangleVertices[0], FacetNormal) >= 0.0
+			? Cell.PositiveConcaveEdges[TriangleIndex] : Cell.NegativeConcaveEdges[TriangleIndex];
+		if (FVector3d::DotProduct(FacetNormal, Candidate.Normal) < 0.0) FacetNormal = -FacetNormal;
+		const bool bFacetNormal =
+			FVector3d::CrossProduct(FacetNormal, Candidate.Normal).SquaredLength() <= 1.0e-18;
+		FWorldHit Corner = Candidate;
+		const bool bCornerSmoothed = Smooth(Corner, TriangleVertices, ParameterCorners, TriangleIndex);
+		// Nothing to correct on a flat part, where many facets tie: skip the pair.
+		// On a curved facet, a box vertex is a unique support point already and a
+		// box edge lying on the facet does not fix the direction by itself.
+		if ((bFacetNormal && Candidate.QueryFeatureKind != EContactFeatureKind::Face) ||
+			FVector3d::CrossProduct(Corner.Normal, Candidate.Normal).SquaredLength() <= 1.0e-18)
+		{
+			Candidate = Corner;
+			return bCornerSmoothed;
+		}
+		FPlaneTriangle Triangle;
+		for (int32 Vertex = 0; Vertex < 3; ++Vertex)
+		{
+			Triangle.Vertex[Vertex] = TriangleVertices[Vertex];
+			Triangle.PolygonVertex[Vertex] = static_cast<int8>(Vertex);
+		}
+		const FContactWitness Witness = ClosestBoxTriangleWitness(
+			Candidate.Location, BoxSweepContext.Axis, Query.HalfExtent, Triangle);
+		FWorldHit Closest = Candidate;
+		Closest.Point = Witness.SurfacePoint;
+		Closest.QueryPoint = Witness.QueryPoint;
+		Closest.QueryFeatureKind = Witness.QueryKind;
+		Closest.QueryFeatureIndex = Witness.QueryIndex;
+		Closest.SurfaceFeatureKind = Witness.SurfaceKind;
+		Closest.SurfaceFeatureIndex = Witness.SurfaceIndex;
+		const bool bSmoothed = Smooth(Closest, TriangleVertices, ParameterCorners, TriangleIndex);
+		uint8 Touched = 0;
+		if (Witness.SurfaceIndex >= 0 && Witness.SurfaceIndex < 3)
+		{
+			if (Witness.SurfaceKind == EContactFeatureKind::Edge)
+				Touched = 1u << Witness.SurfaceIndex;
+			else if (Witness.SurfaceKind == EContactFeatureKind::Vertex)
+				Touched = (1u << Witness.SurfaceIndex) | (1u << ((Witness.SurfaceIndex + 2) % 3));
+		}
+		// A seam direction is real only if the smooth surface turns through it between the
+		// two facets: no further from the surface normal there than this facet is.
+		// A concave seam, or the free border of a joined patch, fails this.
+		const bool bKeep = (Concave & Touched) == 0 && FVector3d::DotProduct(Candidate.Normal, Closest.Normal) >=
+				FVector3d::DotProduct(FacetNormal, Closest.Normal) - 1.0e-9;
+		if (bKeep) Closest.Normal = Candidate.Normal;
+		Candidate = bKeep ? Closest : Corner;
+		return bKeep ? bSmoothed : bCornerSmoothed;
+	};
+
 #if !UE_BUILD_SHIPPING
 	const bool bRequested = CVarTensorSphereFinalNormal.GetValueOnAnyThread() != 0;
 	const bool bObserve = CVarTensorSphereFinalNormalProfile.GetValueOnAnyThread() != 0 &&
@@ -4002,7 +4069,14 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 			Candidate.CanonicalGroupId = Patch.CanonicalGroupId;
 			Candidate.GeometricErrorBoundCm = Cell.MaximumErrorCm;
 			Candidate.bSurfaceNormalMayVary = true;
-			if (!Candidate.bStartPenetrating)
+#if !UE_BUILD_SHIPPING
+			const FVector3d TracedRawNormal = Candidate.Normal;
+#endif
+			if (!Candidate.bStartPenetrating && bBoxClosestPairNormal)
+			{
+				SmoothBox(Candidate, TriangleVertices, ParameterCorners, Cell, TriangleIndex);
+			}
+			else if (!Candidate.bStartPenetrating)
 			{
 #if !UE_BUILD_SHIPPING
 				if (bObserve && bEligible) ++EligibleCandidates;
@@ -4030,6 +4104,20 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 				: (bDeeperTensorConstraint ||
 					(!bSameInitialOverlap && IsBetterHit(Candidate, Best)) ||
 					(bEqualTensorConstraint && IsBetterHit(Candidate, Best)));
+#if !UE_BUILD_SHIPPING
+			if (Query.Shape == EQueryShape::Box && CVarBoxCellCandidateTrace.GetValueOnAnyThread() != 0)
+			{
+				UE_LOG(LogTemp, Display, TEXT("[BoxCellCandidate] Feature=%llu Primitive=%llu Cell=%d Triangle=%d Chosen=%d Overlap=%d Time=%.17g Start=%.17g,%.17g,%.17g End=%.17g,%.17g,%.17g Raw=%.12g,%.12g,%.12g Normal=%.12g,%.12g,%.12g Point=%.12g,%.12g,%.12g Query=%.12g,%.12g,%.12g BoxKind=%d SurfaceKind=%d ErrorCm=%.9g"),
+					Patch.FeatureId, Patch.PrimitiveId, CellIndex, TriangleIndex,
+					int32(HitPassesReferenceNormal(Query, Candidate) && bPreferCandidate), int32(Candidate.bStartPenetrating), Candidate.Time,
+					Query.Start.X, Query.Start.Y, Query.Start.Z, Query.End.X, Query.End.Y, Query.End.Z,
+					TracedRawNormal.X, TracedRawNormal.Y, TracedRawNormal.Z,
+					Candidate.Normal.X, Candidate.Normal.Y, Candidate.Normal.Z,
+					Candidate.Point.X, Candidate.Point.Y, Candidate.Point.Z,
+					Candidate.QueryPoint.X, Candidate.QueryPoint.Y, Candidate.QueryPoint.Z,
+					int32(Candidate.QueryFeatureKind), int32(Candidate.SurfaceFeatureKind), Cell.MaximumErrorCm);
+			}
+#endif
 			if (HitPassesReferenceNormal(Query, Candidate) && bPreferCandidate)
 			{
 				Best = Candidate;
