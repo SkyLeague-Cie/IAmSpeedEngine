@@ -101,6 +101,37 @@ bool FIAmSpeedAdapterRespawnBoundaryTest::RunTest(const FString&)
     TestEqual(TEXT("paused replacement adapter removed before teardown"), Bridge->GetSimulationStableId(*ReplacementComponent), uint64(0));
     TestTrue(TEXT("preexisting world pause remains paused after destruction"), Driver->IsOwnedSimulationPaused());
     TestTrue(TEXT("paused destruction does not retire shared worker"), Driver->SimulationWorker && Driver->SimulationWorker->IsRunning());
+
+    // A remote-driven car, or a car that never had a driver, owns a remote
+    // ingress instead of a registry binding. Removing it must not stop the
+    // worker either: nothing else is guaranteed to start a new input run.
+    const uint64 Generation = Driver->GetInputWorkerGeneration();
+    for (const bool bRegistryPublished : {false, true})
+    {
+        const FString Label = bRegistryPublished ? TEXT("remote car, registry published") : TEXT("remote car, no registry");
+        Driver->PublishedInputRegistry.store(bRegistryPublished
+            ? std::make_shared<const Speed::Input::V2::FInputRegistryView>()
+            : std::shared_ptr<const Speed::Input::V2::FInputRegistryView>(), std::memory_order_seq_cst);
+        auto* Remote = World->SpawnActor<ASpeedCar>();
+        auto* RemoteComponent = Remote ? Cast<USpeedWheeledComponent>(Remote->GetVehicleMovement()) : nullptr;
+        if (!TestNotNull(Label + TEXT(": adapter"), RemoteComponent)) return false;
+        RemoteComponent->SetOwner(Remote);
+        Remote->DispatchBeginPlay();
+        if (!TestTrue(Label + TEXT(": claims remote authority"), RemoteComponent->ClaimLegacyRemoteInputAuthority())
+            || !TestTrue(Label + TEXT(": admitted"), Bridge->GetSimulationStableId(*RemoteComponent) != 0)) return false;
+        Driver->ResumeOwnedSimulation();
+        if (!TestFalse(Label + TEXT(": simulation runs before removal"), Driver->IsOwnedSimulationPaused())) return false;
+        if (!TestTrue(Label + TEXT(": destruction succeeds"), Remote->Destroy())) return false;
+        TestEqual(Label + TEXT(": adapter removed before teardown"), Bridge->GetSimulationStableId(*RemoteComponent), uint64(0));
+        if (!TestTrue(Label + TEXT(": worker survives"), Driver->SimulationWorker && Driver->SimulationWorker->IsRunning())) return false;
+        TestFalse(Label + TEXT(": input owners are not retired"), Driver->InputOwnersRetiredAfterJoin(Generation));
+        TestFalse(Label + TEXT(": running state restored"), Driver->IsOwnedSimulationPaused());
+        const uint64 AfterRemote = SurvivorSteps.load();
+        const double RemoteDeadline = FPlatformTime::Seconds() + 2.0;
+        while (SurvivorSteps.load() <= AfterRemote && FPlatformTime::Seconds() < RemoteDeadline) FPlatformProcess::SleepNoStats(.001f);
+        TestTrue(Label + TEXT(": simulation keeps advancing"), SurvivorSteps.load() > AfterRemote);
+        Driver->TryPauseOwnedSimulation();
+    }
     Driver->StopOwnedWorker();
     return true;
 }

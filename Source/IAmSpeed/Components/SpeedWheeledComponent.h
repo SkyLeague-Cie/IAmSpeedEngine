@@ -871,6 +871,7 @@ private:
 	std::shared_ptr<FLegacyWheeledIngress> LegacyWheeledIngress;
 	std::unique_ptr<FLegacyWheeledOwner> LegacyWheeledOwner;
 	bool bLegacyWheeledRetired = false;
+	bool RetireRemoteInputAtPausedBoundary(uint32 TimeoutMilliseconds);
 	std::atomic<bool> bInputRetirementRequested{false};
 	std::atomic<bool> bInputRetirementCompleted{false};
 	bool bWheeledEndPlayTeardown = false; // GT-only, excludes physics-state recreation.
@@ -967,6 +968,7 @@ private:
 	friend class FSkycarFlipResetEligibilityTest;
 	friend class FIAmSpeedWheeledInputQueueTest;
 	friend class FIAmSpeedProducedWheeledInputBoundaryTest;
+	friend class FIAmSpeedAdapterRespawnBoundaryTest;
 	friend class FIAmSpeedProducedInputWorkerOrderTest;
 	friend class FIAmSpeedNativeCarsCamera1217;
  friend class FIAmSpeedNativeAnalyticContacts1221;
