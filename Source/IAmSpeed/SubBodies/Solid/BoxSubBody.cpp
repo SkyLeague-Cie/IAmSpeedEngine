@@ -6211,12 +6211,14 @@ bool UBoxSubBody::TryResolveCurvedImpact()
     const double Threshold = FMath::Max(1., double(GetImpactThreshold()));
     const double Closing = ApproachAt(CurrentHit.ImpactPoint);
     if (Closing <= Threshold) return false;
-    // A box that slides along a hollow curve meets the surface again in every step, at the speed the surface turns towards it
-    // in that step. That is not an impact and must not bounce: only the speed beyond it does.
+    // A box that slides along a hollow curve meets the surface again and again, faster when its spin limit keeps it from
+    // turning with the curve. That is not an impact and must not bounce. Measured on boxes that slide without bounce, these
+    // contacts come at two to four times the speed at which the surface turns towards the box in one step.
+    constexpr double SlidingContact = 4.;
     const FVector PointVelocity = State.Velocity + FVector::CrossProduct(State.AngularVelocity, CurrentHit.ImpactPoint - State.Location);
     const double Sliding = GetBoxImpactOnCurves() < 3 ? Threshold : FMath::Max3(Threshold,
-        GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, StepSecondsForBounce),
-        GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, -StepSecondsForBounce));
+        SlidingContact * GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, StepSecondsForBounce),
+        SlidingContact * GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, -StepSecondsForBounce));
     const double Bounce = GetBoxImpactOnCurves() == 2 ? 0.
         : GetRestitution() * FMath::Clamp((Closing - Sliding) / Sliding, 0., 1.);
 
