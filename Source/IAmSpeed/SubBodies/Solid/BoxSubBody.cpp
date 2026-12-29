@@ -2977,20 +2977,23 @@ void UBoxSubBody::HoldByWorldDuringSphereImpact(USphereSubBody& Sphere, const FV
     }
     if (Surface.IsZero()) return;
 
+    // The step takes this push back at its end, so the world must not count on it here.
+    const FVector Velocity = State.Velocity - NeedlessPush, Spin = State.AngularVelocity - NeedlessTurn;
+    const FVector VelocityBefore = OwnerBefore.Velocity - NeedlessPush, SpinBefore = OwnerBefore.AngularVelocity - NeedlessTurn;
     // A corner may close its gap within the step, and keep the speed it had before the impact: landing is not our business.
     TArray<Speed::FHeldBodyPoint, TInlineAllocator<8>> Points;
     for (const FVector& Corner : Corners)
     {
         const auto Hit = Reach(Corner, -Surface, Fastest * Step);
         if (!Hit.bHit || Hit.bStartPenetrating || FVector::DotProduct(BoxCenter - Hit.Point, Hit.Normal) <= 0) continue;
-        const FVector Before = OwnerBefore.Velocity + FVector::CrossProduct(OwnerBefore.AngularVelocity, Corner - State.Location);
+        const FVector Before = VelocityBefore + FVector::CrossProduct(SpinBefore, Corner - State.Location);
         const double Gap = FMath::Max(0., FVector::DotProduct(Corner - Hit.Point, Hit.Normal));
         Points.Add({ Corner, Hit.Normal, FMath::Max(Gap / Step, -FVector::DotProduct(Before, Hit.Normal)) });
     }
     Algo::StableSort(Points, [](const Speed::FHeldBodyPoint& A, const Speed::FHeldBodyPoint& B) { return A.AllowedClosingSpeed < B.AllowedClosingSpeed; });
     if (Points.Num() > 4) Points.SetNum(4);
 
-    const auto Held = Speed::SolveHeldBodyImpact(Points, ImpactPoint, BoxToSphere, State.Location, State.Velocity, State.AngularVelocity,
+    const auto Held = Speed::SolveHeldBodyImpact(Points, ImpactPoint, BoxToSphere, State.Location, Velocity, Spin,
         1. / GetMass(), ComputeWorldInvInertiaTensor(), 1. / Sphere.GetMass());
 #if !UE_BUILD_SHIPPING
     if (CVarIAmSpeedAutoRecoverContactDebug.GetValueOnAnyThread() != 0)
