@@ -2541,7 +2541,8 @@ static TAutoConsoleVariable<float> CVarIAmSpeedGroundSlipPointHeight(
 static FVector GroundSlipPoint(const USWheelSubBody& Wheel, const FVector& Up, const float CarValue)
 {
     const float Forced = CVarIAmSpeedGroundSlipPointHeight.GetValueOnAnyThread();
-    const float Height = Forced <= -1000.0f ? CarValue : Forced;
+    // The height is measured on the floor. On a sphere let through, the captures agree with the wheel itself.
+    const float Height = Wheel.RestsOnSphereItLetsThrough() ? 0.0f : Forced <= -1000.0f ? CarValue : Forced;
     return Height == 0.0f ? Wheel.SteeringPos() : Wheel.SteeringPos() + Height * Up;
 }
 
