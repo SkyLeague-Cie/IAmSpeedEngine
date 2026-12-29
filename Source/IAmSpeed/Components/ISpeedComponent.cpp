@@ -55,6 +55,13 @@ namespace
 		TEXT("Must match on every simulating peer."),
 		ECVF_Default);
 
+	TAutoConsoleVariable<int32> CVarIAmSpeedSphereMovingBodyForceKeepsSpin(
+		TEXT("p.IAmSpeed.Collision.SphereMovingBodyForceKeepsSpin"), 0,
+		TEXT("1: SphereStaticContactKeepsSpin also holds while the centred sphere touches a moving body. ")
+		TEXT("0: a point where a moving body touched it during the previous step can turn a small friction force into a large spin. ")
+		TEXT("Must match on every simulating peer."),
+		ECVF_Default);
+
 	TAutoConsoleVariable<int32> CVarIAmSpeedContactAnswersOnlyApproach(
 		TEXT("p.IAmSpeed.Collision.ContactAnswersOnlyApproach"), 2,
 		TEXT("Contacts of a sphere that only cancel the acceleration its own separation does not absorb during the step. ")
@@ -1481,7 +1488,9 @@ void ISpeedComponent::ProjectPointPairAgainstConstraints(FVector& DeltaLinear, F
 	{
 		return;
 	}
-	const bool bMovingBodyKeepsPair = bImpulse && CVarIAmSpeedSphereMovingBodyImpulseKeepsSpin.GetValueOnAnyThread() != 0;
+	const bool bMovingBodyKeepsPair = (bImpulse
+		? CVarIAmSpeedSphereMovingBodyImpulseKeepsSpin.GetValueOnAnyThread()
+		: CVarIAmSpeedSphereMovingBodyForceKeepsSpin.GetValueOnAnyThread()) != 0;
 	for (const FPhysicalContactConstraint& Constraint : PhysicalConstraints)
 	{
 		if (IsPhysicalConstraintStillRelevant(Constraint) && !IsCentredSphereOnStatic(*this, Constraint) &&
@@ -1502,6 +1511,11 @@ void ISpeedComponent::ProjectPointPairAgainstConstraints(FVector& DeltaLinear, F
 	{
 		for (const FPhysicalContactConstraint& Constraint : PhysicalConstraints)
 		{
+			// Forces are gathered before this step finds its contacts: a moving body has left the recorded place.
+			if (!bImpulse && !IsCentredSphereOnStatic(*this, Constraint))
+			{
+				continue;
+			}
 			const FVector N = Constraint.Normal.GetSafeNormal();
 			const double NormalSpeed = FVector::DotProduct(Velocity, N);
 			double IntoSurface = FVector::DotProduct(DeltaLinear, N);
