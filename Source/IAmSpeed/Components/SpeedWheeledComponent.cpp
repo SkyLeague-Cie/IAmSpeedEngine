@@ -2534,6 +2534,17 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedGroundForceContactAlongSuspension
 	TEXT("p.IAmSpeed.WheelFrame.GroundForceContactAlongSuspension"), -1,
 	TEXT("Where the reference ground handling applies tire forces. 0: at the swept contact point. 1: where the suspension axis through the wheel centre meets the contact plane. Negative: each car's own value."));
 
+static TAutoConsoleVariable<float> CVarIAmSpeedGroundSlipPointHeight(
+	TEXT("p.IAmSpeed.WheelFrame.GroundSlipPointHeight"), -1000.0f,
+	TEXT("Height in cm above the mass centre where the reference ground handling measures the slip of each wheel. -1000 or less: each car's own value."));
+
+static FVector GroundSlipPoint(const USWheelSubBody& Wheel, const FVector& Up, const float CarValue)
+{
+    const float Forced = CVarIAmSpeedGroundSlipPointHeight.GetValueOnAnyThread();
+    const float Height = Forced <= -1000.0f ? CarValue : Forced;
+    return Height == 0.0f ? Wheel.SteeringPos() : Wheel.SteeringPos() + Height * Up;
+}
+
 static FVector GroundForceContactPoint(const USWheelSubBody& Wheel, const bool bCarValue)
 {
     const int32 Forced = CVarIAmSpeedGroundForceContactAlongSuspension.GetValueOnAnyThread();
@@ -2554,6 +2565,7 @@ void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Del
     const FVector COM = GetPhysCOM();
     const FVector Up = GetPhysUpVector().GetSafeNormal();
     const FMatrix InvInertia = ComputeWorldInvInertiaTensor();
+    const bool bBodyPlane = KeepsLateralTireForceInBodyPlane();
     const bool bDebug = CVarIAmSpeedDebugWheelFrictionDetailed.GetValueOnAnyThread() != 0;
     const uint32 DebugEvery = static_cast<uint32>(FMath::Max(1, CVarIAmSpeedWheelFrameDebugIntervalFrames.GetValueOnAnyThread()));
     for (int32 Index = 0; Index < WheelSubBodies.Num(); ++Index)
@@ -2562,19 +2574,22 @@ void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Del
         if (!Wheel || !Wheel->IsOnGround()) continue;
         const FVector Normal = Wheel->GetHitContactNormal().GetSafeNormal();
         if (Normal.IsNearlyZero() || Up.IsNearlyZero()) continue;
+        const float TireShare = GetTireForceShare(*Wheel);
+        if (TireShare <= 0.f) continue;
         // Car::_UpdateWheels uses the unprojected wheel axle for its curve input.
         FVector CurveAxle = GetPhysRightVector().GetSafeNormal();
         if (Index < 2) CurveAxle = FQuat(Up, Angle).RotateVector(CurveAxle);
         const FVector CurveLongitudinal = FVector::CrossProduct(CurveAxle, Normal);
         // btVehicleRL projects the axle only for the contact constraint/force.
-        FVector Axle = CurveAxle - FVector::DotProduct(CurveAxle, Normal) * Normal;
+        FVector Axle = bBodyPlane ? CurveAxle : CurveAxle - FVector::DotProduct(CurveAxle, Normal) * Normal;
         if (!Axle.Normalize()) continue;
         const FVector Longitudinal = FVector::CrossProduct(Axle, Normal).GetSafeNormal();
-        const FVector Contact = GroundForceContactPoint(*Wheel, bGroundForceContactAlongSuspension);
-        FVector HardVelocity = GetPhysVelocityAtPoint(Wheel->SteeringPos());
+        const FVector Contact = GroundForceContactPoint(*Wheel, bGroundForceContactAlongSuspension || bBodyPlane);
+        const FVector SlipPoint = GroundSlipPoint(*Wheel, Up, GroundSlipPointHeight);
+        FVector HardVelocity = GetPhysVelocityAtPoint(SlipPoint);
         FVector ContactVelocity = GetPhysVelocityAtPoint(Contact);
         FVector SupportVelocity;
-        if (Wheel->TryGetPrescribedSupportVelocity(Wheel->SteeringPos(), SupportVelocity)) HardVelocity -= SupportVelocity;
+        if (Wheel->TryGetPrescribedSupportVelocity(SlipPoint, SupportVelocity)) HardVelocity -= SupportVelocity;
         if (Wheel->TryGetPrescribedSupportVelocity(Contact, SupportVelocity)) ContactVelocity -= SupportVelocity;
         const float HardLat = FVector::DotProduct(HardVelocity, CurveAxle);
         const float HardLong = FVector::DotProduct(HardVelocity, CurveLongitudinal);
@@ -2591,7 +2606,7 @@ void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Del
         const float ContactLat = FVector::DotProduct(ContactVelocity, Axle);
         // btContactConstraint.cpp: damping .2; btVehicleRL.cpp: mass/3, then dt.
         // AddPhysForceAtPoint supplies that same force to the existing IAS integrator.
-        const FVector Force = Axle * (-.2f * ContactLat / Denom) * (PhysicalMass / 3.f) * Grip;
+        const FVector Force = Axle * (-.2f * ContactLat / Denom) * (PhysicalMass / 3.f) * Grip * TireShare;
         const FVector Point = COM + Arm - FVector::DotProduct(Arm, Up) * Up;
         AddPhysForceAtPoint(Force, Point);
         if (bDebug && NumFrame() % DebugEvery == 0)
@@ -2733,6 +2748,8 @@ void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
         if (!Wheel || !Wheel->IsOnGround()) continue;
         const FVector Normal = Wheel->GetHitContactNormal().GetSafeNormal();
         if (Normal.IsNearlyZero() || Up.IsNearlyZero()) continue;
+        const float TireShare = GetTireForceShare(*Wheel);
+        if (TireShare <= 0.f) continue;
         // Car::_UpdateWheels uses the unprojected wheel axle for its curve input.
         FVector CurveAxle = GetPhysRightVector().GetSafeNormal();
         if (Index < 2) CurveAxle = FQuat(Up, Angle).RotateVector(CurveAxle);
@@ -2742,10 +2759,11 @@ void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
         if (!Axle.Normalize()) continue;
         const FVector Longitudinal = FVector::CrossProduct(Axle, Normal).GetSafeNormal();
         const FVector Contact = GroundForceContactPoint(*Wheel, bGroundForceContactAlongSuspension);
-        FVector HardVelocity = GetPhysVelocityAtPoint(Wheel->SteeringPos());
+        const FVector SlipPoint = GroundSlipPoint(*Wheel, Up, GroundSlipPointHeight);
+        FVector HardVelocity = GetPhysVelocityAtPoint(SlipPoint);
         FVector ContactVelocity = GetPhysVelocityAtPoint(Contact);
         FVector SupportVelocity;
-        if (Wheel->TryGetPrescribedSupportVelocity(Wheel->SteeringPos(), SupportVelocity)) HardVelocity -= SupportVelocity;
+        if (Wheel->TryGetPrescribedSupportVelocity(SlipPoint, SupportVelocity)) HardVelocity -= SupportVelocity;
         if (Wheel->TryGetPrescribedSupportVelocity(Contact, SupportVelocity)) ContactVelocity -= SupportVelocity;
         const float HardLat = FVector::DotProduct(HardVelocity, CurveAxle);
         const float HardLong = FVector::DotProduct(HardVelocity, CurveLongitudinal);
@@ -2779,7 +2797,7 @@ void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
             ForceAmount = WheelBrakeLimit > 0.f
                 ? FMath::Clamp(RollingForce, -WheelBrakeLimit, WheelBrakeLimit) * (PhysicalMass / 3.f) : 0.f;
         }
-        const FVector Force = Longitudinal * ForceAmount * Grip;
+        const FVector Force = Longitudinal * ForceAmount * Grip * TireShare;
         const FVector Arm = Contact - COM;
         const FVector Point = COM + Arm - FVector::DotProduct(Arm, Up) * Up;
         AddPhysForceAtPoint(Force, Point);

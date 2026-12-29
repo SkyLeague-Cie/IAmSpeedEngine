@@ -342,6 +342,13 @@ public:
 	void AddPhysImpulseBatchAtPoints(const TArray<FVector>& Impulses,
 		const TArray<FVector>& WorldPoints, const USolidSubBody* SubBody = nullptr);
 	void AddPhysAcceleration(const FVector& DeltaAcceleration);
+	/**
+	 * Acceleration to add along Normal so that this body, taken at its center of mass, does not enter Other during the step.
+	 * AlongNormal is the acceleration to answer, negative toward the surface; AlreadyApplied is what was applied before it.
+	 * p.IAmSpeed.Collision.ContactAnswersOnlyApproach selects the contacts; the others answer everything.
+	 */
+	double GetContactReaction(const FVector& Normal, const FVector& ContactPoint, const UPrimitiveComponent* Other,
+		double AlongNormal, double AlreadyApplied = 0.0) const;
 	void AddPhysAngularAcceleration(const FVector& DeltaAngularAcceleration);
 	void AddPhysAngularAccelerationLocal(const FVector& LocalAngularAccel);
 	void AddPhysForceAtPoint(const FVector& Force, const FVector& WorldPoint, const USolidSubBody* SubBody = nullptr);
@@ -412,6 +419,13 @@ public:
 	// overload this function to return whether the sub-bodies are in auto-recover mode (e.g. for a car body, this would be whether the wheels are trying to right themselves after being flipped over)
 	virtual bool IsSubBodyInAutoRecoverMode() const = 0;
 	virtual void RcvImpactOnSubBody(const USSubBody& SubBody, const FVector& Location) = 0;
+	/** Called after this body has answered a contact inside a step. StepShare is the part of the step already gone, from 0 to 1.
+	 * A body that limits its spin once per step can use it, so that the same contact just before or just after a step boundary
+	 * lets it turn as far. Does nothing by default. */
+	virtual void ObserveContactSpin(double SpeedBefore, double SpeedAfter, double StepShare) {}
+	/** Change of velocity and spin that the forces of this body will give during the coming Seconds, from its present pose, if a part
+	 * that has just hit something did not hold it. False (default): the acceleration of the step is used instead. */
+	virtual bool TryGetPushDuringImpact(double Seconds, const FVector& Velocity, const FVector& Spin, FVector& OutVelocity, FVector& OutSpin) const { return false; }
 
 	void AddExternalSubBodies(const TArray<USSubBody*>& ExtSubBodies);
 	void RemoveExternalSubBodies(const TArray<USSubBody*>& ExtSubBodies);
@@ -419,6 +433,8 @@ public:
 	void RegisterPhysicalConstraint(const FPhysicalContactConstraint& Constraint);
 	void ClearPhysicalConstraints();
 	const TArray<FPhysicalContactConstraint>& GetPhysicalConstraints() const { return PhysicalConstraints; }
+	/** Whole steps per second of the frame this owner is simulating. A partial sweep does not change it. */
+	double GetFullStepsPerSecond() const;
 	/** True when another sub-body supplies a live constraint: an isolated
 	 * rigid-body contact response must then defer to the coupled solver. */
 	virtual bool HasActivePhysicalConstraintsOtherThan(const USSubBody* Source) const;
@@ -453,9 +469,15 @@ protected:
 	void SetPhysCOMVelocityRaw(const FVector& NewVelocity);
 	void SetPhysAngularVelocityRaw(const FVector& NewAngularVelocity);
 	bool IsPhysicalConstraintStillRelevant(const FPhysicalContactConstraint& Constraint) const;
+	// Same as ProjectLinearDeltaAgainstConstraints for an acceleration, but a sphere that leaves a contact keeps what its own separation absorbs.
+	void ProjectAccelerationAgainstConstraints(FVector& DeltaAcceleration) const;
+	// Speed at which this body leaves Other along Normal, or 0 when the setting keeps the full answer of that contact.
+	double GetAbsorbingSeparation(const FVector& Normal, const FVector& ContactPoint, const UPrimitiveComponent* Other) const;
 	void ProjectLinearDeltaAgainstConstraints(FVector& DeltaLinear) const;
 	void ProjectAngularDeltaAgainstConstraints(FVector& DeltaAngular) const;
 	void ProjectPointDeltaAgainstConstraints(FVector& DeltaLinear, FVector& DeltaAngular) const;
+	// Same, but optionally keeps the push and the torque together for a centred sphere on static surfaces.
+	void ProjectPointPairAgainstConstraints(FVector& DeltaLinear, FVector& DeltaAngular, bool bCentredSphereKeepsPair, bool bImpulse) const;
 	static bool AreSimilarPhysicalConstraints(const FPhysicalContactConstraint& A, const FPhysicalContactConstraint& B);
 
 	virtual void SetIsFrozen(bool bFrozen) = 0;
@@ -466,6 +488,8 @@ protected:
 	}
 
 	TArray<FPhysicalContactConstraint> PhysicalConstraints;
+	// Set by ResetForFrame at each step, 0 before the first one. Not a state to save: it follows from the step itself.
+	double FrameStepsPerSecond = 0.0;
 	Speed::FSimulationSleepState SleepState;
 	Speed::FIdentityKinematicQuantizationCache KinematicQuantizationCache;
 private:
