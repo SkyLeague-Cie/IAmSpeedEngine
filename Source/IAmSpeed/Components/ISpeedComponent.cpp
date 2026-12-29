@@ -48,6 +48,13 @@ namespace
 		TEXT("Must match on every simulating peer."),
 		ECVF_Default);
 
+	TAutoConsoleVariable<int32> CVarIAmSpeedSphereMovingBodyImpulseKeepsSpin(
+		TEXT("p.IAmSpeed.Collision.SphereMovingBodyImpulseKeepsSpin"), 0,
+		TEXT("1: SphereStaticImpulseKeepsSpin also holds while the centred sphere touches a moving body, such as the one that strikes it. ")
+		TEXT("0: that contact turns the rule off, so a strike just after a static contact can turn a small push into a large spin. ")
+		TEXT("Must match on every simulating peer."),
+		ECVF_Default);
+
 	TAutoConsoleVariable<int32> CVarIAmSpeedContactAnswersOnlyApproach(
 		TEXT("p.IAmSpeed.Collision.ContactAnswersOnlyApproach"), 2,
 		TEXT("Contacts of a sphere that only cancel the acceleration its own separation does not absorb during the step. ")
@@ -1474,9 +1481,11 @@ void ISpeedComponent::ProjectPointPairAgainstConstraints(FVector& DeltaLinear, F
 	{
 		return;
 	}
+	const bool bMovingBodyKeepsPair = bImpulse && CVarIAmSpeedSphereMovingBodyImpulseKeepsSpin.GetValueOnAnyThread() != 0;
 	for (const FPhysicalContactConstraint& Constraint : PhysicalConstraints)
 	{
-		if (IsPhysicalConstraintStillRelevant(Constraint) && !IsCentredSphereOnStatic(*this, Constraint))
+		if (IsPhysicalConstraintStillRelevant(Constraint) && !IsCentredSphereOnStatic(*this, Constraint) &&
+			!(bMovingBodyKeepsPair && IsCentredSphere(*this, Constraint)))
 		{
 			return;
 		}
@@ -1496,7 +1505,8 @@ void ISpeedComponent::ProjectPointPairAgainstConstraints(FVector& DeltaLinear, F
 			const FVector N = Constraint.Normal.GetSafeNormal();
 			const double NormalSpeed = FVector::DotProduct(Velocity, N);
 			double IntoSurface = FVector::DotProduct(DeltaLinear, N);
-			if (bImpulse)
+			// The speed of the sphere alone says nothing about a surface that moves too.
+			if (bImpulse && IsCentredSphereOnStatic(*this, Constraint))
 			{
 				IntoSurface += FMath::Max(NormalSpeed, 0.0);
 			}
