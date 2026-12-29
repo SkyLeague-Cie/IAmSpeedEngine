@@ -409,6 +409,9 @@ protected:
 	float ComputeDriveAccel() const;
 	void ApplyDriveAcceleration(float Accel);
     void ApplyRocketSimGroundLateralFriction(float Delta);
+	// Call after a sudden change of the body's speed within a step: the lateral tire forces of this step answer the new speed.
+	// Does nothing when this step has not applied any.
+	void RenewRocketSimGroundLateralFriction();
     void ApplyRocketSimGroundDriveAcceleration();
 	virtual bool IsAcceleratingForWheelFriction() const;
 	virtual bool HasDriveInputForGroundFriction() const;
@@ -418,6 +421,13 @@ protected:
 		float DeltaTime,
 		float MaxTotalDeceleration);
 	virtual bool TryApplyCustomWheelFrameLateralFriction(float DeltaTime);
+private:
+    void AddRocketSimGroundLateralForces();
+	// What the lateral tire forces added on LateralTireFrame, to take it back exactly.
+	FVector LateralTireAcceleration = FVector::ZeroVector;
+	FVector LateralTireAngularAcceleration = FVector::ZeroVector;
+	uint32 LateralTireFrame = MAX_uint32;
+protected:
 	virtual FVector GetWheelFrictionApplicationPoint(
 		const USWheelSubBody& Wheel,
 		const FVector& ContactPoint,

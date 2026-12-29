@@ -2554,9 +2554,24 @@ static FVector GroundForceContactPoint(const USWheelSubBody& Wheel, const bool b
 
 void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Delta)
 {
-    const float PhysicalMass = GetPhysMass();
-    if (Delta <= 0.f || PhysicalMass <= 0.f) return;
+    if (Delta <= 0.f || GetPhysMass() <= 0.f) return;
     UpdateWheelFrameHandbrakeValue(Delta);
+    AddRocketSimGroundLateralForces();
+}
+
+void USpeedWheeledComponent::RenewRocketSimGroundLateralFriction()
+{
+    if (LateralTireFrame != NumFrame()) return;
+    AddPhysAcceleration(-LateralTireAcceleration);
+    AddPhysAngularAcceleration(-LateralTireAngularAcceleration);
+    AddRocketSimGroundLateralForces();
+}
+
+void USpeedWheeledComponent::AddRocketSimGroundLateralForces()
+{
+    const float PhysicalMass = GetPhysMass();
+    const FVector AccelerationBefore = GetPhysAcceleration();
+    const FVector AngularAccelerationBefore = GetPhysAngularAcceleration();
     const float H = WheelFrameHandbrakeValue;
     const float Angle = FMath::Clamp(GetPhysSteeringInput(), -1.f, 1.f)
         * ComputeWheelFrameSteerAngle(FMath::Abs(GetPhysForwardSpeed()), 0.f, 0.f);
@@ -2613,6 +2628,9 @@ void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Del
             UE_LOG(SpeedPhysicsLog, Log, TEXT("[RocketSimGroundWheel] Version=1 Frame=%d Wheel=%d H=%.6f Slip=%.6f Grip=%.6f Denom=%.9f ContactLat=%.6f Force=%s Point=%s"),
                 NumFrame(), Index, H, Slip, Grip, Denom, ContactLat, *Force.ToString(), *Point.ToString());
     }
+    LateralTireAcceleration = GetPhysAcceleration() - AccelerationBefore;
+    LateralTireAngularAcceleration = GetPhysAngularAcceleration() - AngularAccelerationBefore;
+    LateralTireFrame = NumFrame();
 }
 
 void USpeedWheeledComponent::ApplyRocketSimGroundDriveAcceleration()
