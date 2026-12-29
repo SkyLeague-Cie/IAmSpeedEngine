@@ -899,7 +899,7 @@ bool USWheelSubBody::ProbeSuspensionOnSpheres(SHitResult& OutHit, float delta, c
         USphereSubBody* OtherSphere = OtherSphereRef.Get();
         if (!OtherSphere) continue;
         if (OtherSphere->GetOwner() == GetOwner()) continue;
-        if (Only && OtherSphere.Get() != Only) continue;
+        if (Only && OtherSphere != Only) continue;
 
         // Ignore already-hit Spheres this frame
         if (IgnoredComponents.Contains(OtherSphere))
