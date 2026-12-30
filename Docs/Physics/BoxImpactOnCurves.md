@@ -67,6 +67,8 @@ of the step already gone. The default does nothing. A body can use it to carry t
 to its next step. A value carried from one step to the next must be saved, restored and sent
 with the rest of the state of the body.
 
+Flat walls have their own setting for hard hits: see [a box that hits a flat wall hard](BoxWallSqueeze.md).
+
 ## Known gaps
 
 - With `OlderAnswerOnBulges`, the answer changes at once where a surface goes from bulging to

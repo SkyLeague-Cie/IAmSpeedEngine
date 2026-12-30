@@ -35,6 +35,7 @@ void ObserveCallbackStage(uint32 stage,uint64 start);
 #include "IAmSpeed/World/Collision/PlanarContactImpulse.h"
 #include "IAmSpeed/World/Collision/HeldBodyImpact.h"
 #include "IAmSpeed/World/Collision/BoundedPlanarContact.h"
+#include "IAmSpeed/World/Collision/PlanarSqueeze.h"
 #include "IAmSpeed/World/Collision/BoxWallResponseGeometry.h"
 #include "IAmSpeed/World/Analytic/StaticWorldQueryAudit.h"
 #include "IAmSpeed/Base/SpeedConstant.h"
@@ -1122,6 +1123,7 @@ static TAutoConsoleVariable<float> CVarIAmSpeedBoxCurveAnswerTolerance(
 
 bool UBoxSubBody::KeepsOlderAnswerAt(const FVector& Touch, const FVector& N) const
 {
+    if (bOlderAnswerWanted) return true;
     if (CVarIAmSpeedBoxOlderAnswerOnBulges.GetValueOnAnyThread() == 0 || GetBoxImpactOnCurves() == 0 || !ParentComponent || N.IsNearlyZero()) return false;
     const Speed::IStaticCollisionWorld* World = ParentComponent->GetStaticCollisionWorldForFrame();
     const bool bBulges = World && SurfaceBulgesAt(*World, Touch, N);
@@ -2510,6 +2512,7 @@ void UBoxSubBody::ResolveCurrentHitPrv(const float& delta, const float& SimTime)
 #else
     const auto Report = [](EStaticContactAnswer) {};
 #endif
+    if (TryResolveWallSqueeze(delta, SimTime)) return;
     if (TryResolveExactFaceImpact()) { Report(EStaticContactAnswer::ExactFace); return; }
     if (TryResolveExactPlanarImpact()) { Report(EStaticContactAnswer::ExactPlanar); return; }
     if (TryResolveCurvedImpact()) { Report(EStaticContactAnswer::Curved); return; }
@@ -6468,6 +6471,162 @@ bool UBoxSubBody::TryResolveCurvedImpact()
     LastWallOrGutterN = N;
     LastWallOrGutterUpDot = N.Z;
     ParentComponent->RcvImpactOnSubBody(*this, CurrentHit.ImpactPoint);
+    return true;
+}
+
+static TAutoConsoleVariable<int32> CVarIAmSpeedBoxWallSqueeze(
+    TEXT("p.IAmSpeed.Box.WallSqueeze"), 0,
+    TEXT("1: a box that hits a flat wall hard answers with all its corners together, as a short squeeze. 0 (default): the usual answers. ")
+    TEXT("Must match on every simulating peer."),
+    ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxWallSqueezeTime(
+    TEXT("p.IAmSpeed.Box.WallSqueezeTime"), 0.016f,
+    TEXT("Seconds. Half period of the spring of one corner during WallSqueeze, from 0.004 to 0.03. Longer: smoother between neighbouring attitudes. Must match on every simulating peer."),
+    ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxWallSqueezeFaceBounce(
+    TEXT("p.IAmSpeed.Box.WallSqueezeFaceBounce"), 0.05f,
+    TEXT("Share of its speed that a box keeps when a whole face hits the wall during WallSqueeze. One corner alone keeps the restitution of the box. Must match on every simulating peer."),
+    ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxWallSqueezeSlideFade(
+    TEXT("p.IAmSpeed.Box.WallSqueezeSlideFade"), 100.f,
+    TEXT("cm/s. During WallSqueeze, friction fades when the box slides along the wall more slowly than this before the hit. Must match on every simulating peer."),
+    ECVF_Default);
+
+void UBoxSubBody::MeasureFlatWall(const Speed::IStaticCollisionWorld& World, const FVector& OnFace, const FVector& N, const double MaxReach,
+    double& OutToOpening, double& OutToRise) const
+{
+    constexpr double Above = 10., Flat = 1.; // cm
+    enum class EKind : uint8 { Flat, Opening, Rise };
+    const auto KindAt = [&](const FVector& Point)
+    {
+        Speed::Analytic::FWorldQuery Query;
+        Query.Shape = Speed::Analytic::EQueryShape::Ray;
+        Query.Start = Point + Above * N;
+        Query.End = Point - Flat * N;
+        Query.TraceChannel = static_cast<uint8>(GetCollisionChannel());
+        Query.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
+        Query.bApplyCollisionFilter = true;
+        Query.bAuthorityOnly = true;
+        Query.bIncludeCompactPatches = true;
+        const Speed::Analytic::FWorldHit Hit = World.SweepSingle(Query);
+        if (Hit.bStartPenetrating) return EKind::Rise;
+        if (!Hit.bHit) return EKind::Opening;
+        return FVector::DotProduct(FVector(Hit.Point) - Point, N) > Flat ? EKind::Rise : EKind::Flat;
+    };
+    OutToOpening = OutToRise = MaxReach;
+    const EKind Centre = KindAt(OnFace);
+    if (Centre != EKind::Flat)
+    {
+        (Centre == EKind::Opening ? OutToOpening : OutToRise) = 0.;
+        return;
+    }
+    const FVector Side = FVector::CrossProduct(N, FVector::UpVector).GetSafeNormal(), Up = FVector::CrossProduct(Side, N);
+    constexpr double Diagonal = UE_DOUBLE_INV_SQRT_2;
+    const FVector Directions[8] = { Side, -Side, Up, -Up, Diagonal * (Side + Up), Diagonal * (Side - Up), Diagonal * (Up - Side), -Diagonal * (Side + Up) };
+    for (const FVector& Direction : Directions)
+    {
+        EKind End = KindAt(OnFace + MaxReach * Direction);
+        if (End == EKind::Flat) continue;
+        double Near = 0., Far = MaxReach;
+        for (int32 Halving = 0; Halving < 16; ++Halving)
+        {
+            const double Middle = .5 * (Near + Far);
+            const EKind Kind = KindAt(OnFace + Middle * Direction);
+            if (Kind == EKind::Flat) Near = Middle;
+            else { Far = Middle; End = Kind; }
+        }
+        double& Distance = End == EKind::Opening ? OutToOpening : OutToRise;
+        Distance = FMath::Min(Distance, Near);
+    }
+}
+
+bool UBoxSubBody::TryResolveWallSqueeze(const float& Delta, const float& SimTime)
+{
+    if (bAnswersUnderSqueeze || CVarIAmSpeedBoxWallSqueeze.GetValueOnAnyThread() == 0) return false;
+    const Speed::IStaticCollisionWorld* World = ParentComponent->GetStaticCollisionWorldForFrame();
+    if (!World || !HasToApplyRestForce() || ParentComponent->GetPhysMass() <= 0 || CurrentHit.SourceId == 0 || CurrentHit.SurfaceId == 0 ||
+        CurrentHit.bStartPenetrating || !CurrentHit.Component.IsValid() || CurrentHit.Component->GetCollisionObjectType() != ECC_WorldStatic ||
+        // Wheels push through their suspension: only another part that does not move holds the box.
+        ParentComponent->ISpeedComponent::HasFixedConstraintsOtherThan(this))
+        return false;
+    const auto Smooth = [](const double Value, const double From, const double To)
+    {
+        const double X = FMath::Clamp((Value - From) / (To - From), 0., 1.);
+        return X * X * (3. - 2. * X);
+    };
+    // The share of this answer. It fades on slopes, in slow contacts, near a curve and near an opening: nothing changes at once.
+    const FVector N = CurrentHit.ImpactNormal.GetSafeNormal();
+    double Share = N.IsNearlyZero() ? 0. : 1. - Smooth(FMath::Abs(N.Z), 0.3, 0.7);
+    if (Share <= 0.) return false;
+
+    const SKinematic State = ParentComponent->GetKinematicState();
+    const FQuat BoxQ = State.Rotation * GetLocalRotation();
+    const FVector BoxCenter = State.Location + State.Rotation.RotateVector(GetLocalOffset() - ParentComponent->GetPhysCenterOfMassLocal());
+    Speed::FPlanarSqueezeInput Input;
+    double Nearest = DBL_MAX, Closing = 0.;
+    for (int32 Corner = 0; Corner < 8; ++Corner)
+    {
+        const FVector Local((Corner & 1) ? BoxExtent.X : -BoxExtent.X,
+            (Corner & 2) ? BoxExtent.Y : -BoxExtent.Y, (Corner & 4) ? BoxExtent.Z : -BoxExtent.Z);
+        const FVector Arm = BoxCenter + BoxQ.RotateVector(Local) - State.Location;
+        Input.Corners[Corner] = Arm;
+        const double Gap = FVector::DotProduct(State.Location + Arm - CurrentHit.ImpactPoint, N);
+        if (Gap < Nearest)
+        {
+            Nearest = Gap;
+            Closing = -FVector::DotProduct(State.Velocity + FVector::CrossProduct(State.AngularVelocity, Arm), N);
+        }
+    }
+    // A box touches a flat wall with a corner. Elsewhere, or before it has arrived, the usual answer knows better.
+    constexpr double Touches = 0.05; // cm
+    if (FMath::Abs(Nearest) > Touches) return false;
+    Share *= Smooth(Closing, 100., 300.);
+    if (Share <= 0.) return false;
+
+    constexpr double FlatReach = 60., CurveNear = 25., OpeningFades = 30.; // cm
+    const FVector OnFace = State.Location - FVector::DotProduct(State.Location - CurrentHit.ImpactPoint, N) * N;
+    double ToOpening = 0., ToRise = 0.;
+    MeasureFlatWall(*World, OnFace, N, FlatReach, ToOpening, ToRise);
+    const double Carried = Smooth(ToOpening, 0., OpeningFades);
+    Share *= Smooth(ToRise, CurveNear, FlatReach) * Carried;
+    if (Share <= 0.) return false;
+
+    Input.N = N;
+    Input.FaceOffset = Nearest + FVector::DotProduct(CurrentHit.ImpactPoint - State.Location, N); // the nearest corner touches exactly
+    Input.V = State.Velocity;
+    Input.W = State.AngularVelocity;
+    Input.InvMass = 1. / ParentComponent->GetPhysMass();
+    Input.InvI = RotateLocalInverseInertia(BoxQ);
+    Input.Bounce = FMath::Clamp(double(GetRestitution()), 0.01, 0.95);
+    Input.FaceBounce = FMath::Clamp(double(CVarIAmSpeedBoxWallSqueezeFaceBounce.GetValueOnAnyThread()), 0.01, 0.95);
+    Input.Friction = GetStaticWorldContactFriction(World, N);
+    Input.Seconds = FMath::Clamp(double(CVarIAmSpeedBoxWallSqueezeTime.GetValueOnAnyThread()), 0.004, 0.03);
+    Input.SlideFade = FMath::Max(0., double(CVarIAmSpeedBoxWallSqueezeSlideFade.GetValueOnAnyThread()));
+    Input.SpinLimit = FMath::Max(0., double(ParentComponent->GetPhysMaxAngularSpeed()));
+    Input.SpinSeconds = 1. / 120.; // the limit acts once per step of 1/120 s: a property of the answer, not of the step in use
+    const Speed::FPlanarSqueeze Answer = Speed::SolvePlanarSqueeze(Input);
+    if (!Answer.bSolved) return false;
+
+    // The usual answer still records the contact, and gives the rest of the result. Beside an opening it must be the older
+    // one on both sides of the edge of the wall, or the result would change at once there.
+    const FVector PushBefore = NeedlessPush, TurnBefore = NeedlessTurn;
+    {
+        TGuardValue<bool> Under(bAnswersUnderSqueeze, true);
+        TGuardValue<bool> Older(bOlderAnswerWanted, Carried < 1.);
+        ResolveCurrentHitPrv(Delta, SimTime);
+    }
+    NeedlessPush = PushBefore + (1. - Share) * (NeedlessPush - PushBefore);
+    NeedlessTurn = TurnBefore + (1. - Share) * (NeedlessTurn - TurnBefore);
+    const SKinematic Usual = ParentComponent->GetKinematicState();
+    ParentComponent->SetPhysCOMVelocity(FMath::Lerp(Usual.Velocity, State.Velocity + Answer.DeltaVelocity, Share));
+    ParentComponent->SetPhysAngularVelocity(FMath::Lerp(Usual.AngularVelocity, State.AngularVelocity + Answer.DeltaAngularVelocity, Share));
+    ParentComponent->UpdateSubBodiesKinematics();
+#if !UE_BUILD_SHIPPING
+    if (CVarIAmSpeedAutoRecoverContactDebug.GetValueOnAnyThread() != 0)
+        UE_LOG(BoxSubBodyLog, Display, TEXT("[WallSqueeze] frame=%u share=%.9g opening=%.9g rise=%.9g closing=%.9g seconds=%.9g n=%s v=%s w=%s usual v=%s w=%s squeeze dv=%s dw=%s"),
+            ParentComponent->NumFrame(), Share, ToOpening, ToRise, Closing, Answer.Seconds, *N.ToString(), *State.Velocity.ToString(), *State.AngularVelocity.ToString(),
+            *Usual.Velocity.ToString(), *Usual.AngularVelocity.ToString(), *Answer.DeltaVelocity.ToString(), *Answer.DeltaAngularVelocity.ToString());
+#endif
     return true;
 }
 
