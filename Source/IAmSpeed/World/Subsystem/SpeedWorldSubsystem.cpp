@@ -50,6 +50,7 @@
 #include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/SWheelSubBody.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/WorldSettings.h"
 #include "Engine/World.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "EngineUtils.h"
@@ -278,6 +279,13 @@ static TAutoConsoleVariable<float> CVarIAmSpeedAnalyticLandscapeFlatnessToleranc
 	0.001f,
 	TEXT("Maximum full-source height residual accepted by the shadow-only flat Landscape adapter."));
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedBindUnownedSources(
+	TEXT("p.IAmSpeed.AnalyticWorld.BindUnownedSources"),
+	0,
+	TEXT("Read when a world starts. 1: static analytic surfaces whose source has no component share one contact component, ")
+	TEXT("so that a box answers them like any other floor. 0 (default): they keep no component, and a box is stopped by them without any impulse."),
+	ECVF_Default);
+
 static TAutoConsoleVariable<int32> CVarIAmSpeedSkipContactsOfDestroyedBodies(
 	TEXT("p.IAmSpeed.Collision.SkipContactsOfDestroyedBodies"),
 	1,
@@ -407,6 +415,48 @@ TWeakObjectPtr<UPrimitiveComponent> USpeedWorldSubsystem::FindAnalyticSourceComp
 	return nullptr;
 }
 
+
+void USpeedWorldSubsystem::BindUnownedSources(UWorld& World,
+	const Speed::Analytic::FAnalyticWorldData& Data,
+	TMap<uint64, TWeakObjectPtr<UPrimitiveComponent>>& Bindings)
+{
+	check(IsInGameThread());
+	// Surfaces built at run time or declared by an asset without a contact path
+	// have a source id only. The bodies recognise a static floor by its
+	// component: without one, a box hit has no response.
+	TSet<uint64> Unowned;
+	const auto Collect = [&](const auto& Surfaces)
+	{
+		for (const auto& Surface : Surfaces)
+			if (Surface.bAuthorityEligible && Surface.SourceId != 0 &&
+				Surface.ObjectType == uint32(ECC_WorldStatic) && !Bindings.Contains(Surface.SourceId))
+				Unowned.Add(Surface.SourceId);
+	};
+	Collect(Data.Planes);
+	Collect(Data.TensorBezierPatches);
+	Collect(Data.PiecewiseTensorBezierPatches);
+	Collect(Data.ExtrudedQuinticPatches);
+	const bool bBind = CVarIAmSpeedBindUnownedSources.GetValueOnGameThread() != 0;
+	UE_LOG(LogTemp, Display, TEXT("[AnalyticSourceBinding] Unowned sources=%d Owned=%d Bound=%d"),
+		Unowned.Num(), Bindings.Num(), bBind && !Unowned.IsEmpty() ? 1 : 0);
+	if (!bBind || Unowned.IsEmpty()) return;
+	if (!UnownedSourceContact)
+	{
+		AWorldSettings* Owner = World.GetWorldSettings();
+		if (!Owner) return;
+		// An identity only: no shape, no render proxy and no physics body. Each
+		// surface keeps its own collision filter in the analytic data.
+		auto* Contact = NewObject<USpeedAnalyticContactComponent>(Owner,
+			TEXT("UnownedAnalyticSources"), RF_Transient);
+		Contact->SetMobility(EComponentMobility::Static);
+		Contact->SetCollisionObjectType(ECC_WorldStatic);
+		Contact->SetCollisionResponseToAllChannels(ECR_Block);
+		Contact->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		Contact->RegisterComponentWithWorld(&World);
+		UnownedSourceContact = Contact;
+	}
+	for (const uint64 SourceId : Unowned) Bindings.Add(SourceId, UnownedSourceContact.Get());
+}
 
 bool USpeedWorldSubsystem::StageAuthoringPlanes(const USpeedAnalyticCollisionAsset& Course, FString& Reason)
 {
@@ -1383,6 +1433,7 @@ void USpeedWorldSubsystem::BuildAnalyticWorldFromLoadedSources()
     else if (bPrivateOrdinaryC2IndexRequested)
         UE_LOG(LogTemp,Display,TEXT("[OrdinaryC2NominalIndex] Stage=startup_scope Attached=0"));
 #endif
+    BindUnownedSources(*World, *FinalizedWorld, PendingSourceComponents);
     AnalyticWorldData = MoveTemp(FinalizedWorld);
     AuthoringAppendedPlanes=0;
     AnalyticSourceComponents = MoveTemp(PendingSourceComponents);

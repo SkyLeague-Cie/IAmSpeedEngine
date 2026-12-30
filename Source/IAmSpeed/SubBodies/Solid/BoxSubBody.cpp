@@ -688,6 +688,54 @@ bool UBoxSubBody::HasExactStaticRestingSupport(const Speed::IStaticCollisionWorl
     return EvaluateStaticBoxSupport(World, Load, Support, true);
 }
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedCoplanarFaceSupport(
+    TEXT("p.IAmSpeed.Collision.CoplanarFaceSupport"),
+    0,
+    TEXT("1: a box contact accepts the neighbouring faces of the same plane, so a floor cut into triangles acts as one floor. ")
+    TEXT("0 (default): every corner must stand on the one face that was hit."),
+    ECVF_Default);
+
+namespace
+{
+// The prepared execution proves each sweep against the one face that was hit and
+// has no neighbour search: it keeps the former rule, whatever the setting.
+bool AcceptsNeighbourFaces()
+{
+    return CVarIAmSpeedCoplanarFaceSupport.GetValueOnAnyThread() != 0 && !Speed::PreparedExecution::Requested();
+}
+
+// A floor cut into several faces is still one plane. Look for the face that owns
+// the contact first, then for any other face of the same plane under the probe.
+// The other face must have the same normal, height and material: a step, a slope
+// or a hole is never accepted.
+Speed::Analytic::FWorldHit SweepCoplanarSupport(const Speed::IStaticCollisionWorld& World,
+    const Speed::Analytic::FWorldQuery& Probe, const FVector& PlanePoint, const FVector& PlaneNormal,
+    uint64 MaterialId, double Roundoff)
+{
+    const auto Own = World.SweepSingle(Probe);
+    if (Own.bHit || !AcceptsNeighbourFaces()) return Own;
+    auto Any = Probe;
+    Any.RequiredSourceId = Any.RequiredSurfaceId = Any.RequiredCanonicalGroupId = 0;
+    const auto Other = World.SweepSingle(Any);
+    if (Other.bHit && !Other.bStartPenetrating && Other.PenetrationDepth <= 0 &&
+        !Other.bSurfaceNormalMayVary && Other.GeometricErrorBoundCm == 0 &&
+        Other.SurfaceFeatureKind == Speed::EContactFeatureKind::Face && Other.MaterialId == MaterialId &&
+        Other.Normal.Equals(PlaneNormal, 32 * DBL_EPSILON) &&
+        FMath::Abs(FVector::DotProduct(Other.Point - PlanePoint, PlaneNormal)) <= Roundoff)
+    {
+#if !UE_BUILD_SHIPPING
+        // Shows on which floors the rule acts: none of these lines means no change.
+        static std::atomic<int32> Reported{0};
+        if (Reported.fetch_add(1, std::memory_order_relaxed) < 64)
+            UE_LOG(LogTemp, Display, TEXT("[CoplanarFaceSupport] source=%llu surface=%llu point=%s normal=%s"),
+                Other.SourceId, Other.SurfaceId, *Other.Point.ToString(), *Other.Normal.ToString());
+#endif
+        return Other;
+    }
+    return Own;
+}
+}
+
 bool UBoxSubBody::HasCurrentExactPlanarContact() const
 {
     // Observe only values already used by this contact decision; no query replay.
@@ -745,7 +793,7 @@ bool UBoxSubBody::HasCurrentExactPlanarContact() const
         const double Span = FMath::Abs(Gaps[Corner]) + 0.01;
         Probe.Start = Vertices[Corner] + Span * N;
         Probe.End = Vertices[Corner] - Span * N;
-        const auto Witness = World->SweepSingle(Probe);
+        const auto Witness = SweepCoplanarSupport(*World, Probe, GroundHit.ImpactPoint, N, GroundHit.MaterialId, Roundoff);
         if (Witness.bHit && !Witness.bStartPenetrating && !Witness.bSurfaceNormalMayVary &&
             Witness.GeometricErrorBoundCm == 0 && Witness.SurfaceFeatureKind == Speed::EContactFeatureKind::Face &&
             Witness.SourceId == GroundHit.SourceId && Witness.SurfaceId == GroundHit.SurfaceId &&
@@ -1453,7 +1501,8 @@ bool UBoxSubBody::ProjectEstablishedStaticContactImpl(
             Probe.Shape = Speed::Analytic::EQueryShape::Ray;
             Probe.Start = Lowest + N * .01; Probe.End = Lowest - N * .01;
             Probe.InitialOverlapTolerance = 0;
-            const auto Witness = StaticWorld->SweepSingle(Probe);
+            const auto Witness = SweepCoplanarSupport(*StaticWorld, Probe, ProjectionSeed.ImpactPoint, N,
+                ProjectionSeed.MaterialId, 64 * DBL_EPSILON * Scale);
             if (Witness.bHit && !Witness.bStartPenetrating && !Witness.bSurfaceNormalMayVary &&
                 Witness.GeometricErrorBoundCm == 0 && Witness.SurfaceFeatureKind == Speed::EContactFeatureKind::Face &&
                 Witness.Normal.Equals(N, 32 * DBL_EPSILON))
@@ -2137,10 +2186,15 @@ bool UBoxSubBody::SweepVsGround(UWorld* World, SHitResult& OutHit, const float& 
         ParentComponent->GetStaticCollisionWorldForFrame() &&
         !Hit.bSurfaceNormalMayVary && Hit.GeometricErrorBoundCm == 0 &&
         Hit.ContactFeatureOther == Speed::EContactFeatureKind::Face;
-    if (bExactPlanarContact && !RefineExactPlanarTOI(Hit, Delta)) bFoundGroundHit = false;
+    // The sweep names one face, but the corner that lands first can stand on
+    // the next face of the same plane. Then ask that face, even without rotation.
+    const bool bCornerMissedFace = bExactPlanarContact && !RefineExactPlanarTOI(Hit, Delta);
+    if (bCornerMissedFace) bFoundGroundHit = false;
+    const SHitResult MissedFace = bCornerMissedFace ? Hit : SHitResult();
     const Speed::IStaticCollisionWorld* StaticWorld = ParentComponent->GetStaticCollisionWorldForFrame();
     const SKinematic& OwnerState = ParentComponent->GetKinematicState();
-    if (StaticWorld && (!OwnerState.AngularVelocity.IsZero() || !OwnerState.AngularAcceleration.IsZero()))
+    const bool bRotates = !OwnerState.AngularVelocity.IsZero() || !OwnerState.AngularAcceleration.IsZero();
+    if (StaticWorld && (bRotates || (bCornerMissedFace && AcceptsNeighbourFaces())))
     {
         // A fixed-orientation box sweep cannot discover rotation-only first
         // contact. Visit all nearby planes, not merely the first sphere hit;
@@ -2157,6 +2211,9 @@ bool UBoxSubBody::SweepVsGround(UWorld* World, SHitResult& OutHit, const float& 
         const USpeedWorldSubsystem* Bridge = World ? World->GetSubsystem<USpeedWorldSubsystem>() : nullptr;
         if (Bridge) StaticWorld->VisitPlanarCandidates(Broad, [&](const Speed::Analytic::FWorldHit& Candidate)
         {
+            if (!bRotates && (!Candidate.Normal.Equals(MissedFace.ImpactNormal, 32 * DBL_EPSILON) ||
+                FMath::Abs(FVector::DotProduct(Candidate.Point - MissedFace.ImpactPoint, MissedFace.ImpactNormal)) >
+                    64 * DBL_EPSILON * FMath::Max(1.0, OwnerState.Location.GetAbsMax() + BoxExtent.GetMax()))) return;
             const auto Source = Bridge->FindAnalyticSourceComponent(Candidate.SourceId);
             if (!Source.IsValid()) return;
             // FromAnalyticHit intentionally discards misses. Broad-phase
@@ -2220,6 +2277,42 @@ bool UBoxSubBody::SweepVsBoxes(UWorld* World, SHitResult& OutHit, const float& D
 // ======= ResolveHit Methods =================================================
 // ============================================================================
 
+namespace
+{
+enum class EStaticContactAnswer : uint8 { ExactFace, ExactPlanar, Curved, General, None };
+
+#if !UE_BUILD_SHIPPING
+bool LogsStaticContacts()
+{
+    static const bool bLogs = FParse::Param(FCommandLine::Get(), TEXT("SpeedBoxStaticContacts"));
+    return bLogs;
+}
+
+// Read-only: which law answers each contact of a box with a static surface.
+// Each kind of answer has its own count, written for the first contacts and
+// then at each power of two, so that a long rest cannot hide a missing answer.
+void ReportStaticContact(const SHitResult& Hit, const EStaticContactAnswer Answer,
+    const bool bBlockedByOthers, const bool bRestForce)
+{
+    if (!LogsStaticContacts() || Hit.SourceId == 0 || Hit.SubBody.IsValid()) return;
+    static std::atomic<uint64> Counts[5];
+    static const TCHAR* Names[] = { TEXT("face"), TEXT("planar"), TEXT("curved"), TEXT("general"), TEXT("NONE") };
+    const uint64 Count = Counts[uint8(Answer)].fetch_add(1, std::memory_order_relaxed) + 1;
+    if (Count > 24 && !FMath::IsPowerOfTwo(Count)) return;
+    const UPrimitiveComponent* Component = Hit.Component.Get();
+    UE_LOG(LogTemp, Display, TEXT("[BoxStaticContact] answer=%s count=%llu source=%llu surface=%llu primitive=%llu toi=%.9g ")
+        TEXT("point=%s normal=(%.17g,%.17g,%.17g) face_kind=%d may_vary=%d error=%.9g overlap=%d depth=%.9g material=%u ")
+        TEXT("component=%s class=%s object_type=%d blocked_by_constraints=%d rest_force=%d"),
+        Names[uint8(Answer)], Count, Hit.SourceId, Hit.SurfaceId, Hit.PrimitiveId, double(Hit.TOI),
+        *Hit.ImpactPoint.ToString(), double(Hit.ImpactNormal.X), double(Hit.ImpactNormal.Y), double(Hit.ImpactNormal.Z),
+        int32(Hit.ContactFeatureOther), Hit.bSurfaceNormalMayVary ? 1 : 0, double(Hit.GeometricErrorBoundCm),
+        Hit.bStartPenetrating ? 1 : 0, double(Hit.PenetrationDepth), uint32(Hit.MaterialId),
+        Component ? *Component->GetName() : TEXT("None"), Component ? *Component->GetClass()->GetName() : TEXT("None"),
+        Component ? int32(Component->GetCollisionObjectType()) : -1, bBlockedByOthers ? 1 : 0, bRestForce ? 1 : 0);
+}
+#endif
+}
+
 void UBoxSubBody::ResolveCurrentHitPrv(const float& delta, const float& SimTime)
 {
     if (!CurrentHit.bBlockingHit || !ParentComponent)
@@ -2227,8 +2320,17 @@ void UBoxSubBody::ResolveCurrentHitPrv(const float& delta, const float& SimTime)
 
     if(auto* Other=Cast<USolidSubBody>(CurrentHit.SubBody.Get()))
         if(ResolvePrescribedContact(*this,*Other,CurrentHit,CurrentHit.PenetrationDepth))return;
-    if (TryResolveExactFaceImpact()) return;
-    if (TryResolveExactPlanarImpact()) return;
+#if !UE_BUILD_SHIPPING
+    const bool bBlockedByOthers = LogsStaticContacts() && IsExactWorldAnswerBlocked();
+    const auto Report = [&](const EStaticContactAnswer Answer)
+    { ReportStaticContact(CurrentHit, Answer, bBlockedByOthers, HasToApplyRestForce()); };
+#else
+    const auto Report = [](EStaticContactAnswer) {};
+#endif
+    if (TryResolveExactFaceImpact()) { Report(EStaticContactAnswer::ExactFace); return; }
+    if (TryResolveExactPlanarImpact()) { Report(EStaticContactAnswer::ExactPlanar); return; }
+    if (TryResolveCurvedImpact()) { Report(EStaticContactAnswer::Curved); return; }
+    Report(CurrentHit.Component.IsValid() ? EStaticContactAnswer::General : EStaticContactAnswer::None);
 
 	RegisterCurrentHitAsConstraint();
 
@@ -5099,9 +5201,9 @@ bool UBoxSubBody::CanInitializeRepeatedContact(const SHitResult& Hit) const
 }
 
 static Speed::Analytic::FWorldHit SweepExactBoxManifoldWitness(const Speed::IStaticCollisionWorld& World,
-    const Speed::Analytic::FWorldQuery& Probe,const SHitResult& Seed)
+    const Speed::Analytic::FWorldQuery& Probe,const SHitResult& Seed,double Roundoff)
 {
-    auto Witness=World.SweepSingle(Probe);
+    auto Witness=SweepCoplanarSupport(World,Probe,Seed.ImpactPoint,Seed.ImpactNormal,Seed.MaterialId,Roundoff);
     if(Witness.bHit)return Witness;
     const auto Prepared=World.GetPreparedQueryService();
     const auto Snapshot=World.GetPreparedSnapshot();
@@ -5160,7 +5262,7 @@ bool UBoxSubBody::TryGetStaticContactAcceleration(FVector& Linear, FVector& Angu
         if (VN > SpeedRoundoff) continue; // A separating vertex cannot pull the body back.
         if (Count == 4) return false;
         Probe.Start = P + N * 0.01; Probe.End = P - N * 0.01;
-        const auto Witness = SweepExactBoxManifoldWitness(*World,Probe,CurrentHit);
+        const auto Witness = SweepExactBoxManifoldWitness(*World,Probe,CurrentHit,Roundoff);
         if (!Witness.bHit || Witness.bStartPenetrating || Witness.bSurfaceNormalMayVary ||
             Witness.GeometricErrorBoundCm != 0 || Witness.SurfaceFeatureKind != Speed::EContactFeatureKind::Face ||
             !Witness.Normal.Equals(N, 32 * DBL_EPSILON)) return false;
@@ -5514,7 +5616,7 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
         const double Span = FMath::Abs(Gaps[Corner]) + 0.01;
         Probe.Start = Vertices[Corner] + Span * N;
         Probe.End = Vertices[Corner] - Span * N;
-        const auto Witness = SweepExactBoxManifoldWitness(*World,Probe,CurrentHit);
+        const auto Witness = SweepExactBoxManifoldWitness(*World,Probe,CurrentHit,Roundoff);
         if (!Witness.bHit || Witness.bStartPenetrating || Witness.bSurfaceNormalMayVary ||
             Witness.GeometricErrorBoundCm != 0 || Witness.SurfaceFeatureKind != Speed::EContactFeatureKind::Face ||
             !Witness.Normal.Equals(N, 32 * DBL_EPSILON)) return false;
@@ -5573,7 +5675,7 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
             const double Span = FMath::Abs(Gaps[Corner]) + 0.01;
             Probe.Start = Vertices[Corner] + Span * N;
             Probe.End = Vertices[Corner] - Span * N;
-            const auto Witness = SweepExactBoxManifoldWitness(*World, Probe, CurrentHit);
+            const auto Witness = SweepExactBoxManifoldWitness(*World, Probe, CurrentHit, Roundoff);
             if (!Witness.bHit || Witness.bStartPenetrating || Witness.bSurfaceNormalMayVary ||
                 Witness.GeometricErrorBoundCm != 0 || Witness.SurfaceFeatureKind != Speed::EContactFeatureKind::Face ||
                 !Witness.Normal.Equals(N, 32 * DBL_EPSILON))
