@@ -17,8 +17,10 @@ the speed and spin at the end of the squeeze are used.
   (0.016 s) is the half period of the spring of one corner.
 - A corner that hits alone keeps the restitution of the box. The more evenly the corners share the
   push, the less the box keeps, down to `WallSqueezeFaceBounce` (0.05).
-- Friction acts along the slide of the whole box before the hit. It fades when that slide is slower
-  than `WallSqueezeSlideFade` (100 cm/s), because the direction then means little.
+- Friction follows the slip of each corner. It is whole up and down the wall. Sideways it grows with the slide of the
+  whole box before the hit: `r*r / (1 + r*r)`, where `r` is that slide over `WallSqueezeSlideFade` (0.4) times the
+  speed into the wall. A frontal hit turns the box left or right for a tiny change of attitude, and a whole friction
+  sideways would follow that choice.
 - The spin above the limit of the owner fades with a time of 1/120 s. The owner then applies its own limit.
   That limit is the one from one step to the next, `GetPhysKeptAngularSpeed`. An owner that lets its body turn faster
   within a step must override it, or the squeeze runs with the higher limit.
@@ -42,13 +44,14 @@ A box held by another part that does not move, or that does not touch with a cor
 
 ## Tests
 
-`IAmSpeed.PhysicalLaws.NormalResponse.PlanarSqueeze` compares seven hits with a separate calculation, and
-checks symmetry and neighbouring attitudes from 500 to 2300 cm/s, up to 45 degrees from the wall's normal.
+`IAmSpeed.PhysicalLaws.NormalResponse.PlanarSqueeze` compares eight hits with a separate calculation, and
+checks symmetry and neighbouring attitudes from 500 to 2300 cm/s, up to 45 degrees from the wall's normal, and
+neighbouring slides up to 600 cm/s.
 
 ## Known gaps
 
-- With almost no slide, a small change of the slide before a very fast hit still changes the direction of
-  the friction: up to about 160 cm/s for 10 cm/s at 1800 cm/s in the separate calculation.
+- Between 15 and 20 degrees, a second corner can come back to the wall slowly, after the squeeze. That slow contact keeps
+  the usual answer, and a quarter of a degree then still changes the speed by up to 86 cm/s in the separate calculation.
 - A box close to a post touches it between two corners and keeps the older answer.
 - Between about 5 and 20 degrees, the push of the second corner comes with the first one, up to 0.09 s early.
 - The squeeze ignores the forces that act on the box meanwhile.

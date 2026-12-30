@@ -6488,8 +6488,8 @@ static TAutoConsoleVariable<float> CVarIAmSpeedBoxWallSqueezeFaceBounce(
     TEXT("Share of its speed that a box keeps when a whole face hits the wall during WallSqueeze. One corner alone keeps the restitution of the box. Must match on every simulating peer."),
     ECVF_Default);
 static TAutoConsoleVariable<float> CVarIAmSpeedBoxWallSqueezeSlideFade(
-    TEXT("p.IAmSpeed.Box.WallSqueezeSlideFade"), 100.f,
-    TEXT("cm/s. During WallSqueeze, friction fades when the box slides along the wall more slowly than this before the hit. Must match on every simulating peer."),
+    TEXT("p.IAmSpeed.Box.WallSqueezeSlideFade"), 0.4f,
+    TEXT("During WallSqueeze, friction is whole up and down the wall. Sideways, half of it acts when the box slides at this share of its speed into the wall. Must match on every simulating peer."),
     ECVF_Default);
 
 void UBoxSubBody::MeasureFlatWall(const Speed::IStaticCollisionWorld& World, const FVector& OnFace, const FVector& N, const double MaxReach,
@@ -6592,6 +6592,7 @@ bool UBoxSubBody::TryResolveWallSqueeze(const float& Delta, const float& SimTime
     if (Share <= 0.) return false;
 
     Input.N = N;
+    Input.Up = (FVector::UpVector - N.Z * N).GetSafeNormal(); // a wall: the share above is zero long before N is vertical
     Input.FaceOffset = Nearest + FVector::DotProduct(CurrentHit.ImpactPoint - State.Location, N); // the nearest corner touches exactly
     Input.V = State.Velocity;
     Input.W = State.AngularVelocity;

@@ -24,9 +24,10 @@ Speed::FPlanarSqueezeInput MakeHit(const FQuat& Q, const FVector& V)
 		Lead = FMath::Max(Lead, In.Corners[I].X);
 	}
 	In.N = FVector(-1, 0, 0);
+	In.Up = FVector(0, 0, 1);
 	In.FaceOffset = -Lead;
 	In.V = V;
-	In.Bounce = 0.3; In.FaceBounce = 0.05; In.Friction = 0.3; In.Seconds = 0.016; In.SlideFade = 100; In.SpinLimit = 5.5; In.SpinSeconds = 1. / 120.;
+	In.Bounce = 0.3; In.FaceBounce = 0.05; In.Friction = 0.3; In.Seconds = 0.016; In.SlideFade = 0.4; In.SpinLimit = 5.5; In.SpinSeconds = 1. / 120.;
 	return In;
 }
 FQuat Yaw(const double Degrees) { return FQuat(FVector(0, 0, 1), FMath::DegreesToRadians(Degrees)); }
@@ -40,14 +41,16 @@ bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 	// Values of a separate calculation, written in another language from the same law.
 	struct FReference { FQuat Q; FVector V, AfterV, AfterW; };
 	const FReference References[] = {
-		{ FQuat(0, 0, 0.0021816598343367697, 0.99999762017735183), FVector(500, 0, -35), FVector(-30.0808072, 0, -87.2121021), FVector(-0.0115497757, -1.2520925, -0.0588337474) },
-		{ FQuat(0, 0, 0.010908091494182374, 0.99994050500014975), FVector(1800, 0, -35), FVector(-95.4112728, 0, -230.660628), FVector(0.363515303, -3.46939342, -0.363978751) },
-		{ FQuat(-0.0018260116073394788, 0.069732569942780001, 0.026113182577443994, 0.99722220997451816), FVector(1800, 600, -35), FVector(-162.243494, 392.30576, -22.8845026), FVector(-0.00915702384, -5.39204741, -1.08717303) },
-		{ FQuat(0, 0, 0, 1), FVector(2300, 0, 0), FVector(-105.246817, 0, 0), FVector(0, -5.50021834, 0) },
+		{ FQuat(0, 0, 0.0021816598343367697, 0.99999762017735183), FVector(500, 0, -35), FVector(-29.3613535, 0, -90.7082704), FVector(0.00135589205, -1.29629782, -0.0585543518) },
+		{ FQuat(0, 0, 0.010908091494182374, 0.99994050500014975), FVector(1800, 0, -35), FVector(-92.9068407, 0, -271.688926), FVector(0.027522096, -3.88433506, -0.467479375) },
+		{ FQuat(-0.0018260116073394788, 0.069732569942780001, 0.026113182577443994, 0.99722220997451816), FVector(1800, 600, -35), FVector(-72.5586376, 531.601206, -478.049968), FVector(-0.192640183, -5.43324, -0.833119163) },
+		{ FQuat(0, 0, 0, 1), FVector(2300, 0, 0), FVector(-114.668126, 0, -320.596307), FVector(0, -4.58269062, 0) },
 		// Here one corner leaves the wall before the next one comes.
-		{ FQuat(0, 0, 0.078459095727844944, 0.99691733373312796), FVector(500, 0, -35), FVector(-100.618183, 0, -75.1458724), FVector(0.272409792, -0.942545185, -0.362803179) },
-		{ FQuat(0, 0, 0.10452846326765347, 0.99452189536827329), FVector(1000, 0, -35), FVector(-100.237857, 0, -108.215671), FVector(0.364914679, -1.37207454, -0.24454782) },
-		{ FQuat(0, 0, 0.15643446504023087, 0.98768834059513777), FVector(1800, 0, -35), FVector(-107.349474, 0, -181.770201), FVector(0.807837385, -2.28629156, -1.9375977) } };
+		{ FQuat(0, 0, 0.078459095727844944, 0.99691733373312796), FVector(500, 0, -35), FVector(-100.195192, 0, -76.2389234), FVector(0.249486105, -0.947904484, -0.3533849) },
+		{ FQuat(0, 0, 0.10452846326765347, 0.99452189536827329), FVector(1000, 0, -35), FVector(-99.4010568, 0, -109.370906), FVector(0.29210974, -1.39651313, -0.244618234) },
+		{ FQuat(0, 0, 0.15643446504023087, 0.98768834059513777), FVector(1800, 0, -35), FVector(-103.86229, 0, -182.545384), FVector(0.566116659, -2.27547362, -1.9660719) },
+		// A long slide: the friction across acts too.
+		{ FQuat(-0.034072239281146978, 0.0075536335929234045, -0.21630776477329444, 0.97570127397103124), FVector(1000, -900, 150), FVector(2.5349447, -777.78824, 5.95925619), FVector(-1.38948507, -0.343249171, 5.3106855) } };
 	for (const FReference& R : References)
 	{
 		const auto Answer = Speed::SolvePlanarSqueeze(MakeHit(R.Q, R.V));
@@ -72,12 +75,29 @@ bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 			Previous = D;
 		}
 	}
+	// Along the wall, before the hit: 10 cm/s more hardly count.
+	for (const double Speed : { 500., 1000., 1800., 2300. }) for (const bool bFall : { true, false })
+	{
+		FVector Previous;
+		for (int32 I = -60; I <= 60; ++I)
+		{
+			const FVector Before(Speed, bFall ? 0 : I * 10., bFall ? I * 10. : -35);
+			const auto Answer = Speed::SolvePlanarSqueeze(MakeHit(Yaw(1.25), Before));
+			TestTrue(TEXT("every slide has an answer"), Answer.bSolved);
+			const FVector After = Before + Answer.DeltaVelocity;
+			if (I > -60) TestTrue(FString::Printf(TEXT("%.0f cm/s into the wall, %s from %d to %d: the speed changes by %.1f cm/s, at most 50"), Speed, bFall ? TEXT("up") : TEXT("side"), (I - 1) * 10, I * 10, (After - Previous).Size()), (After - Previous).Size() <= 50);
+			Previous = After;
+		}
+	}
 	auto Bad = MakeHit(FQuat::Identity, FVector(500, 0, 0));
 	Bad.InvMass = 0;
 	TestFalse(TEXT("a box without mass is refused"), Speed::SolvePlanarSqueeze(Bad).bSolved);
 	Bad = MakeHit(FQuat::Identity, FVector(500, 0, 0));
 	Bad.N = FVector::ZeroVector;
 	TestFalse(TEXT("a face without a normal is refused"), Speed::SolvePlanarSqueeze(Bad).bSolved);
+	Bad = MakeHit(FQuat::Identity, FVector(500, 0, 0));
+	Bad.Up = FVector(1, 0, 0);
+	TestFalse(TEXT("a line that leaves the face is refused"), Speed::SolvePlanarSqueeze(Bad).bSolved);
 	const auto Leaving = Speed::SolvePlanarSqueeze(MakeHit(FQuat::Identity, FVector(-500, 0, 0)));
 	TestFalse(TEXT("a box that leaves gets no answer"), Leaving.bSolved);
 	return true;
