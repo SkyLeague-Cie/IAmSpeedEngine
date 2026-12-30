@@ -39,6 +39,13 @@ inline double FadeStep(const double Value)
     const double T = FMath::Clamp(Value, 0.0, 1.0);
     return T * T * (3.0 - 2.0 * T);
 }
+// Distance between a sharp box and the same box with edges rounded by Radius, along a contact normal: 0 on a flat face,
+// Radius * (sqrt(2) - 1) in the middle of an edge, Radius * (sqrt(3) - 1) on a corner.
+inline double RoundedEdgeLoss(const FVector& Normal, const FQuat& BoxRotation, const double Radius)
+{
+    const FVector Local = BoxRotation.UnrotateVector(Normal).GetAbs();
+    return Radius * FMath::Max(0.0, Local.X + Local.Y + Local.Z - 1.0);
+}
 // Share of a contact that faces the roof of a hitbox: 1 within 20 degrees of its normal, 0 from 35 degrees.
 inline double RoofShare(const FVector& Normal, const FVector& BoxUp)
 {

@@ -61,6 +61,17 @@ static TAutoConsoleVariable<int32> CVarCarBallContactGapRoofOnly(
     TEXT("1: CarBallContactGapCm acts in full within 20 degrees of the hitbox roof normal and fades to 0 at 35 degrees. 2: as 1, and fades to 0 while the car rises along its up axis at 100 to 280 cm/s (jump). 0 (default): on every face. Startup-only."),
     ECVF_ReadOnly);
 
+static TAutoConsoleVariable<float> CVarCarBallContactGapEdgeRounding(
+    TEXT("p.IAmSpeed.Collision.CarBallContactGapEdgeRounding"), 0.0f,
+    TEXT("Radius in cm of the edges of the hitbox where CarBallContactGapCm is measured: past an edge the ball comes closer to the sharp box before it touches, as with a box whose edges are rounded. Nothing changes on a flat face. 0 (default): sharp edges. Startup-only."),
+    ECVF_ReadOnly);
+
+static float RoundedGap(const float Gap, const FVector& Normal, const FQuat& BoxRotation)
+{
+    const float Rounding = FMath::Clamp(CVarCarBallContactGapEdgeRounding.GetValueOnAnyThread(), 0.0f, 5.0f);
+    return Rounding > 0.0f ? FMath::Max(0.0f, Gap - float(Speed::CarBallContact::RoundedEdgeLoss(Normal, BoxRotation, Rounding))) : Gap;
+}
+
 float Speed::CarBallContact::ContactGapCm(const SSphere& Sphere, const SBox& Box, const ISpeedComponent* BoxOwner, const bool bKeepLeaving)
 {
     // Both flags are set only by the ball and by a car hitbox.
@@ -73,6 +84,8 @@ float Speed::CarBallContact::ContactGapCm(const SSphere& Sphere, const SBox& Box
     const FVector Normal = (Sphere.Center - Surface).GetSafeNormal();
     const int32 RoofOnly = CVarCarBallContactGapRoofOnly.GetValueOnAnyThread();
     const FVector Up = Box.Rot.GetUpVector();
+    Gap = RoundedGap(Gap, Normal, Box.Rot);
+    if (Gap <= 0.0f) return 0.0f;
     if (RoofOnly != 0)
     {
         Gap *= float(RoofShare(Normal, Up));
@@ -1359,6 +1372,10 @@ void USphereSubBody::HandleMicroOscillation(const SHitResult* Resolved)
     float ContactRadius = GetRadius();
     const UBoxSubBody* GapBox = bWorldStaticHit ? nullptr : Cast<UBoxSubBody>(Hit.SubBody.Get());
     float Gap = CVarCarBallContactGapCm.GetValueOnAnyThread();
+    if (Gap > 0.0f && GapBox)
+    {
+        Gap = RoundedGap(Gap, Hit.ImpactNormal, GapBox->MakeBox().Rot);
+    }
     // A face without gap keeps the exact radius.
     if (Gap > 0.0f && GapBox && CVarCarBallContactGapRoofOnly.GetValueOnAnyThread() != 0)
     {
