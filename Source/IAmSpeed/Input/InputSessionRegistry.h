@@ -40,8 +40,10 @@ struct FBoundaryCommandDescriptor
     FSessionDescriptor Binding;
 };
 enum class EBoundaryStatus : std::uint8_t { Pending, WaitingForBaseline, Applied, Rejected, TerminalFailure };
-// Only an explicit optimistic-version conflict is eligible for controller retry.
-enum class EBoundaryRejectionReason : std::uint8_t { Unspecified, RegistryVersionMismatch };
+// Only these two reasons allow a retry. AnotherSessionWaiting: a different
+// session was still waiting for its baseline when this command was serviced.
+// The wait can end in the same service, so the registry alone may not show it.
+enum class EBoundaryRejectionReason : std::uint8_t { Unspecified, RegistryVersionMismatch, AnotherSessionWaiting };
 enum class ESessionPhase : std::uint8_t { Active, Paused, WaitingBaseline, CancelPending, Retired };
 struct FSessionOutcome { std::uint64_t Session = 0, Epoch = 0; ESessionPhase Phase = ESessionPhase::Active; };
 // Worker-captured receipt metadata only; never part of command identity,
@@ -530,7 +532,13 @@ private:
                 const bool Supersedes = Op == EBoundaryOperation::PauseAll || Op == EBoundaryOperation::RetireAll
                     || (Op == EBoundaryOperation::Detach && R.Command.Session == Commands->Records.at(*Waiting).Command.Session
                         && R.Command.Epoch == Commands->Records.at(*Waiting).Command.Epoch);
-                if (!Supersedes) { R.Receipt.Status = EBoundaryStatus::Rejected; ReleaseRejectedBindJournal(R); continue; }
+                if (!Supersedes)
+                {
+                    R.Receipt.Status = EBoundaryStatus::Rejected;
+                    if (R.Command.Session != Commands->Records.at(*Waiting).Command.Session)
+                        R.Receipt.RejectionReason = EBoundaryRejectionReason::AnotherSessionWaiting;
+                    ReleaseRejectedBindJournal(R); continue;
+                }
                 auto& Old = Commands->Records.at(*Waiting); Old.Receipt.Status = EBoundaryStatus::Rejected;
                 Outcomes(Old); Waiting.reset();
             }

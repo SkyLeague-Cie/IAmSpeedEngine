@@ -13,6 +13,8 @@
 #include "IAmSpeed/World/Simulation/CanonicalFrameContext.h"
 #include "IAmSpeed/World/Simulation/CcdPoseAudit.h"
 #include "IAmSpeed/World/Analytic/StaticWorldQueryAudit.h"
+#include "IAmSpeed/World/Analytic/SpeedAnalyticCollisionAsset.h"
+#include "IAmSpeed/World/Analytic/SpeedAnalyticSourceComponent.h"
 #include "Components/BoxComponent.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
@@ -22,6 +24,7 @@
 #include "Misc/ScopeExit.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Math/QuatRotationTranslationMatrix.h"
 
 namespace
@@ -395,6 +398,297 @@ bool FIAmSpeedSphereOwnChannelTest::RunTest(const FString&)
 		}
 		else TestTrue(FString::Printf(TEXT("%s stays blocked"), Case.Name), Lowest > Radius - .1);
 	}
+	return !HasAnyErrors();
+}
+
+// A road imported from a mesh is a floor cut into many triangles. The cuts are
+// not physical: a box must fall, settle and slide as it does on one large face.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedBoxCutFloorTest,
+	"IAmSpeed.PhysicalLaws.BoxEquilibrium.CutFloor",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIAmSpeedBoxCutFloorTest::RunTest(const FString&)
+{
+	IConsoleVariable* Backend = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.StaticCollision.Backend"));
+	IConsoleVariable* Rest = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.Collision.ExactBoxRestingSupport"));
+	if (!TestNotNull(TEXT("static collision backend exists"), Backend) || !TestNotNull(TEXT("exact support switch exists"), Rest)) return false;
+	IConsoleVariable* Neighbours = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.Collision.CoplanarFaceSupport"));
+	if (!TestNotNull(TEXT("neighbouring face switch exists"), Neighbours)) return false;
+	const int32 OldBackend = Backend->GetInt(), OldRest = Rest->GetInt(), OldNeighbours = Neighbours->GetInt();
+	TestEqual(TEXT("the engine keeps the former rule by default"), FCString::Atoi(*Neighbours->GetDefaultValue()), 0);
+	Backend->Set(2, ECVF_SetByCode);
+	Rest->Set(1, ECVF_SetByCode);
+	Neighbours->Set(1, ECVF_SetByCode);
+	ON_SCOPE_EXIT { Backend->Set(OldBackend, ECVF_SetByCode); Rest->Set(OldRest, ECVF_SetByCode); Neighbours->Set(OldNeighbours, ECVF_SetByCode); };
+	const UWorld::InitializationValues WorldOptions = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).RequiresHitProxies(false).CreateNavigation(false)
+		.CreateAISystem(false).ShouldSimulatePhysics(false).SetTransactional(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr,
+		true, ERHIFeatureLevel::Num, &WorldOptions);
+	if (!TestNotNull(TEXT("canonical test world can be created"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+	USpeedWorldSubsystem* Bridge = World->GetSubsystem<USpeedWorldSubsystem>();
+	if (!TestNotNull(TEXT("canonical test world owns its runtime bridge"), Bridge)) return false;
+	for (const uint64 Source : { uint64(1), uint64(2) })
+	{
+		AActor* FloorActor = World->SpawnActor<AActor>();
+		UBoxComponent* Floor = NewObject<UBoxComponent>(FloorActor);
+		FloorActor->AddInstanceComponent(Floor);
+		Floor->SetMobility(EComponentMobility::Static);
+		Floor->SetCollisionObjectType(ECC_WorldStatic);
+		Floor->SetCollisionResponseToAllChannels(ECR_Block);
+		Bridge->AnalyticSourceComponents.Add(Source, Floor);
+	}
+
+	// Step: one large face on each side of X = 0, the second one 30 cm lower.
+	enum class EFloor { Whole, Cut, CutInTwoSources, Step };
+	const auto MakeFloor = [&](const EFloor Kind)
+	{
+		auto Data = MakeShared<Speed::Analytic::FAnalyticWorldData>();
+		uint64 Id = 100;
+		const auto Add = [&](const uint64 Source, const double Z, const FVector2d& Half, const TArray<FVector2d>& Corners)
+		{
+			Speed::Analytic::FBoundedPlane Plane;
+			Plane.SourceId = Source;
+			Plane.SurfaceId = Plane.FeatureId = Plane.PrimitiveId = ++Id;
+			Plane.Origin = FVector3d(0, 0, Z);
+			Plane.HalfExtents = Half;
+			Plane.DomainVertices = Corners;
+			Plane.BlockingChannels = MAX_uint64;
+			Plane.bAuthorityEligible = true;
+			Data->Planes.Add(Plane);
+		};
+		if (Kind == EFloor::Whole) Add(1, 0, FVector2d(1500, 1500), {});
+		else if (Kind == EFloor::Step)
+		{
+			Add(1, 0, FVector2d(1500, 1500), { FVector2d(-1500, -1500), FVector2d(0, -1500), FVector2d(0, 1500), FVector2d(-1500, 1500) });
+			Add(1, -30, FVector2d(1500, 1500), { FVector2d(0, -1500), FVector2d(1500, -1500), FVector2d(1500, 1500), FVector2d(0, 1500) });
+		}
+		else for (int32 X = -15; X < 15; ++X)
+		for (int32 Y = -5; Y < 5; ++Y)
+		{
+			const FVector2d A(X * 100, Y * 100), B = A + FVector2d(100, 0), C = A + FVector2d(100, 100), D = A + FVector2d(0, 100);
+			const FVector2d Half(1500, 500);
+			Add(1, 0, Half, { A, B, C });
+			Add(Kind == EFloor::CutInTwoSources ? 2 : 1, 0, Half, { A, C, D });
+		}
+		if (!TestTrue(TEXT("test floor validates"), Data->FinalizeAndValidate())) return false;
+		Bridge->AnalyticWorldData = Data;
+		Bridge->SimulationWorld.SetStaticCollisionWorld(MakeUnique<Speed::FAnalyticStaticCollisionWorld>(*Data));
+		return true;
+	};
+	struct FRun { SKinematic End; int32 StableFrames = 0; double Clearance = 0; };
+	const auto Run = [&](const FVector2D& XY, const FRotator& Tilt, const FVector& Velocity, const FVector& Spin)
+	{
+		AActor* Actor = World->SpawnActor<AActor>();
+		FBoxLawBody Body(*Actor);
+		Body.State.Rotation = Tilt.Quaternion() * FRotator(0, 0, 180).Quaternion();
+		const FVector E = Body.Config.BoxExtent;
+		const FQuat Q = Body.State.Rotation;
+		Body.State.Location = FVector(XY.X, XY.Y, 30 + FMath::Abs(Q.GetAxisX().Z) * E.X +
+			FMath::Abs(Q.GetAxisY().Z) * E.Y + FMath::Abs(Q.GetAxisZ().Z) * E.Z);
+		Body.State.Velocity = Velocity;
+		Body.State.AngularVelocity = Spin;
+		Body.PreviousRotation = Body.State.Rotation;
+		Body.UpdateSubBodiesKinematics();
+		Bridge->AddComponent(Body);
+		ON_SCOPE_EXIT { Bridge->RemoveComponent(Body); Actor->Destroy(); };
+		FRun Result;
+		for (int32 Frame = 0; Frame < 1200; ++Frame)
+		{
+			const FCanonicalFrameContext Context(Frame);
+			Bridge->PrepareCanonicalFrame(Context);
+			Bridge->Step(Context.PhysicalDeltaTime, Context.SimTime, Frame);
+			Speed::FBoxRestingSupport Support;
+			const bool bRests = Body.Box->EvaluateStaticRestingSupport(*Bridge->GetStaticCollisionWorld(), Body.GetNominalGravityAcceleration(), Support) &&
+				Body.State.Velocity.IsZero() && Body.State.AngularVelocity.IsZero();
+			Result.StableFrames = bRests ? Result.StableFrames + 1 : 0;
+		}
+		Result.End = Body.State;
+		Result.Clearance = Body.MinimumClearance;
+		return Result;
+	};
+	struct FDrop { const TCHAR* Name; FVector2D XY; FRotator Tilt; FVector Velocity; FVector Spin; };
+	const FDrop Drops[] = {
+		{ TEXT("flat fall on the roof"), FVector2D(7, 11), FRotator(0, 25, 0), FVector::ZeroVector, FVector::ZeroVector },
+		{ TEXT("roof rolled by 20 degrees"), FVector2D(7, 11), FRotator(0, 25, 20), FVector::ZeroVector, FVector::ZeroVector },
+		{ TEXT("roof pitched by 15 degrees with spin"), FVector2D(-31, 48), FRotator(15, 70, 0), FVector::ZeroVector, FVector(0, 1, 0) },
+		{ TEXT("sliding roof"), FVector2D(-600, 11), FRotator(0, 10, 8), FVector(500, 0, 0), FVector::ZeroVector } };
+	TArray<FRun> Whole;
+	if (!MakeFloor(EFloor::Whole)) return false;
+	for (const FDrop& Drop : Drops)
+	{
+		Whole.Add(Run(Drop.XY, Drop.Tilt, Drop.Velocity, Drop.Spin));
+		TestTrue(FString::Printf(TEXT("%s: rests on one large face"), Drop.Name), Whole.Last().StableFrames >= 120);
+	}
+	// The switch changes nothing on one large face, and the former rule does
+	// lose the rest on the cut one: this is the defect being corrected.
+	Neighbours->Set(0, ECVF_SetByCode);
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(Drops); ++Index)
+	{
+		const FDrop& Drop = Drops[Index];
+		const FRun Old = Run(Drop.XY, Drop.Tilt, Drop.Velocity, Drop.Spin);
+		TestTrue(FString::Printf(TEXT("%s: one large face gives the same bits with both rules"), Drop.Name),
+			Old.End.Location == Whole[Index].End.Location && Old.End.Rotation == Whole[Index].End.Rotation &&
+			Old.StableFrames == Whole[Index].StableFrames && Old.Clearance == Whole[Index].Clearance);
+	}
+	if (!MakeFloor(EFloor::Cut)) return false;
+	// The former rule can touch the same corner until the iteration budget ends.
+	AddExpectedError(TEXT("SpeedSolverIteration"), EAutomationExpectedErrorFlags::Contains, -1);
+	int32 Lost = 0;
+	for (const FDrop& Drop : Drops)
+	{
+		const FRun Old = Run(Drop.XY, Drop.Tilt, Drop.Velocity, Drop.Spin);
+		AddInfo(FString::Printf(TEXT("[CutFloor] former rule, %s stable=%d clearance=%.9g"), Drop.Name, Old.StableFrames, Old.Clearance));
+		Lost += Old.StableFrames < 120;
+	}
+	TestTrue(TEXT("the former rule loses the rest on a cut floor"), Lost > 0);
+	AddInfo(TEXT("[CutFloor] end of the runs with the former rule"));
+	Neighbours->Set(1, ECVF_SetByCode);
+	for (const EFloor Kind : { EFloor::Cut, EFloor::CutInTwoSources })
+	{
+		if (!MakeFloor(Kind)) return false;
+		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Drops); ++Index)
+		{
+			const FDrop& Drop = Drops[Index];
+			const FString Label = FString::Printf(TEXT("%s, floor %d"), Drop.Name, int32(Kind));
+			const FRun Cut = Run(Drop.XY, Drop.Tilt, Drop.Velocity, Drop.Spin);
+			const double Distance = FVector::Distance(Cut.End.Location, Whole[Index].End.Location);
+			const double Angle = FMath::RadiansToDegrees(Cut.End.Rotation.AngularDistance(Whole[Index].End.Rotation));
+			AddInfo(FString::Printf(TEXT("[CutFloor] %s stable=%d whole=%d clearance=%.9g distance=%.9g angle=%.9g"),
+				*Label, Cut.StableFrames, Whole[Index].StableFrames, Cut.Clearance, Distance, Angle));
+			TestTrue(Label + TEXT(": rests for at least one second"), Cut.StableFrames >= 120);
+			// A sliding box needs one face under its whole path for the exact
+			// answer. Across the cuts it keeps the general one: a known limit.
+			const bool bSlides = !Drop.Velocity.IsZero();
+			TestTrue(Label + TEXT(": does not enter the floor"), Cut.Clearance > (bSlides ? -.1 : -.01));
+			TestTrue(Label + TEXT(": ends where it does on one large face"),
+				Distance <= (bSlides ? 3. : .01) && Angle <= (bSlides ? .5 : .01));
+		}
+	}
+	// Faces at another height are another floor: they must not hold the box.
+	if (!MakeFloor(EFloor::Step)) return false;
+	const auto DropOnStep = [&] { return Run(FVector2D(20, 11), FRotator::ZeroRotator, FVector::ZeroVector, FVector::ZeroVector); };
+	const FRun Step = DropOnStep();
+	Neighbours->Set(0, ECVF_SetByCode);
+	const FRun OldStep = DropOnStep();
+	AddInfo(FString::Printf(TEXT("[CutFloor] step stable=%d end=%s former=%s"), Step.StableFrames,
+		*Step.End.Location.ToString(), *OldStep.End.Location.ToString()));
+	TestTrue(TEXT("a step gives the same bits with both rules"),
+		Step.End.Location == OldStep.End.Location && Step.End.Rotation == OldStep.End.Rotation &&
+		Step.StableFrames == OldStep.StableFrames && Step.Clearance == OldStep.Clearance);
+	return !HasAnyErrors();
+}
+
+// Surfaces built at run time can declare a source id without any component. A
+// box must still answer them as it answers a floor that has one.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedBoxUnownedSourceTest,
+	"IAmSpeed.PhysicalLaws.BoxEquilibrium.UnownedSource",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIAmSpeedBoxUnownedSourceTest::RunTest(const FString&)
+{
+	IConsoleVariable* Backend = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.StaticCollision.Backend"));
+	IConsoleVariable* Rest = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.Collision.ExactBoxRestingSupport"));
+	IConsoleVariable* Bind = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.AnalyticWorld.BindUnownedSources"));
+	if (!TestNotNull(TEXT("static collision backend exists"), Backend) || !TestNotNull(TEXT("exact support switch exists"), Rest) ||
+		!TestNotNull(TEXT("source binding switch exists"), Bind)) return false;
+	const int32 OldBackend = Backend->GetInt(), OldRest = Rest->GetInt(), OldBind = Bind->GetInt();
+	TestEqual(TEXT("the engine leaves these sources unbound by default"), FCString::Atoi(*Bind->GetDefaultValue()), 0);
+	Backend->Set(2, ECVF_SetByCode);
+	Rest->Set(1, ECVF_SetByCode);
+	ON_SCOPE_EXIT { Backend->Set(OldBackend, ECVF_SetByCode); Rest->Set(OldRest, ECVF_SetByCode); Bind->Set(OldBind, ECVF_SetByCode); };
+	AddExpectedError(TEXT("SpeedSolverIteration"), EAutomationExpectedErrorFlags::Contains, -1);
+
+	constexpr uint64 SourceId = 71;
+	enum class EContact { Unbound, Shared, Own };
+	struct FRun { bool bRan = false; SKinematic End; int32 StableFrames = 0; double Clearance = 0; };
+	const auto Run = [&](const EContact Kind)
+	{
+		FRun Result;
+		Bind->Set(Kind == EContact::Shared ? 1 : 0, ECVF_SetByCode);
+		const UWorld::InitializationValues WorldOptions = UWorld::InitializationValues().AllowAudioPlayback(false)
+			.CreatePhysicsScene(true).RequiresHitProxies(false).CreateNavigation(false)
+			.CreateAISystem(false).ShouldSimulatePhysics(false).SetTransactional(false);
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr,
+			true, ERHIFeatureLevel::Num, &WorldOptions);
+		if (!TestNotNull(TEXT("canonical test world can be created"), World)) return Result;
+		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+		ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+		USpeedWorldSubsystem* Bridge = World->GetSubsystem<USpeedWorldSubsystem>();
+		if (!TestNotNull(TEXT("canonical test world owns its runtime bridge"), Bridge)) return Result;
+
+		// The declaration of a floor built at run time: no mesh, no contact path.
+		TStrongObjectPtr<USpeedAnalyticCollisionAsset> Asset(NewObject<USpeedAnalyticCollisionAsset>());
+		Asset->SourceHash = 73;
+		FSpeedAnalyticBoundedPlaneRecord Plane;
+		Plane.SourceId = SourceId;
+		Plane.SurfaceId = 79; Plane.FeatureId = 83; Plane.PrimitiveId = 89;
+		Plane.HalfExtents = FVector2D(1500, 1500);
+		Plane.BlockingChannels = MAX_uint64;
+		Plane.bAuthorityEligible = true;
+		Asset->BoundedPlanes = { Plane };
+		AActor* FloorActor = World->SpawnActor<AActor>();
+		auto* Source = NewObject<USpeedAnalyticSourceComponent>(FloorActor);
+		Source->bIncludeOwnedStaticMeshes = false;
+		Source->AnalyticCollisionAsset = Asset.Get();
+		FloorActor->AddInstanceComponent(Source);
+		Source->RegisterComponent();
+		Bridge->OnWorldBeginPlay(*World);
+		if (!TestNotNull(TEXT("the declared floor is published"), Bridge->GetAnalyticWorldData())) return Result;
+		UPrimitiveComponent* Contact = Bridge->FindAnalyticSourceComponent(SourceId).Get();
+		if (Kind == EContact::Shared)
+		{
+			if (!TestNotNull(TEXT("the source receives a contact"), Contact)) return Result;
+			TestEqual(TEXT("the contact is a static world object"), int32(Contact->GetCollisionObjectType()), int32(ECC_WorldStatic));
+			TestTrue(TEXT("the contact never moves"), Contact->GetMobility() == EComponentMobility::Static);
+		}
+		else TestNull(TEXT("the source has no contact"), Contact);
+		if (Kind == EContact::Own)
+		{
+			UBoxComponent* Floor = NewObject<UBoxComponent>(FloorActor);
+			FloorActor->AddInstanceComponent(Floor);
+			Floor->SetMobility(EComponentMobility::Static);
+			Floor->SetCollisionObjectType(ECC_WorldStatic);
+			Floor->SetCollisionResponseToAllChannels(ECR_Block);
+			Bridge->AnalyticSourceComponents.Add(SourceId, Floor);
+		}
+
+		AActor* Actor = World->SpawnActor<AActor>();
+		FBoxLawBody Body(*Actor);
+		Body.State.Rotation = FRotator(0, 25, 20).Quaternion() * FRotator(0, 0, 180).Quaternion();
+		Body.State.Location = FVector(7, 11, 90);
+		Body.PreviousRotation = Body.State.Rotation;
+		Body.UpdateSubBodiesKinematics();
+		Bridge->AddComponent(Body);
+		ON_SCOPE_EXIT { Bridge->RemoveComponent(Body); Actor->Destroy(); };
+		for (int32 Frame = 0; Frame < 1200; ++Frame)
+		{
+			const FCanonicalFrameContext Context(Frame);
+			Bridge->PrepareCanonicalFrame(Context);
+			Bridge->Step(Context.PhysicalDeltaTime, Context.SimTime, Frame);
+			Speed::FBoxRestingSupport Support;
+			const bool bRests = Body.Box->EvaluateStaticRestingSupport(*Bridge->GetStaticCollisionWorld(), Body.GetNominalGravityAcceleration(), Support) &&
+				Body.State.Velocity.IsZero() && Body.State.AngularVelocity.IsZero();
+			Result.StableFrames = bRests ? Result.StableFrames + 1 : 0;
+		}
+		Result.End = Body.State;
+		Result.Clearance = Body.MinimumClearance;
+		Result.bRan = true;
+		return Result;
+	};
+	const FRun Unbound = Run(EContact::Unbound), Shared = Run(EContact::Shared), Own = Run(EContact::Own);
+	if (!Unbound.bRan || !Shared.bRan || !Own.bRan) return false;
+	for (const auto& [Name, Result] : { TPair<const TCHAR*, const FRun*>(TEXT("unbound"), &Unbound),
+		TPair<const TCHAR*, const FRun*>(TEXT("shared"), &Shared), TPair<const TCHAR*, const FRun*>(TEXT("own"), &Own) })
+		AddInfo(FString::Printf(TEXT("[UnownedSource] contact=%s stable=%d clearance=%.9g end=%s velocity=%s"), Name,
+			Result->StableFrames, Result->Clearance, *Result->End.Location.ToString(), *Result->End.Velocity.ToString()));
+	TestTrue(TEXT("without a contact the box never comes to rest"), Unbound.StableFrames == 0);
+	TestTrue(TEXT("with the shared contact it rests for at least one second"), Shared.StableFrames >= 120);
+	TestTrue(TEXT("the shared contact gives the same bits as a floor with its own component"),
+		Shared.End.Location == Own.End.Location && Shared.End.Rotation == Own.End.Rotation &&
+		Shared.End.Velocity == Own.End.Velocity && Shared.StableFrames == Own.StableFrames && Shared.Clearance == Own.Clearance);
 	return !HasAnyErrors();
 }
 

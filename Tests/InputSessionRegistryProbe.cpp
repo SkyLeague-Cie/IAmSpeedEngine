@@ -609,5 +609,34 @@ int main()
             Check(Published->Version==2 && Published->Bindings.empty(),"applied detach receipt never precedes its registry"); }
         Worker.join(); Check(Serviced.load(),"publication order worker finished");
     }
+    // A command refused because another session waits says so, even when that
+    // wait ends in the same service and the registry already shows it active.
+    for (const bool Bound : {false, true})
+    {
+        auto Queue=std::make_shared<FInputSessionCommands>(); auto J=std::make_shared<FRawAcquisitionJournal>(1,0);
+        FInputSessionRegistry Registry(Queue,42,{{7,J,{}}});
+        auto Player=Command(1,0); Player.Binding=Device();
+        Check(Queue->Submit(Player)==ECommandAdmission::Enqueued && Registry.ServiceBoundary(),"waiting refusal device bound");
+        auto Other=Command(2,1); Other.Binding=Scenario(2);
+        if (Bound)
+        {
+            Check(Queue->Submit(Other)==ECommandAdmission::Enqueued && Registry.ServiceBoundary(),"waiting refusal peer bound");
+            Check(Queue->Submit(Command(3,2,EBoundaryOperation::PauseAll))==ECommandAdmission::Enqueued && Registry.ServiceBoundary(),"waiting refusal peer paused");
+        }
+        const auto Version=Registry.ReadRegistry()->Version;
+        auto Resume=Command(4,Version,EBoundaryOperation::Resume); Resume.Session=1; Resume.Epoch=1; Resume.ResumeGeneration=1;
+        Check(Queue->Submit(Resume)==ECommandAdmission::Enqueued && !Registry.ServiceBoundary(),"waiting refusal device waits");
+        Check(Publish(J,1,false,true),"waiting refusal baseline arrives");
+        auto Refused=Bound?Command(5,Version,EBoundaryOperation::Resume):Command(5,Version);
+        if (Bound) { Refused.Session=2; Refused.Epoch=1; Refused.ResumeGeneration=1; } else Refused.Binding=Scenario(2);
+        Check(Queue->Submit(Refused)==ECommandAdmission::Enqueued && Registry.ServiceBoundary(),"waiting refusal same service completes the wait");
+        const auto View=Registry.ReadRegistry();
+        Check(Queue->Read(4)->Status==EBoundaryStatus::Applied && View->Version==Version
+            && std::none_of(View->Phases.begin(),View->Phases.end(),[](const auto& P){return P.Phase==ESessionPhase::WaitingBaseline;}),"registry no longer shows the wait");
+        Check(Queue->Read(5)->Status==EBoundaryStatus::Rejected
+            && Queue->Read(5)->RejectionReason==EBoundaryRejectionReason::AnotherSessionWaiting,"refusal names the other waiting session");
+        Refused.Id=6; Check(Queue->Submit(Refused)==ECommandAdmission::Enqueued && Registry.ServiceBoundary()
+            && Queue->Read(6)->Status==EBoundaryStatus::Applied,"same request succeeds once retried");
+    }
     std::cout<<"PASS InputSessionRegistryProbe checks="<<Checks<<" native=none gameplay=none\n";
 }

@@ -16,6 +16,33 @@ inline void TurnAtEndOfStepRate(FKinematicState& State, const float StepSeconds)
 }
 
 /**
+ * Takes a constant loss off a velocity that is about to change by Acceleration, on each world axis and towards zero.
+ * An axis never crosses zero: what is slower than the loss of one step stops. Returns the acceleration to use instead.
+ */
+inline FVector AccelerationWithLoss(const FVector& Velocity, const FVector& Acceleration, const double Loss, const double StepSeconds)
+{
+	FVector Result = Acceleration;
+	for (int32 Axis = 0; Axis < 3; ++Axis)
+	{
+		const double End = Velocity[Axis] + Acceleration[Axis] * StepSeconds;
+		Result[Axis] -= FMath::Clamp(End / StepSeconds, -Loss, Loss);
+	}
+	return Result;
+}
+
+/**
+ * The part of a body's speed along Normal that does not move it during a step. The reference rounds positions to 0.01 cm after each
+ * step, so a car that creeps by less than half of that stays where it is, but keeps its speed: its suspension still slows it down.
+ * End is the speed along Normal at the end of the step. Below half of RestSpeed all of it is held, from RestSpeed on nothing is, and
+ * in between the held part shrinks without a jump. Take it off the velocity before the step and give it back after the step.
+ */
+inline double CreepSpeed(const double End, const double RestSpeed)
+{
+	const double Moving = FMath::Clamp(2.0 * FMath::Abs(End) - RestSpeed, 0.0, FMath::Abs(End));
+	return End - (End < 0.0 ? -Moving : Moving);
+}
+
+/**
  * The part of that change which a body turning at the end-of-step rate has not received yet when it meets something,
  * to take off for the response and to give back after it. Without this, a response just before a step boundary reads
  * one angular velocity, and the same response just after it reads the next one.

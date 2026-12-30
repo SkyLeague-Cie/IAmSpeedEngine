@@ -50,6 +50,7 @@
 #include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/SWheelSubBody.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/WorldSettings.h"
 #include "Engine/World.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "EngineUtils.h"
@@ -278,6 +279,13 @@ static TAutoConsoleVariable<float> CVarIAmSpeedAnalyticLandscapeFlatnessToleranc
 	0.001f,
 	TEXT("Maximum full-source height residual accepted by the shadow-only flat Landscape adapter."));
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedBindUnownedSources(
+	TEXT("p.IAmSpeed.AnalyticWorld.BindUnownedSources"),
+	0,
+	TEXT("Read when a world starts. 1: static analytic surfaces whose source has no component share one contact component, ")
+	TEXT("so that a box answers them like any other floor. 0 (default): they keep no component, and a box is stopped by them without any impulse."),
+	ECVF_Default);
+
 static TAutoConsoleVariable<int32> CVarIAmSpeedSkipContactsOfDestroyedBodies(
 	TEXT("p.IAmSpeed.Collision.SkipContactsOfDestroyedBodies"),
 	1,
@@ -291,6 +299,21 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnAtEndOfStepRate(
 	TEXT("How far a car driving on its wheels turns in a step. 0: at the mean of the angular velocities at the start and at the end of the step. ")
 	TEXT("1: at the angular velocity of the end of the step, from its start. Negative: each car's own value."),
 	ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedGroundSpeedLoss(
+	TEXT("p.IAmSpeed.WheelFrame.GroundSpeedLoss"),
+	-1.0f,
+	TEXT("Speed in cm/s that a car driving on its wheels loses in a second on each world axis, down to a stop. Negative: each car's own value."),
+	ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedGroundSpinLoss(
+	TEXT("p.IAmSpeed.WheelFrame.GroundSpinLoss"),
+	-1.0f,
+	TEXT("Angular velocity in rad/s that a car driving on its wheels loses in a second about each world axis, down to a stop. Negative: each car's own value."),
+	ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedGroundRestSpeed(
+	TEXT("p.IAmSpeed.WheelFrame.GroundRestSpeed"),
+	-1.0f,
+	TEXT("A car driving on its wheels on flat ground is not moved along the ground normal by a speed below half of this one, in cm/s, but keeps that speed; from this speed on nothing changes. Negative: each car's own value."),
+	ECVF_Default);
 static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnContactAtImpactTime(
 	TEXT("p.IAmSpeed.WheelFrame.GroundTurnContactAtImpactTime"),
 	-1,
@@ -300,11 +323,10 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnContactAtImpactTime(
 
 namespace
 {
-bool TurnsAtEndOfStepRate(ISpeedComponent& Owner, const int32 Forced)
+bool DrivesOnItsWheels(ISpeedComponent& Owner)
 {
 	const USpeedWheeledComponent* Wheeled = Owner.AsWheeledPhysicsComponent();
-	if (!Wheeled || !(Forced < 0 ? Wheeled->bGroundTurnAtEndOfStepRate : Forced != 0)) return false;
-	if (Wheeled->NumWheelsOnGround() < 3 || Owner.IsFrozen() || Owner.IsPhysicsSleeping() || Owner.IsPrescribedMotion())
+	if (!Wheeled || Wheeled->NumWheelsOnGround() < 3 || Owner.IsFrozen() || Owner.IsPhysicsSleeping() || Owner.IsPrescribedMotion())
 		return false;
 	// The support of a hitbox touching the ground or a wall cancels an angular acceleration, so that car must keep one.
 	for (const auto& Constraint : Owner.GetPhysicalConstraints())
@@ -315,6 +337,26 @@ bool TurnsAtEndOfStepRate(ISpeedComponent& Owner, const int32 Forced)
 	for (const USSubBody* Body : Owner.GetSubBodies())
 		if (const UBoxSubBody* Box = Cast<UBoxSubBody>(Body); Box && Box->HasPersistentGroundContact()) return false;
 	return true;
+}
+
+// The normal that all the wheels on the ground share. False on a curve or an edge.
+bool FlatGroundNormal(const USpeedWheeledComponent& Wheeled, FVector& Normal)
+{
+	Normal = FVector::ZeroVector;
+	for (const auto& Wheel : Wheeled.GetWheelSubBodies())
+	{
+		if (!Wheel || !Wheel->IsOnGround()) continue;
+		const FVector Own = Wheel->GetHitContactNormal().GetSafeNormal();
+		if (Own.IsNearlyZero() || (!Normal.IsZero() && !Own.Equals(Normal, 1.e-4))) return false;
+		if (Normal.IsZero()) Normal = Own;
+	}
+	return !Normal.IsZero();
+}
+
+bool TurnsAtEndOfStepRate(ISpeedComponent& Owner, const int32 Forced)
+{
+	const USpeedWheeledComponent* Wheeled = Owner.AsWheeledPhysicsComponent();
+	return Wheeled && (Forced < 0 ? Wheeled->bGroundTurnAtEndOfStepRate : Forced != 0) && DrivesOnItsWheels(Owner);
 }
 }
 
@@ -407,6 +449,48 @@ TWeakObjectPtr<UPrimitiveComponent> USpeedWorldSubsystem::FindAnalyticSourceComp
 	return nullptr;
 }
 
+
+void USpeedWorldSubsystem::BindUnownedSources(UWorld& World,
+	const Speed::Analytic::FAnalyticWorldData& Data,
+	TMap<uint64, TWeakObjectPtr<UPrimitiveComponent>>& Bindings)
+{
+	check(IsInGameThread());
+	// Surfaces built at run time or declared by an asset without a contact path
+	// have a source id only. The bodies recognise a static floor by its
+	// component: without one, a box hit has no response.
+	TSet<uint64> Unowned;
+	const auto Collect = [&](const auto& Surfaces)
+	{
+		for (const auto& Surface : Surfaces)
+			if (Surface.bAuthorityEligible && Surface.SourceId != 0 &&
+				Surface.ObjectType == uint32(ECC_WorldStatic) && !Bindings.Contains(Surface.SourceId))
+				Unowned.Add(Surface.SourceId);
+	};
+	Collect(Data.Planes);
+	Collect(Data.TensorBezierPatches);
+	Collect(Data.PiecewiseTensorBezierPatches);
+	Collect(Data.ExtrudedQuinticPatches);
+	const bool bBind = CVarIAmSpeedBindUnownedSources.GetValueOnGameThread() != 0;
+	UE_LOG(LogTemp, Display, TEXT("[AnalyticSourceBinding] Unowned sources=%d Owned=%d Bound=%d"),
+		Unowned.Num(), Bindings.Num(), bBind && !Unowned.IsEmpty() ? 1 : 0);
+	if (!bBind || Unowned.IsEmpty()) return;
+	if (!UnownedSourceContact)
+	{
+		AWorldSettings* Owner = World.GetWorldSettings();
+		if (!Owner) return;
+		// An identity only: no shape, no render proxy and no physics body. Each
+		// surface keeps its own collision filter in the analytic data.
+		auto* Contact = NewObject<USpeedAnalyticContactComponent>(Owner,
+			TEXT("UnownedAnalyticSources"), RF_Transient);
+		Contact->SetMobility(EComponentMobility::Static);
+		Contact->SetCollisionObjectType(ECC_WorldStatic);
+		Contact->SetCollisionResponseToAllChannels(ECR_Block);
+		Contact->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		Contact->RegisterComponentWithWorld(&World);
+		UnownedSourceContact = Contact;
+	}
+	for (const uint64 SourceId : Unowned) Bindings.Add(SourceId, UnownedSourceContact.Get());
+}
 
 bool USpeedWorldSubsystem::StageAuthoringPlanes(const USpeedAnalyticCollisionAsset& Course, FString& Reason)
 {
@@ -1169,7 +1253,13 @@ void USpeedWorldSubsystem::BuildAnalyticWorldFromLoadedSources()
 	{
 		Imported->SourceHash = CombinedSourceHash;
 		FString ValidationReason;
-		if (!Imported->FinalizeAndValidate(&ValidationReason))
+		// A baked world that gains rings keeps the envelope it was loaded with.
+		// The finer default would rebuild its tensor cells about five times over.
+		const double TensorToleranceCm = BakedRuntimeWorld &&
+			Speed::Analytic::FStaticWorldQueryAudit::IsSurfaceAnalyticBackend()
+			? Speed::Analytic::AuthorityTensorBezierQueryApproximationToleranceCm
+			: Speed::Analytic::TensorBezierQueryApproximationToleranceCm;
+		if (!Imported->FinalizeAndValidate(&ValidationReason, TensorToleranceCm))
 		{
 			REPLAY_ANALYTIC_LOG(LogTemp, Warning,
 				TEXT("[AnalyticWorldBuild] Rejected Detail=%s"), *ValidationReason);
@@ -1383,6 +1473,7 @@ void USpeedWorldSubsystem::BuildAnalyticWorldFromLoadedSources()
     else if (bPrivateOrdinaryC2IndexRequested)
         UE_LOG(LogTemp,Display,TEXT("[OrdinaryC2NominalIndex] Stage=startup_scope Attached=0"));
 #endif
+    BindUnownedSources(*World, *FinalizedWorld, PendingSourceComponents);
     AnalyticWorldData = MoveTemp(FinalizedWorld);
     AuthoringAppendedPlanes=0;
     AnalyticSourceComponents = MoveTemp(PendingSourceComponents);
@@ -2969,6 +3060,37 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 			? SimulationWorld.GetStaticCollisionWorld() : nullptr;
 	const Speed::FFrameParallelSettings ParallelPreparationSettings = Speed::CaptureFrameParallelSettings();
     // Before any sub-body copies the state of its car. All forces and the angular speed limit are already applied.
+    const float ForcedSpeedLoss = CVarIAmSpeedGroundSpeedLoss.GetValueOnAnyThread();
+    const float ForcedSpinLoss = CVarIAmSpeedGroundSpinLoss.GetValueOnAnyThread();
+    const float ForcedRestSpeed = CVarIAmSpeedGroundRestSpeed.GetValueOnAnyThread();
+    // The speed taken off each resting car for the movement of this step, given back after it.
+    TArray<TPair<ISpeedComponent*, FVector>, TInlineAllocator<8>> HeldCreep;
+    if (!bPreparedIntervalRouteRequested)
+    {
+        for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
+        {
+            const USpeedWheeledComponent* Wheeled = Comp ? Comp->AsWheeledPhysicsComponent() : nullptr;
+            if (!Wheeled) continue;
+            const float SpeedLoss = ForcedSpeedLoss < 0.0f ? Wheeled->GroundSpeedLoss : ForcedSpeedLoss;
+            const float SpinLoss = ForcedSpinLoss < 0.0f ? Wheeled->GroundSpinLoss : ForcedSpinLoss;
+            const float RestSpeed = ForcedRestSpeed < 0.0f ? Wheeled->GroundRestSpeed : ForcedRestSpeed;
+            if ((SpeedLoss <= 0.0f && SpinLoss <= 0.0f && RestSpeed <= 0.0f) || !DrivesOnItsWheels(*Comp)) continue;
+            if (SpeedLoss > 0.0f)
+                Comp->SetPhysAcceleration(Speed::AccelerationWithLoss(Comp->GetPhysVelocity(), Comp->GetPhysAcceleration(), SpeedLoss, Dt));
+            if (SpinLoss > 0.0f)
+                Comp->SetPhysAngularAcceleration(Speed::AccelerationWithLoss(Comp->GetPhysAngularVelocity(), Comp->GetPhysAngularAcceleration(), SpinLoss, Dt));
+            if (FVector Normal; RestSpeed > 0.0f && FlatGroundNormal(*Wheeled, Normal))
+            {
+                const double End = FVector::DotProduct(Comp->GetPhysVelocity() + Comp->GetPhysAcceleration() * Dt, Normal);
+                if (const double Creep = Speed::CreepSpeed(End, RestSpeed); Creep != 0.0)
+                {
+                    const FVector Opening = Comp->GetPhysVelocity();
+                    Comp->SetPhysVelocity(Opening - Creep * Normal);
+                    HeldCreep.Emplace(Comp, Opening - Comp->GetPhysVelocity());
+                }
+            }
+        }
+    }
     const int32 ForcedGroundTurn = CVarIAmSpeedGroundTurnAtEndOfStepRate.GetValueOnAnyThread();
     const int32 ForcedContactTurn = CVarIAmSpeedGroundTurnContactAtImpactTime.GetValueOnAnyThread();
     // The change of angular velocity each of these cars received at the start of the step.
@@ -3732,9 +3854,14 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             if (RestingBox)
                 RestingBox->SetRestOfStepForResponse(++StaticBoxContacts.FindOrAdd(RestingBox) > RestTogetherAfterContacts
                     ? FMath::Max(0.f, Dt - TimePassed) : 0.f);
+            ISpeedComponent* SpinningOwner = Resolver->GetParentComponent();
+            const double SpinBeforeContact = SpinningOwner ? SpinningOwner->GetPhysAngularVelocity().Size() : 0.0;
             PhysicalStep.BeginOrdinaryResponseCall(2);
             if(!PhysicalStep.DispatchNativeResponse(2,*Resolver,Hit.Hit,SubDelta,SimTime))Resolver->ResolveCurrentHit(SubDelta, SimTime);
             PhysicalStep.EndOrdinaryResponseCall(2);
+            if (SpinningOwner && Dt > 0.f)
+                SpinningOwner->ObserveContactSpin(SpinBeforeContact, SpinningOwner->GetPhysAngularVelocity().Size(),
+                    FMath::Clamp(double(TimePassed) / double(Dt), 0.0, 1.0));
             if (RestingBox)
             {
                 ISpeedComponent* Owner = RestingBox->HasPutPushIntoVelocity() ? RestingBox->GetParentComponent() : nullptr;
@@ -3867,6 +3994,12 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             Comp->PostPhysicsUpdate();
         }
         */
+    }
+
+    for (const TPair<ISpeedComponent*, FVector>& Held : HeldCreep)
+    {
+        Held.Key->SetPhysVelocity(Held.Key->GetPhysVelocity() + Held.Value);
+        Held.Key->UpdateSubBodiesKinematics();
     }
 
 	// A contact acquired at the last TOI has no remaining integration substep.

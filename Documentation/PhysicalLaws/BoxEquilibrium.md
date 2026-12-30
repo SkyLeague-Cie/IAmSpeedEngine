@@ -112,3 +112,51 @@ on one exact finite planar provider over its entire straight Coulomb trajectory,
 up to its physical stop. This rejects a concave notch even if both endpoints
 are supported. Unsupported provider handover returns to general collision
 resolution, whose release/acquisition trajectory still needs qualification.
+
+## Floors cut into several faces
+
+A road imported from a mesh is one plane cut into many triangles, each with its
+own surface identity and sometimes its own source. The cuts are not physical.
+With `p.IAmSpeed.Collision.CoplanarFaceSupport 1` (default 0), when a contact
+corner misses the face that owns the contact, the exact box path asks for
+another face under that corner. It accepts one only with the same normal (32
+double roundoffs), the same height (roundoff) and the same material.
+A step, a slope or a hole is still refused. The first contact of a box that
+falls without rotating follows the same rule.
+
+`IAmSpeed.PhysicalLaws.BoxEquilibrium.CutFloor` compares four drops on one large
+face, on the same plane cut into triangles, and on triangles from two sources.
+It also checks that the former rule fails, and that one large face and a 30 cm
+step give the same bits with both rules.
+Outside Shipping, `[CoplanarFaceSupport]` log lines name the first 64 faces
+accepted this way.
+
+Limits: triangles of an imported slope are often not exactly coplanar once their
+vertices are rounded; those contacts keep the general collision response. A box
+that slides across the cuts also keeps it: the exact sliding answer needs one
+face under each corner for the whole path. The measured slide of 500 cm/s ends
+1.8 cm and 0.3 degree away from the one on a large face. The prepared execution
+(`-SpeedPreparedIntervalWorld`) always keeps the former rule.
+
+## Surfaces without a component
+
+An analytic surface can declare a source id only: a road built at run time, for
+example. A sphere answers it by its surface identity. A box asks for a static
+component, and otherwise gives no impulse: it is stopped at the surface while its
+speed keeps growing. With `p.IAmSpeed.AnalyticWorld.BindUnownedSources 1`
+(default 0, read when the world starts), all these sources share one static
+contact component, as the faces of one stadium do. It has no shape and does not
+change which bodies a surface blocks. Spheres and wheels then also see a static
+component there. Sources that have their own component are left alone.
+
+`IAmSpeed.PhysicalLaws.BoxEquilibrium.UnownedSource` drops the same box on such a
+floor without a contact, with the shared one, and with a component of its own.
+The first never rests; the last two must give the same bits.
+
+Logs: `[AnalyticSourceBinding] Unowned sources=` once per world. Outside Shipping,
+`-SpeedBoxStaticContacts` adds `[BoxStaticContact]` lines with the law that
+answered each contact (`face`, `planar`, `general`, or `NONE`) and its count.
+
+Status: both tests pass on Windows. In a game map built this way, a box dropped on
+its top face keeps gaining speed with the setting at 0; at 1 it comes to rest on
+the `face` and `planar` answers.
