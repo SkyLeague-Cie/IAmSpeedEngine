@@ -1253,7 +1253,13 @@ void USpeedWorldSubsystem::BuildAnalyticWorldFromLoadedSources()
 	{
 		Imported->SourceHash = CombinedSourceHash;
 		FString ValidationReason;
-		if (!Imported->FinalizeAndValidate(&ValidationReason))
+		// A baked world that gains rings keeps the envelope it was loaded with.
+		// The finer default would rebuild its tensor cells about five times over.
+		const double TensorToleranceCm = BakedRuntimeWorld &&
+			Speed::Analytic::FStaticWorldQueryAudit::IsSurfaceAnalyticBackend()
+			? Speed::Analytic::AuthorityTensorBezierQueryApproximationToleranceCm
+			: Speed::Analytic::TensorBezierQueryApproximationToleranceCm;
+		if (!Imported->FinalizeAndValidate(&ValidationReason, TensorToleranceCm))
 		{
 			REPLAY_ANALYTIC_LOG(LogTemp, Warning,
 				TEXT("[AnalyticWorldBuild] Rejected Detail=%s"), *ValidationReason);
