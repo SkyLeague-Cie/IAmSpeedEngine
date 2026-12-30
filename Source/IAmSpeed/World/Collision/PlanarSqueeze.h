@@ -7,6 +7,8 @@ namespace Speed {
  * face, and the box turns meanwhile. Only the speeds at the end of the squeeze are used: the box itself has not moved.
  * No corner is chosen, so a small change of attitude gives a small change of speed.
  * Each part of the squeeze is solved implicitly for five speeds: into the face, along the slide, and the spin.
+ * A box that comes at an angle can touch with one corner, leave, then touch with the next one. The squeeze goes on between the two,
+ * and its push fades with the time since the first touch: a corner that comes later counts less and less, never yes or no.
  */
 struct FPlanarSqueezeInput {
  FVector Corners[8];                 // from the centre of mass, at the moment of contact
@@ -25,12 +27,13 @@ struct FPlanarSqueezeInput {
 };
 struct FPlanarSqueeze {
  FVector DeltaVelocity=FVector::ZeroVector,DeltaAngularVelocity=FVector::ZeroVector;
- double Seconds=0;
- bool bSolved=false;                 // false: bad input, or a corner is still behind the face after the longest squeeze
+ double Seconds=0;                   // from the first touch to the last push
+ bool bSolved=false;                 // false: bad input, or no corner came to the face
 };
 namespace Squeeze {
 constexpr double PartSeconds=1./2000.;
-constexpr int32 MaxParts=120;
+constexpr double FullPushSeconds=.03,NoPushSeconds=.09; // after the first touch: the push is whole, then it fades to nothing
+constexpr int32 MaxParts=180;        // NoPushSeconds
 constexpr double SlipSpeed=5.;       // cm/s: friction grows in proportion below about this slip, so it never flips
 /** Speed kept by a damped spring that can push but never pull. */
 inline double Kept(const double Z){
@@ -80,13 +83,13 @@ inline FPlanarSqueeze SolvePlanarSqueeze(const FPlanarSqueezeInput& In)
  FVector V=In.V,W=In.W;FQuat Q=FQuat::Identity;double Moved=0;bool bTouched=false;
  for(int32 Part=0;Part<Squeeze::MaxParts;++Part)
  {
+  const double Late=FMath::Clamp(((Part+.5)*H-Squeeze::FullPushSeconds)/(Squeeze::NoPushSeconds-Squeeze::FullPushSeconds),0.,1.),Push=1.-Late*Late*(3.-2.*Late);
   struct FRow{double J[5],G[5],C,F0,F;};
   FRow Rows[8];double Depth[8];int32 Count=0;double Total=0,Deepest=0;FVector Arms[8];
   for(const FVector& Corner:In.Corners){const FVector R=Q.RotateVector(Corner);const double P=Moved+FVector::DotProduct(R,Into)+In.FaceOffset;if(P>0){Arms[Count]=R;Depth[Count++]=P;Total+=P;Deepest=FMath::Max(Deepest,P);}}
-  if(Count==0&&bTouched){Out.DeltaVelocity=V-In.V;Out.DeltaAngularVelocity=W-In.W;Out.Seconds=Part*H;Out.bSolved=!V.ContainsNaN()&&!W.ContainsNaN();return Out;}
   if(Count>0)
   {
-   bTouched=true;
+   bTouched=true;Out.Seconds=(Part+1)*H;
    const double Z=Z1+(Z2-Z1)*FMath::Min(1.,(1.-Deepest/Total)/.75);
    const FVector WL=Q.UnrotateVector(W),Momentum=Q.RotateVector(FVector(I0.TransformVector(WL)));
    const double U0[5]={FVector::DotProduct(V,Into),FVector::DotProduct(V,D),W.X,W.Y,W.Z};
@@ -96,7 +99,7 @@ inline FPlanarSqueeze SolvePlanarSqueeze(const FPlanarSqueezeInput& In)
    {
     FRow& R=Rows[I];const FVector JW=FVector::CrossProduct(Arms[I],Into),GW=FVector::CrossProduct(Arms[I],D),L=Q.UnrotateVector(JW);
     R.J[0]=1;R.J[1]=0;R.G[0]=0;R.G[1]=1;for(int32 K=0;K<3;++K){R.J[2+K]=JW[K];R.G[2+K]=GW[K];}
-    const double M=1./(1.+FVector::DotProduct(L,FVector(InvI0.TransformVector(L))));
+    const double M=Push/(1.+FVector::DotProduct(L,FVector(InvI0.TransformVector(L))));
     R.C=M*(2.*Z*Rate+H*Rate*Rate);R.F0=M*Rate*Rate*Depth[I];R.F=FMath::Max(0.,R.F0+2.*M*Z*Rate*Dot5(R.J,U0));bActive[I]=true;
    }
    double Inertia[3][3];
@@ -119,13 +122,13 @@ inline FPlanarSqueeze SolvePlanarSqueeze(const FPlanarSqueezeInput& In)
     if(Turn>=1&&!bPulls)break;
    }
    V+=(X[0]-U0[0])*Into+(X[1]-U0[1])*D;W=FVector(X[2],X[3],X[4]);
-   const double Spin=W.Size();
-   if(In.SpinLimit>0&&Spin>In.SpinLimit)W*=(In.SpinLimit+(Spin-In.SpinLimit)*Fade)/Spin;
   }
-  const double Spin=W.Size();
+  double Spin=W.Size();
+  if(bTouched&&In.SpinLimit>0&&Spin>In.SpinLimit){const double Kept=(In.SpinLimit+(Spin-In.SpinLimit)*Fade)/Spin;W*=Kept;Spin*=Kept;}
   if(Spin>1e-9){const double Half=.5*Spin*H,K=FMath::Sin(Half)/Spin;Q=FQuat(W.X*K,W.Y*K,W.Z*K,FMath::Cos(Half))*Q;Q.Normalize();}
   Moved+=FVector::DotProduct(V,Into)*H;
  }
+ if(bTouched&&!V.ContainsNaN()&&!W.ContainsNaN()){Out.DeltaVelocity=V-In.V;Out.DeltaAngularVelocity=W-In.W;Out.bSolved=true;}
  return Out;
 }
 }

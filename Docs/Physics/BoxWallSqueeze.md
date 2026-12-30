@@ -20,7 +20,12 @@ the speed and spin at the end of the squeeze are used.
 - Friction acts along the slide of the whole box before the hit. It fades when that slide is slower
   than `WallSqueezeSlideFade` (100 cm/s), because the direction then means little.
 - The spin above the limit of the owner fades with a time of 1/120 s. The owner then applies its own limit.
-- The squeeze is cut into parts of 1/2000 s, 120 at most. Each part is solved implicitly.
+  That limit is the one from one step to the next, `GetPhysKeptAngularSpeed`. An owner that lets its body turn faster
+  within a step must override it, or the squeeze runs with the higher limit.
+- The push is whole for 0.03 s after the first touch, then fades to nothing at 0.09 s. A box at an angle can touch
+  with one corner, leave, then touch with the next one: the answer counts that second corner less and less as it
+  comes later. A squeeze that ended with the first corner jumped by about 270 cm/s for a quarter of a degree.
+- The squeeze is cut into 180 parts of 1/2000 s. Each part is solved implicitly.
 
 ## Where it acts
 
@@ -37,12 +42,13 @@ A box held by another part that does not move, or that does not touch with a cor
 
 ## Tests
 
-`IAmSpeed.PhysicalLaws.NormalResponse.PlanarSqueeze` compares four hits with a separate calculation, and
-checks symmetry and neighbouring attitudes from 500 to 2300 cm/s.
+`IAmSpeed.PhysicalLaws.NormalResponse.PlanarSqueeze` compares seven hits with a separate calculation, and
+checks symmetry and neighbouring attitudes from 500 to 2300 cm/s, up to 45 degrees from the wall's normal.
 
 ## Known gaps
 
 - With almost no slide, a small change of the slide before a very fast hit still changes the direction of
   the friction: up to about 160 cm/s for 10 cm/s at 1800 cm/s in the separate calculation.
 - A box close to a post touches it between two corners and keeps the older answer.
+- Between about 5 and 20 degrees, the push of the second corner comes with the first one, up to 0.09 s early.
 - The squeeze ignores the forces that act on the box meanwhile.
