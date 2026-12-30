@@ -91,6 +91,11 @@ namespace
 		TEXT("The next swept contact owns the velocity change, with its restitution. ")
 		TEXT("0: the projection also removes the inward velocity. Must match on every simulating peer."),
 		ECVF_Default);
+	TAutoConsoleVariable<int32> CVarIAmSpeedSphereSettlesOnResolvedContact(
+		TEXT("p.IAmSpeed.Collision.SphereSettlesOnResolvedContact"), 0,
+		TEXT("A box resolves its contact with a sphere. 0 (default): the sphere is then placed on its own next contact, which can be later in the step.\n")
+		TEXT("1: it is placed on the contact that was resolved. Startup-only: server and clients must use the same value."),
+		ECVF_ReadOnly);
 	TAutoConsoleVariable<int32> CVarIAmSpeedSphereBoxProjection(
 		TEXT("p.IAmSpeed.Collision.SphereBoxProjection"), 1,
 		TEXT("Enforces positional sphere/box non-penetration."));
@@ -1163,9 +1168,10 @@ void USphereSubBody::ResolveHitVsSphere(USphereSubBody& OtherSphere, const float
 	}
 }
 
-void USphereSubBody::HandleMicroOscillation()
+void USphereSubBody::HandleMicroOscillation(const SHitResult* Resolved)
 {
-    if (!ParentComponent || !IsMainSubBody() || !CurrentHit.Component.IsValid())
+    const SHitResult& Hit = Resolved && CVarIAmSpeedSphereSettlesOnResolvedContact.GetValueOnAnyThread() != 0 ? *Resolved : CurrentHit;
+    if (!ParentComponent || !IsMainSubBody() || !Hit.Component.IsValid())
     {
         return;
     }
@@ -1175,8 +1181,8 @@ void USphereSubBody::HandleMicroOscillation()
     }*/
 
     FVector vel = ParentComponent->GetPhysCOMVelocity();
-    float vN = FVector::DotProduct(vel, CurrentHit.ImpactNormal);
-    FVector VelN = vN * CurrentHit.ImpactNormal;
+    float vN = FVector::DotProduct(vel, Hit.ImpactNormal);
+    FVector VelN = vN * Hit.ImpactNormal;
     if (vel.Size() < 0.01f)
     {
         ParentComponent->AddPhysVelocity(-vel);
@@ -1191,10 +1197,10 @@ void USphereSubBody::HandleMicroOscillation()
     // TOI. Rebuilding it from ImpactPoint is not equivalent on complex
     // collision meshes and can move the sphere back inside the surface.
     const bool bWorldStaticHit =
-        CurrentHit.Component->GetCollisionObjectType() == ECC_WorldStatic;
+        Hit.Component->GetCollisionObjectType() == ECC_WorldStatic;
     const FVector correctPos = bWorldStaticHit
-        ? CurrentHit.Location
-        : CurrentHit.ImpactPoint + CurrentHit.ImpactNormal * GetRadius();
+        ? Hit.Location
+        : Hit.ImpactPoint + Hit.ImpactNormal * GetRadius();
     ParentComponent->SetPhysLocation(correctPos);
     if (bWorldStaticHit)
     {

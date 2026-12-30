@@ -3453,7 +3453,9 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
     }
 
 	// Handle micro-oscillations
-	Sphere.HandleMicroOscillation();
+	SHitResult SphereContact = CurrentHit;
+	SphereContact.ImpactNormal *= -1.f;
+	Sphere.HandleMicroOscillation(&SphereContact);
 	Sphere.ProjectOutOfBox(*this);
 	if (Sphere.ShouldMaintainSphereBoxContact(
 		RelativeNormalSpeedForSphere,

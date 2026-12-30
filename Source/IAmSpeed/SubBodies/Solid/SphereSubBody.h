@@ -86,7 +86,8 @@ public:
     FPrimitiveSceneProxy* CreateSceneProxy() override;
     FBoxSphereBounds CalcBounds(const FTransform& LocalToWorld) const override;
     void UpdateBodySetup();
-	void HandleMicroOscillation();
+	/** Settles the sphere on the contact just resolved: Resolved when another body owns that contact, CurrentHit otherwise. */
+	void HandleMicroOscillation(const SHitResult* Resolved = nullptr);
 	bool ProjectOutOfBox(UBoxSubBody& OtherBox);
 	bool ProjectOutOfWorldStatic();
 	void BeginWorldStaticPenetrationDiagnostics();
