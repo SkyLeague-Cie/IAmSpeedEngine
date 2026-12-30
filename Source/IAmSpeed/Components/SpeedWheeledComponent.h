@@ -490,9 +490,29 @@ public:
 	// Per car: apply the reference ground forces where the suspension axis meets the ground. See p.IAmSpeed.WheelFrame.GroundForceContactAlongSuspension.
 	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
 	bool bGroundForceContactAlongSuspension = false;
+	// Per car, while it drives on its wheels: loss of speed (cm/s) and of angular velocity (rad/s) in a second, on each world axis.
+	// See p.IAmSpeed.WheelFrame.GroundSpeedLoss and p.IAmSpeed.WheelFrame.GroundSpinLoss.
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly, meta = (ClampMin = "0.0"))
+	float GroundSpeedLoss = 0.0f;
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly, meta = (ClampMin = "0.0"))
+	float GroundSpinLoss = 0.0f;
+	// Per car, while it drives on its wheels on flat ground: speed (cm/s) along the ground normal below which it stops creeping.
+	// See p.IAmSpeed.WheelFrame.GroundRestSpeed.
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly, meta = (ClampMin = "0.0"))
+	float GroundRestSpeed = 0.0f;
+	// Per car: height (cm) above the mass centre of the point where the reference ground handling measures the slip of each wheel.
+	// See p.IAmSpeed.WheelFrame.GroundSlipPointHeight.
+	UPROPERTY(BlueprintReadWrite, Category = Steering, EditDefaultsOnly)
+	float GroundSlipPointHeight = 0.0f;
     void ConfigureRocketSimGroundHandlingDefaults();
     // Derived gameplay owners expose their recorded raw boost request and actual fuel.
     virtual bool HasBoostThrottleForRocketSimGroundHandling() const { return false; }
+    // True: the lateral tire force stays along the wheel axle, in the body's own plane, and acts where the suspension
+    // axis meets the ground. False: the axle is first projected on the ground. Both agree when the body is level.
+    virtual bool KeepsLateralTireForceInBodyPlane() const { return false; }
+    // Part of the coming step during which a wheel can use its tire: 1 for a wheel on the ground. A car whose suspension
+    // is shorter than the swept wheel can say 0 while only the swept wheel touches.
+    virtual float GetTireForceShare(const USWheelSubBody& Wheel) const { return 1.f; }
 
 	//=========== Configuration parameters for the movement component ===========
 	// Time in seconds before the component can move at the start of the simulation or after being reset (e.g. after a respawn)
