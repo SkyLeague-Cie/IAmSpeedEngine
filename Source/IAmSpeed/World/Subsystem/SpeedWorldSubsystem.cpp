@@ -3,6 +3,7 @@
 // USpeedWorldSubsystem.cpp
 
 #include "SpeedWorldSubsystem.h"
+#include "StepArcs.h"
 #include "StepTurnRate.h"
 #include "IAmSpeed/Base/CanonicalAngularPreparation.h"
 #include "HAL/CriticalSection.h"
@@ -321,6 +322,19 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedGroundTurnContactAtImpactTime(
 	TEXT("Angular velocity with which a car that turns at the end-of-step rate meets a sphere. ")
 	TEXT("1: the one it has at the time of the impact. 0: the one it has at the end of the step. Negative: each car's own value."),
 	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarIAmSpeedAdvanceAtEndOfStepVelocity(
+	TEXT("p.IAmSpeed.Body.AdvanceAtEndOfStepVelocity"),
+	0,
+	TEXT("How far a vehicle moves in a step. 0: at the mean of its velocities at the start and at the end of the step. ")
+	TEXT("1: at the velocity the forces give it at the end of the step, before the speed limit. 2: the same, and it turns at the angular velocity of the end of the step. ")
+	TEXT("A vehicle pressed on something by its box keeps 0. Must match on every simulating peer."),
+	ECVF_Default);
+
+bool Speed::AdvancesAtEndOfStepVelocity()
+{
+	return CVarIAmSpeedAdvanceAtEndOfStepVelocity.GetValueOnAnyThread() != 0;
+}
 
 namespace
 {
@@ -3122,6 +3136,18 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 #endif
         }
     }
+    // After the turn above, which leaves no angular acceleration. The step then has two parts, each under its own acceleration.
+    TArray<USpeedWheeledComponent*, TInlineAllocator<8>> CarsOnArcs;
+    if (const int32 Rule = CVarIAmSpeedAdvanceAtEndOfStepVelocity.GetValueOnAnyThread(); Rule != 0 && !bPreparedIntervalRouteRequested)
+    {
+        for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
+        {
+            USpeedWheeledComponent* Car = Comp ? Comp->AsWheeledPhysicsComponent() : nullptr;
+            if (!Car) continue;
+            Car->BeginStepArcs(Dt, Rule == 2);
+            CarsOnArcs.Add(Car);
+        }
+    }
     Speed::FrameParallel::FJoinedActorKinematics1213 JoinedActors1213;
     if(Speed::FrameParallel::IsJoinedActorKinematicWaveEnabled1213())
         JoinedActors1213.CaptureAndCompute(SimulationWorld.GetOrderedAdapters(),
@@ -3364,9 +3390,17 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 #endif
     bool bLastRefusedHadBody = false;
     TWeakObjectPtr<const UObject> LastRefusedBody, LastRefusedOther;
+    const float FirstPart = float(Speed::FStepArcs::FirstPart) * Dt;
+    bool bFirstPart = !CarsOnArcs.IsEmpty();
+    const auto TurnArcs = [&]()
+    {
+        for (USpeedWheeledComponent* Car : CarsOnArcs) Car->TurnStepArcs(Dt);
+        bFirstPart = false;
+    };
 	while (TimePassed < Dt)
     {
-        float Remaining = Dt - TimePassed;
+        if (bFirstPart && FirstPart - TimePassed <= CompletionTolerance) TurnArcs();
+        float Remaining = (bFirstPart ? FirstPart : Dt) - TimePassed;
         if (AngularOwner)
         {
             const bool bOwnsAcceleration = InstalledAngularAcceleration.IsSet()
@@ -3390,9 +3424,15 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		if (Iter >= MaxIter)
 		{
 			LastStepDiagnostics.bIterationLimitReached = true;
-			UnsweptSeconds = Remaining;
+			UnsweptSeconds = Dt - TimePassed;
             InstallAngularAcceleration(Remaining);
 			IntegrateAll(Remaining);
+            if (bFirstPart)
+            {
+                TurnArcs();
+                InstallAngularAcceleration(Dt - TimePassed);
+                IntegrateAll(Dt - TimePassed);
+            }
 			break;
 		}
         if (AngularOwner && TimePassed == 0.f)
@@ -3872,7 +3912,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                 ? Cast<UBoxSubBody>(Resolver) : nullptr;
             if (RestingBox)
                 RestingBox->SetRestOfStepForResponse(++StaticBoxContacts.FindOrAdd(RestingBox) > RestTogetherAfterContacts
-                    ? FMath::Max(0.f, Dt - TimePassed) : 0.f);
+                    ? FMath::Max(0.f, (bFirstPart ? FirstPart : Dt) - TimePassed) : 0.f);
             ISpeedComponent* SpinningOwner = Resolver->GetParentComponent();
             const double SpinBeforeContact = SpinningOwner ? SpinningOwner->GetPhysAngularVelocity().Size() : 0.0;
             PhysicalStep.BeginOrdinaryResponseCall(2);
@@ -4015,6 +4055,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
         */
     }
 
+    for (USpeedWheeledComponent* Car : CarsOnArcs) Car->EndStepArcs();
     for (const TPair<ISpeedComponent*, FVector>& Held : HeldCreep)
     {
         Held.Key->SetPhysVelocity(Held.Key->GetPhysVelocity() + Held.Value);

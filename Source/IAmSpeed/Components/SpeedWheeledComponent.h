@@ -11,6 +11,7 @@ namespace Speed::Replay { class FFieldWriter; }
 #include "Netcode/SpeedWheeledPhysicsComponent.h"
 #include <atomic>
 #include <memory>
+#include "IAmSpeed/World/Subsystem/StepArcs.h"
 #include "IAmSpeed/Input/InputStream.h"
 #include "IAmSpeed/Input/InputStreamV2.h"
 #include "IAmSpeed/Input/SameFrameInputOwner.h"
@@ -160,6 +161,12 @@ public:
 	virtual const SKinematic& GetKinematicStateForFrame(const unsigned int& NumFrame) const;
 	virtual float GetPhysMaxSpeed() const;
 	virtual float GetPhysMaxAngularSpeed() const;
+	/** Moves this step at the velocity of its end. Once the forces and the limits of the step are known. See Speed::FStepArcs. */
+	void BeginStepArcs(float StepSeconds, bool bTurnToo);
+	/** Where the first part of the step ends. */
+	void TurnStepArcs(float StepSeconds);
+	/** Before anything reads the state of the finished step. */
+	void EndStepArcs();
 
 	// overload this function for the component to perform any necessary updates after the physics state has been updated by the physics engine (e.g apply network corrections, quantize the physics state to reduce network bandwidth, etc.)
 	virtual void PostPhysicsUpdatePrv(const float& delta);
@@ -325,6 +332,11 @@ private:
 	void HandleSuspension(const float& delta);
 
 	void applyAccelerationConstraint(const float& delta);
+	// Within one step only, never saved or sent.
+	FVector VelocityChangeOverLimit = FVector::ZeroVector; // asked by the forces, refused by the speed limit
+	Speed::FStepArcs VelocityArcs, SpinArcs;
+	// Where a box of this car rests on something that does not move.
+	void ForEachStaticBoxSupport(TFunctionRef<void(const FVector& Point, const FVector& Normal)> Visit) const;
 	void applyAngularAccelerationConstraint(const float& delta);
 
 	// Timer method to handle countdown

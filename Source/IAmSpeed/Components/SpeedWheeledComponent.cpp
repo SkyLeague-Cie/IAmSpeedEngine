@@ -1266,7 +1266,86 @@ const SKinematic& USpeedWheeledComponent::GetKinematicStateForFrame(const unsign
 
 float USpeedWheeledComponent::GetPhysMaxSpeed() const
 {
-	return PhysMaxSpeed;
+	// Within a step the velocity may pass its end value. That part must not use up the limit.
+	return PhysMaxSpeed + float(VelocityArcs.Bulge.Size());
+}
+
+void USpeedWheeledComponent::ForEachStaticBoxSupport(const TFunctionRef<void(const FVector& Point, const FVector& Normal)> Visit) const
+{
+	for (const auto& Constraint : GetPhysicalConstraints())
+	{
+		const UPrimitiveComponent* Other = Constraint.OtherComponent.Get();
+		if (!Other || Other->GetCollisionObjectType() == ECC_WorldStatic) Visit(Constraint.ContactPoint, Constraint.Normal);
+	}
+	for (const USSubBody* Body : GetSubBodies())
+		if (const UBoxSubBody* Box = Cast<UBoxSubBody>(Body); Box && Box->HasPersistentGroundContact())
+			Visit(GetPhysCOM(), Box->GetGroundPlaneNormal());
+}
+
+void USpeedWheeledComponent::BeginStepArcs(const float StepSeconds, const bool bTurnToo)
+{
+	VelocityArcs = SpinArcs = Speed::FStepArcs();
+	const FVector OverLimit = VelocityChangeOverLimit;
+	VelocityChangeOverLimit = FVector::ZeroVector;
+	if (IsFrozen() || IsPhysicsSleeping() || IsPrescribedMotion()) return;
+	const FVector Acceleration = GetPhysAcceleration(), SpinAcceleration = GetPhysAngularAcceleration();
+	// The support of a box that rests on something cancels one constant acceleration. Such a car takes part only as far as
+	// its forces lift it off: not at all when they press it down, fully from its own weight upward.
+	double Leaving = TNumericLimits<double>::Max();
+	ForEachStaticBoxSupport([&](const FVector& Point, const FVector& Normal)
+	{
+		Leaving = FMath::Min(Leaving, FVector::DotProduct(Acceleration
+			+ FVector::CrossProduct(SpinAcceleration, Point - GetPhysCOM()), Normal));
+	});
+	const double Share = FMath::Clamp(Leaving / FMath::Max(1.0, FMath::Abs(double(GravityZ))), 0.0, 1.0);
+	if (Share <= 0.0) return;
+	const FVector Applied = Acceleration * StepSeconds;
+	VelocityArcs = Speed::FStepArcs::Advance(Applied + OverLimit, Applied, Share, StepSeconds);
+	SetPhysAcceleration(VelocityArcs.First);
+	if (!bTurnToo) return;
+	// The spin limit also acts within the step, so the spin where the parts meet stays within it.
+	const FVector SpinChange = SpinAcceleration * StepSeconds, Straight = GetPhysAngularVelocity() + Speed::FStepArcs::FirstPart * SpinChange;
+	SpinArcs = Speed::FStepArcs(SpinChange, (Straight + Share * SpinChange).GetClampedToMaxSize(GetPhysMaxAngularSpeed()) - Straight, StepSeconds);
+	SetPhysAngularAcceleration(SpinArcs.First);
+}
+
+void USpeedWheeledComponent::TurnStepArcs(const float StepSeconds)
+{
+	if (IsFrozen() || IsPhysicsSleeping()) return;
+	const FVector Push = VelocityArcs.Plain, Turn = SpinArcs.Plain;
+	// A car that came to rest in the first part keeps the plain push of the step: the opposite one would lift it. A car
+	// that bounces away keeps its second part. In between, the change is gradual.
+	double Share = 1.0;
+	ForEachStaticBoxSupport([&](const FVector& Point, const FVector& Normal)
+	{
+		const FVector Arm = Point - GetPhysCOM();
+		const double Pressing = -FVector::DotProduct(Push + FVector::CrossProduct(Turn, Arm), Normal);
+		if (Pressing <= 0.0) return;
+		Share = FMath::Min(Share, FMath::Max(0.0, FVector::DotProduct(GetPhysCOMVelocity()
+			+ FVector::CrossProduct(GetPhysAngularVelocity(), Arm), Normal)) / (Speed::FStepArcs::FirstPart * StepSeconds * Pressing));
+	});
+	// A response may have put the push of the first part into the velocity and cleared it, or added a push of its own.
+	const auto Next = [Share](const FVector& Now, const Speed::FStepArcs& Arcs)
+	{
+		return Arcs.Plain + Share * (Arcs.Second - Arcs.Plain) + (Now.IsZero() ? FVector::ZeroVector : Now - Arcs.First);
+	};
+	if (!VelocityArcs.Bulge.IsZero()) SetPhysAcceleration(Next(GetPhysAcceleration(), VelocityArcs));
+	if (!SpinArcs.Bulge.IsZero()) SetPhysAngularAcceleration(Next(GetPhysAngularAcceleration(), SpinArcs));
+	UpdateSubBodiesKinematics();
+}
+
+void USpeedWheeledComponent::EndStepArcs()
+{
+	if (VelocityArcs.Bulge.IsZero() && SpinArcs.Bulge.IsZero()) return;
+	const FVector Push = VelocityArcs.Plain, Turn = SpinArcs.Plain;
+	const bool bMoved = !VelocityArcs.Bulge.IsZero(), bTurned = !SpinArcs.Bulge.IsZero();
+	VelocityArcs = SpinArcs = Speed::FStepArcs();
+	if (IsFrozen() || IsPhysicsSleeping()) return;
+	SetPhysCOMVelocity(GetPhysCOMVelocity()); // within the plain limit again
+	// The corrections after the step read the force of the step, not one of its parts.
+	if (bMoved && !GetPhysAcceleration().IsZero()) SetPhysAcceleration(Push);
+	if (bTurned && !GetPhysAngularAcceleration().IsZero()) SetPhysAngularAcceleration(Turn);
+	UpdateSubBodiesKinematics();
 }
 
 float USpeedWheeledComponent::GetPhysMaxAngularSpeed() const
@@ -3764,10 +3843,12 @@ void USpeedWheeledComponent::ApplyAccelKinematicsConstraint(const float& delta)
 
 void USpeedWheeledComponent::applyAccelerationConstraint(const float& delta)
 {
+	VelocityChangeOverLimit = FVector::ZeroVector;
 	if (IsSpeedLimitPreservedByExactSupport(delta)) return;
 	const FVector COMVelocity = GetPhysCOMVelocity();
 	const FVector NewCOMVelocity = SSBox::AdvanceVelocity(COMVelocity, GetPhysAcceleration(), delta);
 	const FVector ClampedCOMVelocity = NewCOMVelocity.GetClampedToMaxSize(GetPhysMaxSpeed());
+	VelocityChangeOverLimit = NewCOMVelocity - ClampedCOMVelocity;
 	const FVector ActualAcceleration = (ClampedCOMVelocity - COMVelocity) / delta;
 	SetPhysAcceleration(ActualAcceleration);
 }

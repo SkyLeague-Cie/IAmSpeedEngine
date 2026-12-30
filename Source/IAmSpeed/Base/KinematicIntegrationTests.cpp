@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "SUtils.h"
+#include "IAmSpeed/World/Subsystem/StepArcs.h"
 #include "IAmSpeed/World/Subsystem/StepTurnRate.h"
 #include "Misc/AutomationTest.h"
 
@@ -88,6 +89,33 @@ bool FIAmSpeedSmallRotationIntegrationTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("a real motion is not held"), Speed::CreepSpeed(.61, .6) == 0. && Speed::CreepSpeed(-30., .6) == 0.);
 		for (const double Speed0 : { -.6, -.45, -.3, 0., .3, .45, .6 })
 			TestTrue(TEXT("a small change of creep gives a small change of movement"), FMath::Abs(Moved(Speed0 + 1.e-5) - Moved(Speed0)) <= 2.01e-5);
+	}
+
+	// The end-of-step advance: a step moves by the velocity the forces ask for, and ends with the velocity the limit leaves.
+	for (const FVector& Requested : { FVector(0, 0, -5.4), FVector(8, 0, -5.4), FVector(120, -40, 900) })
+	{
+		for (const double Kept : { 1., .4 }) // .4: a limit took the rest
+		{
+			const FVector Applied = Requested * Kept;
+			Speed::FKinematicState Opening;
+			Opening.Location = FVector(10, 20, 30);
+			Opening.Velocity = FVector(1400, 200, -300);
+			const Speed::FStepArcs Arcs = Speed::FStepArcs::Advance(Requested, Applied, 1., Step);
+			Speed::FKinematicState Moving = Opening;
+			Moving.Acceleration = Arcs.First;
+			const float Part = float(Speed::FStepArcs::FirstPart) * Step;
+			Moving = Moving.Integrate(.4f * Part).Integrate(.6f * Part); // an impact time cuts the first part
+			TestTrue(TEXT("the velocity where the parts meet passes the plain one by the bulge"),
+				Moving.Velocity.Equals(Opening.Velocity + Speed::FStepArcs::FirstPart * Applied + Arcs.Bulge, 1.e-3));
+			Moving.Acceleration = Arcs.Second;
+			Moving = Moving.Integrate(Step - Part);
+			TestTrue(TEXT("the step moves at the requested end velocity"),
+				Moving.Location.Equals(Opening.Location + (Opening.Velocity + Requested) * Step, 1.e-4));
+			TestTrue(TEXT("the step ends with the limited velocity"), Moving.Velocity.Equals(Opening.Velocity + Applied, 1.e-3));
+			const Speed::FStepArcs None = Speed::FStepArcs::Advance(Requested, Applied, 0., Step);
+			TestTrue(TEXT("without a share the step keeps one acceleration"),
+				None.Bulge.IsZero() && None.First.Equals(Applied / Step, 1.e-6) && None.Second.Equals(None.First, 1.e-6));
+		}
 	}
 
 	// The angular velocity a contact reads: the one of the impact time, with no jump where a step ends and the next one starts.
