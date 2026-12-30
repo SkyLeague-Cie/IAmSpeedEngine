@@ -220,8 +220,16 @@ private:
     // True when another part of the owner is held, so that this box cannot answer the static world on its own.
     bool IsExactWorldAnswerBlocked() const;
     bool TryResolveExactPlanarImpact(bool bNotifyImpact = true);
+    // Bounce and friction of an impact on a curved static surface, on the plane that touches it there.
+    bool TryResolveCurvedImpact();
+    // Common answer of the corners that touch a curved surface, on the plane that touches it at Touch.
+    bool SolveCurvedContact(const FVector& Touch, const FVector& N, double Bounce, bool* bOutTooEarly = nullptr);
+    // Friction of a box that keeps sliding on a curved surface between two impacts.
+    bool SlideOnCurvedSurface(const FVector& Touch, const FVector& N);
     /** Refines a candidate plane against the owner-integrated vertices and
      * already established unilateral support; returns only a new contact. */
+    // Arrival of a turning corner on a curved static surface.
+    bool RefineCurvedTOI(UWorld* World, SHitResult& Hit, bool bFound, float Delta) const;
     bool RefineExactPlanarTOI(SHitResult& Hit, float Delta,
         Speed::PreparedExecution::FNativeBoxPlanarRefinementValues* Readback = nullptr) const;
     /** Projects only the float-TOI roundoff of an arriving edge/face; never
@@ -434,6 +442,19 @@ private:
     int32 LastResolvedGroundHitFrame = INDEX_NONE;
     float RestOfStepForResponse = 0.f; // never outlives the response it was set for
     bool bPushAlreadyInVelocity = false;
+    /** Velocity and spin that the box would have if the push of its forces, for the time set by ImpactPushAhead, had already been given. False when that setting is off. */
+    bool GetStateWithPushAhead(const SKinematic& State, double Closing, FVector& OutVelocity, FVector& OutSpin) const;
+    /** Speed at which a hollow surface comes towards a point that slides along it, over the given seconds ahead of it, or behind it when negative. Zero on a flat face. */
+    double GetSurfaceComingSpeed(const Speed::IStaticCollisionWorld& World, const FVector& Touch, const FVector& N, const FVector& PointVelocity, double Seconds) const;
+    /** True where ImpactOnCurves leaves the contact to the older answer: see OlderAnswerOnBulges. */
+    bool KeepsOlderAnswerAt(const FVector& Touch, const FVector& N) const;
+    /** True when the surface falls away from its tangent plane around the contact, or under the centre of the body. */
+    bool SurfaceBulgesAt(const Speed::IStaticCollisionWorld& World, const FVector& Touch, const FVector& N) const;
+    double StepSecondsForBounce = 0.; // set at the start of every step
+    /** Ends the step: removes from the owner the part of its impacts that the push of its forces makes needless. */
+    void TakeBackNeedlessPush();
+    FVector NeedlessPush = FVector::ZeroVector; // both are zero between steps
+    FVector NeedlessTurn = FVector::ZeroVector;
     bool bHasGroundContact = false; // true if we have at least one ground contact this frame
     bool bFreshEdgeRecoverCandidate = false; // one-frame edge contact kept for car-level auto-recover
     float StableTime = 0.f;

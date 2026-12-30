@@ -172,6 +172,7 @@ bool SupportReuseRequested()
 static TAutoConsoleVariable<int32> CVarIAmSpeedCoupledContactSpeedLimits(
  TEXT("p.IAmSpeed.Contact.CoupledSpeedLimits"),1,
  TEXT("Solve box/analytic-plane contact impulses and linear/angular speed-limit reactions together. 0 selects legacy independent clipping for comparison."));
+static int32 GetBoxImpactOnCurves();
 static TAutoConsoleVariable<float> CVarIAmSpeedBoxContactResponseTime(
  TEXT("p.IAmSpeed.Box.ContactResponseTime"),0.001f,
  TEXT("Physical contact regularization horizon in seconds, independent of frame dt. Critical effective spring/damper CFM and positive-gap candidate closing bounds. 0 selects rigid contacts. No positional snapping or adjusted TOI."));
@@ -375,9 +376,16 @@ namespace
         const FVector& SupportNormal,
         const float Dt,
         const bool bEnableDamping,
-        const TCHAR* Source)
+        const TCHAR* Source,
+        const bool bOlderAnswer)
     {
         if (!ParentComponent || !bIsMainSubBody || !bEnableDamping || Dt <= 0.f)
+        {
+            return;
+        }
+
+        // The box then has its real friction on the curve. This stand-in would brake it twice, and only in some steps.
+        if (GetBoxImpactOnCurves() >= 2 && !bOlderAnswer)
         {
             return;
         }
@@ -796,7 +804,6 @@ bool UBoxSubBody::HasCurrentExactPlanarContact() const
         const auto Witness = SweepCoplanarSupport(*World, Probe, GroundHit.ImpactPoint, N, GroundHit.MaterialId, Roundoff);
         if (Witness.bHit && !Witness.bStartPenetrating && !Witness.bSurfaceNormalMayVary &&
             Witness.GeometricErrorBoundCm == 0 && Witness.SurfaceFeatureKind == Speed::EContactFeatureKind::Face &&
-            Witness.SourceId == GroundHit.SourceId && Witness.SurfaceId == GroundHit.SurfaceId &&
             Witness.Normal.Equals(N, 32 * DBL_EPSILON)) return Decision(true, TEXT("exact_current_provider_contact"), MinimumGap, true, Roundoff);
     }
     return Decision(false, TEXT("finite_provider_witness_rejected"), MinimumGap, true, Roundoff);
@@ -1033,6 +1040,139 @@ bool UBoxSubBody::PublishExactStaticSupport()
     CurrentGroundContactsWS.Reset(4);
     for (const FVector& P : Support.Points) CurrentGroundContactsWS.Add(P);
     return true;
+}
+
+bool UBoxSubBody::GetStateWithPushAhead(const SKinematic& State, const double Closing, FVector& OutVelocity, FVector& OutSpin) const
+{
+    const double Seconds = FMath::Clamp(double(CVarIAmSpeedBoxImpactPushAhead.GetValueOnAnyThread()), 0., 0.05);
+    if (Seconds <= 0) return false;
+    const double From = CVarIAmSpeedBoxImpactPushAheadFrom.GetValueOnAnyThread(), Full = CVarIAmSpeedBoxImpactPushAheadFull.GetValueOnAnyThread();
+    const double Share = Full > From ? FMath::Clamp((Closing - From) / (Full - From), 0., 1.) : 1.;
+    if (Share <= 0) return false;
+    // An earlier answer of this step may still hold a part that will be taken back.
+    OutVelocity = State.Velocity - NeedlessPush;
+    OutSpin = State.AngularVelocity - NeedlessTurn;
+    FVector Push = Seconds * State.Acceleration, Turn = Seconds * State.AngularAcceleration;
+    FVector OwnPush, OwnTurn;
+    if (ParentComponent && ParentComponent->TryGetPushDuringImpact(Seconds, OutVelocity, OutSpin, OwnPush, OwnTurn))
+    {
+        Push = OwnPush;
+        Turn = OwnTurn;
+    }
+    OutVelocity += Share * Push;
+    OutSpin += Share * Turn;
+    return true;
+}
+
+double UBoxSubBody::GetSurfaceComingSpeed(const Speed::IStaticCollisionWorld& World, const FVector& Touch, const FVector& N,
+    const FVector& PointVelocity, const double Seconds) const
+{
+    const FVector Along = PointVelocity - FVector::DotProduct(PointVelocity, N) * N;
+    constexpr double Reach = 10.; // cm, on both sides of the tangent plane
+    Speed::Analytic::FWorldQuery Query;
+    Query.Shape = Speed::Analytic::EQueryShape::Ray;
+    Query.Start = Touch + Seconds * Along + Reach * N;
+    Query.End = Query.Start - 2. * Reach * N;
+    Query.TraceChannel = static_cast<uint8>(GetCollisionChannel());
+    Query.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
+    Query.bApplyCollisionFilter = true;
+    Query.bAuthorityOnly = true;
+    Query.bIncludeCompactPatches = true;
+    const Speed::Analytic::FWorldHit Hit = World.SweepSingle(Query);
+    if (!Hit.bHit || Hit.bStartPenetrating) return 0.;
+    // Behind the point (negative time), the surface has already turned by the same measure with the opposite sign.
+    const double Turned = FVector::DotProduct(Along, FVector(Hit.Normal).GetSafeNormal());
+    return FMath::Max(0., Seconds < 0. ? Turned : -Turned);
+}
+
+static TAutoConsoleVariable<int32> CVarIAmSpeedBoxOlderAnswerOnBulges(
+    TEXT("p.IAmSpeed.Box.OlderAnswerOnBulges"), 0,
+    TEXT("1: ImpactOnCurves leaves surfaces that bulge towards the box, such as a round post, and those that fall away under its centre to the older answer. ")
+    TEXT("0 (default): it also answers there, with the corners near the tangent plane. Must match on every simulating peer."),
+    ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxCurveAnswerTolerance(
+    TEXT("p.IAmSpeed.Box.CurveAnswerTolerance"), 0.f,
+    TEXT("cm/s. ImpactOnCurves keeps an answer that still changes by less than this when its calculation ends. ")
+    TEXT("0 (default): it drops such an answer and the older one acts. Must match on every simulating peer."),
+    ECVF_Default);
+
+bool UBoxSubBody::KeepsOlderAnswerAt(const FVector& Touch, const FVector& N) const
+{
+    if (CVarIAmSpeedBoxOlderAnswerOnBulges.GetValueOnAnyThread() == 0 || GetBoxImpactOnCurves() == 0 || !ParentComponent || N.IsNearlyZero()) return false;
+    const Speed::IStaticCollisionWorld* World = ParentComponent->GetStaticCollisionWorldForFrame();
+    const bool bBulges = World && SurfaceBulgesAt(*World, Touch, N);
+#if !UE_BUILD_SHIPPING
+    if (bBulges && CVarIAmSpeedAutoRecoverContactDebug.GetValueOnAnyThread() != 0)
+        UE_LOG(BoxSubBodyLog, Display, TEXT("[BulgingSurface] p=%s n=%s frame=%u"), *Touch.ToString(), *N.ToString(), ParentComponent->NumFrame());
+#endif
+    return bBulges;
+}
+
+bool UBoxSubBody::SurfaceBulgesAt(const Speed::IStaticCollisionWorld& World, const FVector& Touch, const FVector& N) const
+{
+    constexpr double Aside = 2., Reach = 10., Bulge = 0.05, FallsAway = 1.; // cm: Bulge is the drop of a cylinder of 40 cm radius
+    const auto Sweep = [&](const FVector& Start, const double Length)
+    {
+        Speed::Analytic::FWorldQuery Query;
+        Query.Shape = Speed::Analytic::EQueryShape::Ray;
+        Query.Start = Start;
+        Query.End = Start - Length * N;
+        Query.TraceChannel = static_cast<uint8>(GetCollisionChannel());
+        Query.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
+        Query.bApplyCollisionFilter = true;
+        Query.bAuthorityOnly = true;
+        Query.bIncludeCompactPatches = true;
+        return World.SweepSingle(Query);
+    };
+    // Beside a post, one edge of the box touches the flat wall while its centre faces the post or the opening. The tangent
+    // plane does not carry the box there. The centre is always on the free side, so a hollow surface is met before the plane.
+    // The timing asks before the body has moved and the answer once it touches: both look where the centre is at the contact.
+    const SKinematic State = ParentComponent->GetKinematicState();
+    const FQuat BoxQ = State.Rotation * GetLocalRotation();
+    const FVector BoxCenter = State.Location + State.Rotation.RotateVector(GetLocalOffset() - ParentComponent->GetPhysCenterOfMassLocal());
+    // Within this step at most. A corner already there may slide or leave: the contact is now, whatever the others do.
+    constexpr double Touches = 0.05; // cm
+    double Arrival = StepSecondsForBounce;
+    for (int32 Corner = 0; Corner < 8; ++Corner)
+    {
+        const FVector Point = BoxCenter + BoxQ.RotateVector(FVector((Corner & 1) ? BoxExtent.X : -BoxExtent.X,
+            (Corner & 2) ? BoxExtent.Y : -BoxExtent.Y, (Corner & 4) ? BoxExtent.Z : -BoxExtent.Z));
+        const double Gap = FMath::Max(0., FVector::DotProduct(Point - Touch, N));
+        const double Approach = -FVector::DotProduct(State.Velocity + FVector::CrossProduct(State.AngularVelocity, Point - State.Location), N);
+        if (Gap <= Touches) Arrival = 0.;
+        else if (Approach > 0.) Arrival = FMath::Min(Arrival, Gap / Approach);
+    }
+    const FVector Center = State.Location + Arrival * State.Velocity;
+    const double Height = FVector::DotProduct(Center - Touch, N);
+    if (Height > 0.)
+    {
+        const Speed::Analytic::FWorldHit Under = Sweep(Center, Height + FallsAway);
+        if (!Under.bHit) return true;
+    }
+    FVector First, Second;
+    N.FindBestAxisVectors(First, Second);
+    double Drop[4] = {};
+    for (int32 I = 0; I < 4; ++I)
+    {
+        // On a cylinder, the drops of the two directions add up to the same value however they lie around its axis.
+        const FVector Direction = (I & 1 ? -1. : 1.) * (I < 2 ? First : Second);
+        const Speed::Analytic::FWorldHit Hit = Sweep(Touch + Aside * Direction + Reach * N, 2. * Reach);
+        if (Hit.bHit && !Hit.bStartPenetrating) Drop[I] = FVector::DotProduct(Touch - FVector(Hit.Point), N);
+    }
+    return Drop[0] + Drop[1] + Drop[2] + Drop[3] > 2. * Bulge;
+}
+
+void UBoxSubBody::TakeBackNeedlessPush()
+{
+    if (NeedlessPush.IsZero() && NeedlessTurn.IsZero()) return;
+    const FVector Push = NeedlessPush, Turn = NeedlessTurn;
+    NeedlessPush = NeedlessTurn = FVector::ZeroVector;
+    if (!ParentComponent || ParentComponent->IsFrozen()) return;
+    const SKinematic State = ParentComponent->GetKinematicState();
+    ParentComponent->SetPhysCOMVelocity(State.Velocity - Push);
+    ParentComponent->SetPhysAngularVelocity(State.AngularVelocity - Turn);
+    ParentComponent->UpdateSubBodiesKinematics();
 }
 
 void UBoxSubBody::ResetForFrame(const float& Delta)
@@ -1372,6 +1512,12 @@ FLowerPreTransportPointTrial PreviewLowerPreTransportPoint(
 }
 }
 
+bool UBoxSubBody::SlideOnCurvedSurface(const FVector& Touch, const FVector& N)
+{
+    return GetBoxImpactOnCurves() >= 2 && !ParentComponent->ISpeedComponent::HasFixedConstraintsOtherThan(this) &&
+        !KeepsOlderAnswerAt(Touch, N) && SolveCurvedContact(Touch, N, 0.);
+}
+
 bool UBoxSubBody::ProjectEstablishedStaticContactImpl(
     const float& Delta, const bool bProjectVelocity)
 {
@@ -1625,6 +1771,7 @@ bool UBoxSubBody::ProjectEstablishedStaticContactImpl(
                 GetVelocityAtPoint(ContactPoint), Normal);
             if (!Normal.IsNearlyZero() && NormalSpeed < 0.0f)
             {
+                if (bProjectVelocity && SlideOnCurvedSurface(ContactPoint, Normal)) return true;
                 if (bProjectVelocity && PassesLowerPointBackboardScope(Normal))
                 {
                     const SKinematic Pre = ParentComponent->GetKinematicState();
@@ -1741,6 +1888,7 @@ bool UBoxSubBody::ProjectEstablishedStaticContactImpl(
     if (bProjectVelocity && NormalSpeed < 0.0f &&
 		!bDeferVelocityTransportToSubordinateSupport)
     {
+		if (SlideOnCurvedSurface(ContactPoint, Normal)) return true;
 		const FVector RotationalPointVelocity =
 			GetVelocityAtPoint(ContactPoint) -
 			ParentComponent->GetPhysCOMVelocity();
@@ -2120,6 +2268,13 @@ bool UBoxSubBody::SweepTOI(const float& RemainingDelta, float& OutTOI)
 }
 
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedBoxImpactOnCurves(
+    TEXT("p.IAmSpeed.Box.ImpactOnCurves"), 0,
+    TEXT("1: a box that hits a curved static surface keeps its ordinary bounce and friction, solved on the plane that touches the surface there. 2: as 1 without bounce, and friction also acts while the box slides along the surface. 3: as 2 with bounce. ")
+    TEXT("0 (default): the older answer limits that push, and the correction at the end of the step does the rest. Must match on every simulating peer."),
+    ECVF_Default);
+static int32 GetBoxImpactOnCurves() { return CVarIAmSpeedBoxImpactOnCurves.GetValueOnAnyThread(); }
+
 bool UBoxSubBody::SweepVsGround(UWorld* World, SHitResult& OutHit, const float& Delta, float& OutTOI)
 {
     OutTOI = Delta;
@@ -2234,6 +2389,8 @@ bool UBoxSubBody::SweepVsGround(UWorld* World, SHitResult& OutHit, const float& 
             }
         });
     }
+    if (CVarIAmSpeedBoxImpactOnCurves.GetValueOnAnyThread() != 0 && StaticWorld && !bExactPlanarContact)
+        bFoundGroundHit = RefineCurvedTOI(World, Hit, bFoundGroundHit, Delta);
     if (!bFoundGroundHit) return false;
     OutHit = Hit;
     if (bExactPlanarContact || (StaticWorld && Hit.SourceId != 0 && Hit.SurfaceId != 0))
@@ -2623,7 +2780,8 @@ void UBoxSubBody::ResolveHitVsGround(const float& Dt)
             EffectiveN,
             Dt,
             bUpsideDownRoofSlideCandidate,
-            TEXT("SeparatingRoofSlide"));
+            TEXT("SeparatingRoofSlide"),
+        bUpsideDownRoofSlideCandidate && EffectiveHit.bSurfaceNormalMayVary && KeepsOlderAnswerAt(EffectiveHit.ImpactPoint, EffectiveN));
 
         UpdatePersistentGroundContact(Dt);
 
@@ -3575,7 +3733,8 @@ void UBoxSubBody::ResolveWallOrGutter(const float& Dt, const SHitResult& Hit)
         N,
         Dt,
         bApplyWallGutterSlideDamping,
-        TEXT("WallGutter"));
+        TEXT("WallGutter"),
+        bApplyWallGutterSlideDamping && Hit.bSurfaceNormalMayVary && KeepsOlderAnswerAt(Hit.ImpactPoint, N));
 
 #if !UE_BUILD_SHIPPING
     if (CVarIAmSpeedAutoRecoverContactDebug.GetValueOnAnyThread() != 0 &&
@@ -3953,7 +4112,8 @@ void UBoxSubBody::ResolveDirectGroundSupport(const float& Dt, const SHitResult& 
         N,
         Dt,
         bUpsideDownRoofSlideSupport || HasRoofSurfaceTraversalSupport(),
-        TEXT("DirectRoofSlide"));
+        TEXT("DirectRoofSlide"),
+        (bUpsideDownRoofSlideSupport || HasRoofSurfaceTraversalSupport()) && Hit.bSurfaceNormalMayVary && KeepsOlderAnswerAt(Hit.ImpactPoint, N));
 
 // #if !UE_BUILD_SHIPPING
     /*UE_LOG(BoxSubBodyLog, Warning,
@@ -5188,6 +5348,14 @@ void UBoxSubBody::UpdatePersistentGroundContact(const float& Dt, const bool bDir
 
 bool UBoxSubBody::CanResolveRepeatedContact(const SHitResult& Hit) const
 {
+    // Another corner, or the same one after its bounce, can meet a curved surface later in the step.
+    if (CVarIAmSpeedBoxImpactOnCurves.GetValueOnAnyThread() != 0 && ParentComponent && ParentComponent->GetStaticCollisionWorldForFrame() &&
+        Hit.bSurfaceNormalMayVary && !Hit.bStartPenetrating && Hit.SourceId != 0 && Hit.SurfaceId != 0 &&
+        Hit.ContactFeatureThis == Speed::EContactFeatureKind::Vertex && Hit.Component.IsValid() &&
+        Hit.Component->GetCollisionObjectType() == ECC_WorldStatic &&
+        FVector::DotProduct(GetVelocityAtPoint(Hit.ImpactPoint), Hit.ImpactNormal) < -GetImpactThreshold() &&
+        !KeepsOlderAnswerAt(Hit.ImpactPoint, Hit.ImpactNormal))
+        return true;
     return ParentComponent && ParentComponent->GetStaticCollisionWorldForFrame() &&
         Speed::Collision::IsEligibleExactStaticRepeatHit(Hit) && Hit.Component.IsValid() &&
         Hit.Component->GetCollisionObjectType() == ECC_WorldStatic;
@@ -5323,6 +5491,100 @@ bool UBoxSubBody::TryGetStaticContactAcceleration(FVector& Linear, FVector& Angu
     Linear = Response.DeltaVelocity;
     Angular = Response.DeltaAngularVelocity;
     return !Linear.IsZero() || !Angular.IsZero();
+}
+
+bool UBoxSubBody::RefineCurvedTOI(UWorld* World, SHitResult& Hit, bool bFound, float Delta) const
+{
+    // The box sweep keeps the attitude of the start: it cannot tell when a turning corner arrives.
+    if (bFound && (!Hit.bSurfaceNormalMayVary || Hit.bStartPenetrating)) return true;
+    const SKinematic& Initial = ParentComponent->GetKinematicState();
+    if (Initial.AngularVelocity.IsZero() && Initial.AngularAcceleration.IsZero()) return bFound;
+    if (bFound && KeepsOlderAnswerAt(Hit.ImpactPoint, Hit.ImpactNormal)) return true;
+    const Speed::IStaticCollisionWorld* StaticWorld = ParentComponent->GetStaticCollisionWorldForFrame();
+    const USpeedWorldSubsystem* Bridge = World ? World->GetSubsystem<USpeedWorldSubsystem>() : nullptr;
+    if (!StaticWorld || !Bridge || Delta <= 0) return bFound;
+
+    // Follow each corner along its own path, cut into straight pieces: they stay within 0.01 cm of it.
+    constexpr int32 Pieces = 2;
+    const FVector ToCenter = GetLocalOffset() - ParentComponent->GetPhysCenterOfMassLocal();
+    const FVector StartCenter = Initial.Location + Initial.Rotation.RotateVector(ToCenter);
+    const auto CornerAt = [&](const int32 Corner, const float Time)
+    {
+        const SKinematic Pose = Initial.Integrate(Time);
+        const FVector Local((Corner & 1) ? BoxExtent.X : -BoxExtent.X,
+            (Corner & 2) ? BoxExtent.Y : -BoxExtent.Y, (Corner & 4) ? BoxExtent.Z : -BoxExtent.Z);
+        return Pose.Location + Pose.Rotation.RotateVector(ToCenter + GetLocalRotation().RotateVector(Local));
+    };
+    // The sweep found an edge or a face. On a hollow surface it is a squarely landing edge, as in a straight climb, and its
+    // corners touch first: follow them. On a surface that bulges, the box is already inside when its corners arrive, or no
+    // corner arrives: the sweep then keeps its answer.
+    const bool bBetweenCorners = bFound && Hit.ContactFeatureThis != Speed::EContactFeatureKind::Vertex;
+    const auto IsInsideAt = [&](const float Time)
+    {
+        constexpr double Inside = 0.05; // cm
+        const SKinematic Pose = Initial.Integrate(Time);
+        Speed::Analytic::FWorldQuery Box;
+        Box.Shape = Speed::Analytic::EQueryShape::Box;
+        Box.Start = Box.End = FVector3d(Pose.Location + Pose.Rotation.RotateVector(ToCenter));
+        Box.Rotation = FQuat4d(Pose.Rotation * GetLocalRotation());
+        Box.HalfExtent = FVector3d(BoxExtent);
+        Box.bApplyCollisionFilter = true; Box.bAuthorityOnly = true; Box.bIncludeCompactPatches = true;
+        Box.TraceChannel = static_cast<uint8>(GetCollisionChannel());
+        Box.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
+        Box.RequiredSourceId = Hit.SourceId; Box.RequiredSurfaceId = Hit.SurfaceId; Box.RequiredCanonicalGroupId = Hit.CanonicalGroupId;
+        Box.InitialOverlapTolerance = 0;
+        const auto Overlap = StaticWorld->SweepSingle(Box);
+        return Overlap.bHit && Overlap.bStartPenetrating && Overlap.PenetrationDepth > Inside;
+    };
+    Speed::Analytic::FWorldQuery Probe;
+    Probe.Shape = Speed::Analytic::EQueryShape::Ray;
+    Probe.bApplyCollisionFilter = true; Probe.bAuthorityOnly = true; Probe.bIncludeCompactPatches = true;
+    Probe.TraceChannel = static_cast<uint8>(GetCollisionChannel());
+    Probe.BlockingObjectTypes = Speed::GetBlockingResponseMask(GetResponseParams().CollisionResponse);
+    Speed::Analytic::FWorldHit First;
+    int32 FirstCorner = INDEX_NONE;
+    float FirstTime = Delta;
+    bool bLeftToSweep = false; // a corner arrives on a surface that bulges: a contact found by the sweep stays
+    for (int32 Corner = 0; Corner < 8; ++Corner)
+    {
+        FVector From = CornerAt(Corner, 0);
+        for (int32 Piece = 0; Piece < Pieces; ++Piece)
+        {
+            const float Low = Delta * Piece / Pieces, High = Delta * (Piece + 1) / Pieces;
+            if (Low >= FirstTime) break;
+            const FVector To = CornerAt(Corner, High);
+            Probe.Start = From; Probe.End = To; From = To;
+            const auto Witness = StaticWorld->SweepSingle(Probe);
+            // A flat face has its own exact arrival, and a corner already behind the surface belongs to the end of the step.
+            if (!Witness.bHit || Witness.bStartPenetrating || !Witness.bSurfaceNormalMayVary) continue;
+            if (FVector::DotProduct(Probe.End - Probe.Start, Witness.Normal) >= 0) continue;
+            // After an impact, roundoff can leave a corner a hair behind the surface. On its way out it meets the back of
+            // that surface, whose normal points away from the box: answering it would pull the box in.
+            if (FVector::DotProduct(StartCenter - Witness.Point, Witness.Normal) <= 0) continue;
+            if (KeepsOlderAnswerAt(Witness.Point, FVector(Witness.Normal).GetSafeNormal())) { bLeftToSweep = true; continue; }
+            float Before = Low, After = High;
+            for (int32 Iteration = 0; Iteration < 32; ++Iteration)
+            {
+                const float Mid = Before + (After - Before) * .5f;
+                if (Mid == Before || Mid == After) break;
+                if (FVector::DotProduct(CornerAt(Corner, Mid) - Witness.Point, Witness.Normal) >= 0) Before = Mid; else After = Mid;
+            }
+            if (FirstCorner == INDEX_NONE || Before < FirstTime) { First = Witness; FirstCorner = Corner; FirstTime = Before; }
+            break;
+        }
+    }
+    if (bBetweenCorners && IsInsideAt(FirstTime)) return true;
+    if (FirstCorner == INDEX_NONE) return bFound && bLeftToSweep;
+    const auto Source = Bridge->FindAnalyticSourceComponent(First.SourceId);
+    if (!Source.IsValid()) return bFound;
+    const uint32 Tag = Hit.FrameTag;
+    Hit = SHitResult::FromAnalyticHit(First, Delta, Source.Get(), Tag);
+    Hit.TOI = FirstTime;
+    Hit.Location = Initial.Integrate(FirstTime).Location;
+    Hit.ContactPointThis = CornerAt(FirstCorner, FirstTime);
+    Hit.ContactFeatureThis = Speed::EContactFeatureKind::Vertex;
+    Hit.ContactFeatureIndexThis = static_cast<int8>(FirstCorner);
+    return true;
 }
 
 bool UBoxSubBody::RefineExactPlanarTOI(SHitResult& Hit, float Delta,
@@ -5866,6 +6128,140 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
     LastResolvedGroundHitFrame = ParentComponent->NumFrame();
     bPushAlreadyInVelocity = bRestedTogether;
     if (bNotifyImpact) ParentComponent->RcvImpactOnSubBody(*this, CurrentHit.ImpactPoint);
+    return true;
+}
+
+bool UBoxSubBody::SolveCurvedContact(const FVector& Touch, const FVector& N, const double Bounce, bool* bOutTooEarly)
+{
+    const Speed::IStaticCollisionWorld* World = ParentComponent->GetStaticCollisionWorldForFrame();
+    if (!World || !HasToApplyRestForce() || ParentComponent->GetPhysMass() <= 0 || N.IsNearlyZero()) return false;
+    const SKinematic State = ParentComponent->GetKinematicState();
+    const auto ApproachAt = [&State, &N](const FVector& Point)
+    {
+        return FMath::Max(0., -FVector::DotProduct(
+            State.Velocity + FVector::CrossProduct(State.AngularVelocity, Point - State.Location), N));
+    };
+    // The corners that would land within the response time answer with the point that lands now. The speed asked
+    // of each goes in a straight line from its bounce, when it touches, to its own approach speed.
+    const double Horizon = FMath::Max(1e-6, double(CVarIAmSpeedBoxContactResponseTime.GetValueOnAnyThread()));
+    const FQuat BoxQ = State.Rotation * GetLocalRotation();
+    const FVector BoxCenter = State.Location + State.Rotation.RotateVector(GetLocalOffset() - ParentComponent->GetPhysCenterOfMassLocal());
+    struct FCorner { FVector Point; double Gap; };
+    TArray<FCorner, TInlineAllocator<8>> Near;
+    double Nearest = DBL_MAX;
+    for (int32 Corner = 0; Corner < 8; ++Corner)
+    {
+        const FVector Local((Corner & 1) ? BoxExtent.X : -BoxExtent.X,
+            (Corner & 2) ? BoxExtent.Y : -BoxExtent.Y, (Corner & 4) ? BoxExtent.Z : -BoxExtent.Z);
+        const FVector Point = BoxCenter + BoxQ.RotateVector(Local);
+        const double Gap = FMath::Max(0., FVector::DotProduct(Point - Touch, N));
+        Nearest = FMath::Min(Nearest, Gap);
+        if (Gap < ApproachAt(Point) * Horizon) Near.Add({ Point, Gap });
+    }
+    // One corner is always the lowest point of the box. If none has reached the plane, nothing touches yet: after the impact
+    // was timed, the wheels lifted the car. A push at the expected point would be one-sided and would come from nowhere.
+    constexpr double CornerTouches = 0.05; // cm
+    if (Nearest > CornerTouches)
+    {
+        if (bOutTooEarly) *bOutTooEarly = true;
+        return false;
+    }
+    if (Near.IsEmpty()) Near.Add({ Touch, 0. });
+    Near.StableSort([](const FCorner& A, const FCorner& B) { return A.Gap < B.Gap; });
+
+    FVector Points[4];
+    double Gaps[4] = {}, Targets[4] = {};
+    const int32 Count = FMath::Min(4, Near.Num());
+    for (int32 I = 0; I < Count; ++I)
+    {
+        const double Approach = ApproachAt(Near[I].Point);
+        Points[I] = Near[I].Point;
+        Gaps[I] = Near[I].Gap;
+        Targets[I] = FMath::Max(-Approach, Bounce * Approach - (1. + Bounce) * Gaps[I] / Horizon);
+    }
+    // The owner limits its own speeds afterwards: the push itself does not know them.
+    constexpr double NoLimit = 1e9;
+    const auto Answer = Speed::SolveBoundedPlanarContact(MakeArrayView(Points, Count), MakeArrayView(Gaps, Count), N,
+        State.Location, State.Velocity, State.AngularVelocity, 1. / ParentComponent->GetPhysMass(), RotateLocalInverseInertia(BoxQ),
+        Bounce, GetStaticWorldContactFriction(World, N), NoLimit, NoLimit, Horizon, false, MakeArrayView(Targets, Count),
+        FMath::Max(0., double(CVarIAmSpeedBoxCurveAnswerTolerance.GetValueOnAnyThread())));
+#if !UE_BUILD_SHIPPING
+    if (CVarIAmSpeedAutoRecoverContactDebug.GetValueOnAnyThread() != 0)
+        UE_LOG(BoxSubBodyLog, Display, TEXT("[CurvedImpact] kind=%s p=%s com=%s q=%s corner=%d frame=%u solved=%d count=%d nearest=%.9g closing=%.9g bounce=%.9g toi=%.9g n=%s v=%s w=%s dv=%s dw=%s"),
+            Bounce > 0 ? TEXT("impact") : TEXT("slide"), *Touch.ToString(), *State.Location.ToString(), *BoxQ.ToString(), CurrentHit.ContactFeatureIndexThis,
+            ParentComponent->NumFrame(), Answer.Contact.bSolved ? 1 : 0, Count, Nearest, ApproachAt(Touch), Bounce, double(CurrentHit.TOI),
+            *N.ToString(), *State.Velocity.ToString(), *State.AngularVelocity.ToString(),
+            *Answer.Contact.DeltaVelocity.ToString(), *Answer.Contact.DeltaAngularVelocity.ToString());
+#endif
+    if (!Answer.Contact.bSolved) return false;
+
+    ParentComponent->SetPhysCOMVelocity(State.Velocity + Answer.Contact.DeltaVelocity);
+    ParentComponent->SetPhysAngularVelocity(State.AngularVelocity + Answer.Contact.DeltaAngularVelocity);
+    ParentComponent->UpdateSubBodiesKinematics();
+    return true;
+}
+
+bool UBoxSubBody::TryResolveCurvedImpact()
+{
+    if (CVarIAmSpeedBoxImpactOnCurves.GetValueOnAnyThread() == 0 || !ParentComponent) return false;
+    // Wheels push through their suspension: only another part that does not move holds the box.
+    if (ParentComponent->ISpeedComponent::HasFixedConstraintsOtherThan(this)) return false;
+    const Speed::IStaticCollisionWorld* World = ParentComponent->GetStaticCollisionWorldForFrame();
+    if (!World || !HasToApplyRestForce() || CurrentHit.SourceId == 0 || CurrentHit.SurfaceId == 0 ||
+        !CurrentHit.bSurfaceNormalMayVary || CurrentHit.bStartPenetrating ||
+        !CurrentHit.Component.IsValid() || CurrentHit.Component->GetCollisionObjectType() != ECC_WorldStatic ||
+        ParentComponent->GetPhysMass() <= 0)
+        return false;
+
+    const FVector N = CurrentHit.ImpactNormal.GetSafeNormal();
+    // The answer below takes the corners near the tangent plane for the points that touch. On a surface that bulges, such as
+    // a round post, the box touches between its corners: the older answer uses the point where it touches.
+    if (KeepsOlderAnswerAt(CurrentHit.ImpactPoint, N)) return false;
+    const SKinematic State = ParentComponent->GetKinematicState();
+    const auto ApproachAt = [&State, &N](const FVector& Point)
+    {
+        return FMath::Max(0., -FVector::DotProduct(
+            State.Velocity + FVector::CrossProduct(State.AngularVelocity, Point - State.Location), N));
+    };
+    // A slower contact slides: the established contact follows the surface, and small bounces would never end.
+    const double Threshold = FMath::Max(1., double(GetImpactThreshold()));
+    const double Closing = ApproachAt(CurrentHit.ImpactPoint);
+    if (Closing <= Threshold) return false;
+    // A box that slides along a hollow curve meets the surface again and again. That is not an impact and must not bounce.
+    // In each step the surface turns towards the box by some speed. The answer goes partly into the box's spin, and a box at
+    // its spin limit loses that part at the end of the step: the next contact then has to give it again. Contacts settle at the
+    // speed of the turn divided by the part of the answer that goes into the box's velocity, which its shape and mass set.
+    double Sliding = Threshold;
+    if (GetBoxImpactOnCurves() >= 3)
+    {
+        const FVector Arm = CurrentHit.ImpactPoint - State.Location;
+        const FVector PointVelocity = State.Velocity + FVector::CrossProduct(State.AngularVelocity, Arm);
+        const FVector Direction = (PointVelocity - FVector::DotProduct(PointVelocity, N) * N).GetSafeNormal();
+        const FVector Axis = FVector::CrossProduct(N, Direction);
+        const FMatrix InverseInertia = RotateLocalInverseInertia(State.Rotation * GetLocalRotation());
+        const double AlongArm = FVector::DotProduct(Arm, Direction);
+        const double PerVelocityShare = 1. + ParentComponent->GetPhysMass() * AlongArm * AlongArm *
+            FVector::DotProduct(Axis, FVector(InverseInertia.TransformVector(Axis)));
+        const double Turn = FMath::Max(
+            GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, StepSecondsForBounce),
+            GetSurfaceComingSpeed(*World, CurrentHit.ImpactPoint, N, PointVelocity, -StepSecondsForBounce));
+        Sliding = FMath::Max(Threshold, PerVelocityShare * Turn);
+    }
+    const double Bounce = GetBoxImpactOnCurves() == 2 ? 0.
+        : GetRestitution() * FMath::Clamp((Closing - Sliding) / Sliding, 0., 1.);
+
+    // Nothing to answer yet: the next sweep of this step finds the real contact, and the end of the step keeps the box outside.
+    bool bTooEarly = false;
+    if (!SolveCurvedContact(CurrentHit.ImpactPoint, N, Bounce, &bTooEarly)) return bTooEarly;
+
+    // The push just given is the whole answer. A held contact would also cancel every force that presses the car towards the
+    // surface, as if its center were held: with only the nose on a ramp, the rear would no longer be pulled down.
+    if (GetBoxImpactOnCurves() < 2) RegisterCurrentHitAsConstraint();
+    LastResolvedGroundHitFrame = ParentComponent->NumFrame();
+    LastWallOrGutterFrame = ParentComponent->NumFrame();
+    LastWallOrGutterN = N;
+    LastWallOrGutterUpDot = N.Z;
+    ParentComponent->RcvImpactOnSubBody(*this, CurrentHit.ImpactPoint);
     return true;
 }
 
