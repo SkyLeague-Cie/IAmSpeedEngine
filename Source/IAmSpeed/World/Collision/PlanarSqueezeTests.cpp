@@ -42,8 +42,12 @@ bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 	const FReference References[] = {
 		{ FQuat(0, 0, 0.0021816598343367697, 0.99999762017735183), FVector(500, 0, -35), FVector(-30.0808072, 0, -87.2121021), FVector(-0.0115497757, -1.2520925, -0.0588337474) },
 		{ FQuat(0, 0, 0.010908091494182374, 0.99994050500014975), FVector(1800, 0, -35), FVector(-95.4112728, 0, -230.660628), FVector(0.363515303, -3.46939342, -0.363978751) },
-		{ FQuat(-0.0018260116073394788, 0.069732569942780001, 0.026113182577443994, 0.99722220997451816), FVector(1800, 600, -35), FVector(-162.243494, 392.30576, -22.8845026), FVector(-0.0118995442, -7.00696075, -1.41278037) },
-		{ FQuat(0, 0, 0, 1), FVector(2300, 0, 0), FVector(-105.246817, 0, 0), FVector(0, -6.21931118, 0) } };
+		{ FQuat(-0.0018260116073394788, 0.069732569942780001, 0.026113182577443994, 0.99722220997451816), FVector(1800, 600, -35), FVector(-162.243494, 392.30576, -22.8845026), FVector(-0.00915702384, -5.39204741, -1.08717303) },
+		{ FQuat(0, 0, 0, 1), FVector(2300, 0, 0), FVector(-105.246817, 0, 0), FVector(0, -5.50021834, 0) },
+		// Here one corner leaves the wall before the next one comes.
+		{ FQuat(0, 0, 0.078459095727844944, 0.99691733373312796), FVector(500, 0, -35), FVector(-100.618183, 0, -75.1458724), FVector(0.272409792, -0.942545185, -0.362803179) },
+		{ FQuat(0, 0, 0.10452846326765347, 0.99452189536827329), FVector(1000, 0, -35), FVector(-100.237857, 0, -108.215671), FVector(0.364914679, -1.37207454, -0.24454782) },
+		{ FQuat(0, 0, 0.15643446504023087, 0.98768834059513777), FVector(1800, 0, -35), FVector(-107.349474, 0, -181.770201), FVector(0.807837385, -2.28629156, -1.9375977) } };
 	for (const FReference& R : References)
 	{
 		const auto Answer = Speed::SolvePlanarSqueeze(MakeHit(R.Q, R.V));
@@ -55,7 +59,7 @@ bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 	for (const double Speed : { 500., 1000., 1800., 2300. })
 	{
 		FVector Previous;
-		for (int32 I = -20; I <= 20; ++I)
+		for (int32 I = -180; I <= 180; ++I)
 		{
 			const FVector Before(Speed, 0, -35);
 			const auto Answer = Speed::SolvePlanarSqueeze(MakeHit(Yaw(I * .25), Before));
@@ -63,8 +67,8 @@ bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("every attitude has an answer"), Answer.bSolved && Mirror.bSolved);
 			const FVector D = Answer.DeltaVelocity, M = Mirror.DeltaVelocity;
 			TestTrue(TEXT("left and right mirror each other"), D.Equals(FVector(M.X, -M.Y, M.Z), 1.e-3));
-			TestTrue(TEXT("the box leaves the wall, more slowly than it came"), Before.X + D.X < 0 && Before.X + D.X > -.3 * Speed);
-			if (I > -20) TestTrue(FString::Printf(TEXT("a quarter of a degree changes the speed by %.1f cm/s at most 50"), (D - Previous).Size()), (D - Previous).Size() <= 50);
+			if (FMath::Abs(I) <= 20) TestTrue(TEXT("the box leaves the wall, more slowly than it came"), Before.X + D.X < 0 && Before.X + D.X > -.3 * Speed);
+			if (I > -180) TestTrue(FString::Printf(TEXT("%.0f cm/s: from %.2f to %.2f degrees the speed changes by %.1f cm/s, at most 50"), Speed, (I - 1) * .25, I * .25, (D - Previous).Size()), (D - Previous).Size() <= 50);
 			Previous = D;
 		}
 	}

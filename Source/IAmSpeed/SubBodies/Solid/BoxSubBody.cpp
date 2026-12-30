@@ -6602,7 +6602,7 @@ bool UBoxSubBody::TryResolveWallSqueeze(const float& Delta, const float& SimTime
     Input.Friction = GetStaticWorldContactFriction(World, N);
     Input.Seconds = FMath::Clamp(double(CVarIAmSpeedBoxWallSqueezeTime.GetValueOnAnyThread()), 0.004, 0.03);
     Input.SlideFade = FMath::Max(0., double(CVarIAmSpeedBoxWallSqueezeSlideFade.GetValueOnAnyThread()));
-    Input.SpinLimit = FMath::Max(0., double(ParentComponent->GetPhysMaxAngularSpeed()));
+    Input.SpinLimit = FMath::Max(0., double(ParentComponent->GetPhysKeptAngularSpeed()));
     Input.SpinSeconds = 1. / 120.; // the limit acts once per step of 1/120 s: a property of the answer, not of the step in use
     const Speed::FPlanarSqueeze Answer = Speed::SolvePlanarSqueeze(Input);
     if (!Answer.bSolved) return false;
