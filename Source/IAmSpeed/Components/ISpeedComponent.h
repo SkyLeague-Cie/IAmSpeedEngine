@@ -426,6 +426,8 @@ public:
 	void RegisterPhysicalConstraint(const FPhysicalContactConstraint& Constraint);
 	void ClearPhysicalConstraints();
 	const TArray<FPhysicalContactConstraint>& GetPhysicalConstraints() const { return PhysicalConstraints; }
+	/** Whole steps per second of the frame this owner is simulating. A partial sweep does not change it. */
+	double GetFullStepsPerSecond() const;
 	/** True when another sub-body supplies a live constraint: an isolated
 	 * rigid-body contact response must then defer to the coupled solver. */
 	virtual bool HasActivePhysicalConstraintsOtherThan(const USSubBody* Source) const;
@@ -473,6 +475,8 @@ protected:
 	}
 
 	TArray<FPhysicalContactConstraint> PhysicalConstraints;
+	// Set by ResetForFrame at each step, 0 before the first one. Not a state to save: it follows from the step itself.
+	double FrameStepsPerSecond = 0.0;
 	Speed::FSimulationSleepState SleepState;
 	Speed::FIdentityKinematicQuantizationCache KinematicQuantizationCache;
 private:

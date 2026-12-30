@@ -615,6 +615,7 @@ SKinematic ISpeedComponent::GetOriginKinematicStateForFrame(const unsigned int& 
 
 void ISpeedComponent::ResetForFrame(const float& Delta)
 {
+	FrameStepsPerSecond = Speed::SimUtils::ComputePhysicsFPS(Delta);
 	for (int32 ConstraintIdx = PhysicalConstraints.Num() - 1; ConstraintIdx >= 0; --ConstraintIdx)
 	{
 		FPhysicalContactConstraint& Constraint = PhysicalConstraints[ConstraintIdx];

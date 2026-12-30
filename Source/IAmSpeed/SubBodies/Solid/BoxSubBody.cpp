@@ -178,11 +178,32 @@ static TAutoConsoleVariable<float> CVarIAmSpeedBoxContactResponseTime(
  TEXT("Physical contact regularization horizon in seconds, independent of frame dt. Critical effective spring/damper CFM and positive-gap candidate closing bounds. 0 selects rigid contacts. No positional snapping or adjusted TOI."));
 
 
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxImpactPushAhead(
+    TEXT("p.IAmSpeed.Box.ImpactPushAhead"), 0.f,
+    TEXT("How much of the push that its forces are giving a box counts when it hits a flat static face with a wheel down, in seconds. Curves do not use it. The box still stops at the surface at the exact time; ")
+    TEXT("the part of that answer which the push makes needless is taken back at the end of the step. 0 (default): none. Must match on every simulating peer."),
+    ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxImpactPushAheadFrom(
+    TEXT("p.IAmSpeed.Box.ImpactPushAheadFromSpeed"), 0.f,
+    TEXT("Closing speed of the impact, in cm/s, below which ImpactPushAhead counts for nothing. It then grows in a straight line up to ImpactPushAheadFullSpeed. Must match on every simulating peer."),
+    ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxImpactPushAheadFull(
+    TEXT("p.IAmSpeed.Box.ImpactPushAheadFullSpeed"), 0.f,
+    TEXT("Closing speed of the impact, in cm/s, from which ImpactPushAhead counts in full. Not above ImpactPushAheadFromSpeed (default): it counts at every speed. Must match on every simulating peer."),
+    ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarIAmSpeedBoxFloorFrictionOnImpact(
+    TEXT("p.IAmSpeed.Box.FloorFrictionOnImpact"), 0,
+    TEXT("1: a box whose floor friction waits for a lasting contact also has it on the first contact with a flat floor. ")
+    TEXT("0 (default): that first contact slides without friction. Must match on every simulating peer."),
+    ECVF_Default);
+
 float UBoxSubBody::GetStaticWorldContactFriction(const Speed::IStaticCollisionWorld* World, const FVector& Normal) const
 {
     // Only static analytical floor reactions use this policy. Pair/ball/other
     // object contacts keep the material coefficient and their existing path.
     if (bPersistentFloorFrictionOnly && World && Normal.Z >= 0.999999 &&
+        CVarIAmSpeedBoxFloorFrictionOnImpact.GetValueOnAnyThread() == 0 &&
         !HasContinuingFloorContact2778()) return 0.0f;
     return GetDynamicFriction();
 }
@@ -1000,6 +1021,7 @@ bool UBoxSubBody::EvaluateStaticBoxSupport(const Speed::IStaticCollisionWorld& W
 void UBoxSubBody::PostPhysicsUpdate()
 {
     Super::PostPhysicsUpdate();
+    TakeBackNeedlessPush();
 #if !UE_BUILD_SHIPPING
     const uint64 roofBoxSupport=::RoofPostProfile::CallbackCurrent?FPlatformTime::Cycles64():0;
 #endif
@@ -1178,6 +1200,8 @@ void UBoxSubBody::TakeBackNeedlessPush()
 void UBoxSubBody::ResetForFrame(const float& Delta)
 {
     Super::ResetForFrame(Delta);
+    NeedlessPush = NeedlessTurn = FVector::ZeroVector;
+    StepSecondsForBounce = FMath::Clamp(double(Delta), 0., 0.05);
 
     const bool bVariableNormalSupportReady =
         !GroundHit.bSurfaceNormalMayVary ||
@@ -5810,6 +5834,13 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedBoxExactAnswerWithMovingContacts(
     TEXT("0: any contact of another part sends it to the older answer, one corner at a time. Must match on every simulating peer."),
     ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedBoxImpactWithWheelsDown(
+    TEXT("p.IAmSpeed.Box.ImpactWithWheelsDown"), 0,
+    TEXT("1: wheels push a box through their suspension and do not hold it, so its impact on a flat static face keeps the exact answer while they touch, ")
+    TEXT("and the corners that are about to land share that answer. 0 (default): any wheel on a surface that does not move sends the impact to the older answer. ")
+    TEXT("Must match on every simulating peer."),
+    ECVF_Default);
+
 bool UBoxSubBody::IsExactWorldAnswerBlocked() const
 {
     return CVarIAmSpeedBoxExactAnswerWithMovingContacts.GetValueOnAnyThread() != 0
@@ -5822,7 +5853,10 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
     // This kernel uses free-body inverse inertia. Existing constraints from
     // other sub-bodies belong to the coupled response, not a later correction
     // applied after committing an incompatible independent box impulse.
-    if (IsExactWorldAnswerBlocked()) return false;
+    // A wheel is not such a constraint: its suspension is a force, and its own
+    // landing answer reads the velocity that this impact leaves.
+    const bool bWheelsDoNotHold = bNotifyImpact && CVarIAmSpeedBoxImpactWithWheelsDown.GetValueOnAnyThread() != 0;
+    if (bWheelsDoNotHold ? ParentComponent->ISpeedComponent::HasFixedConstraintsOtherThan(this) : IsExactWorldAnswerBlocked()) return false;
     const Speed::IStaticCollisionWorld* World = ParentComponent->GetStaticCollisionWorldForFrame();
     if (!World || !HasToApplyRestForce() || CurrentHit.SourceId == 0 ||
         CurrentHit.bSurfaceNormalMayVary || CurrentHit.GeometricErrorBoundCm != 0 ||
@@ -5899,7 +5933,22 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
     // reaction simultaneous. When the exact actual-contact response already
     // respects both bounds, retain ordinary physical CCD arrivals: adding a
     // separated point there can create repeated artificial micro-impacts.
-    if(Coupled2996 && ResponseTime2996>0){
+    // Corners that would land within the response time answer with the one that lands now. The speed asked of
+    // each goes in a straight line from its full bounce, when it touches, to its own approach speed, when it is
+    // too far to matter: a small change of attitude cannot switch between one corner and two.
+    double CornerTargets[4] = {};
+    const bool bCornersTogether = bWheelsDoNotHold && Coupled2996 && ResponseTime2996 > 0 && ImpactRestitution > 0;
+    if (bCornersTogether)
+    {
+        for (int32 I = 0; I < Count; ++I)
+        {
+            const double Approach = FMath::Max(0., -FVector::DotProduct(
+                State.Velocity + FVector::CrossProduct(State.AngularVelocity, Points[I] - State.Location), N));
+            CornerTargets[I] = FMath::Max(-Approach, ImpactRestitution * Approach -
+                (1. + ImpactRestitution) * ContactGaps2996[I] / ResponseTime2996);
+        }
+    }
+    if(Coupled2996 && ResponseTime2996>0 && !bCornersTogether){
         FVector ActualPoints[4];int32 ActualCount=0;
         for(int32 I=0;I<Count;++I)if(ContactGaps2996[I]==0)ActualPoints[ActualCount++]=Points[I];
         if(ActualCount>0 && ActualCount<Count){
@@ -6016,8 +6065,34 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
     }
     if(bRestedTogether){
     }else if(Coupled2996){
-        Bounded2996=Speed::SolveBoundedPlanarContact(MakeArrayView(Points,Count),MakeArrayView(ContactGaps2996,Count),N,State.Location,State.Velocity,State.AngularVelocity,InvMass,InvI,ImpactRestitution,GetStaticWorldContactFriction(World,N),ParentComponent->GetPhysMaxSpeed(),ParentComponent->GetPhysMaxAngularSpeed(),ResponseTime2996);
+        Bounded2996=Speed::SolveBoundedPlanarContact(MakeArrayView(Points,Count),MakeArrayView(ContactGaps2996,Count),N,State.Location,State.Velocity,State.AngularVelocity,InvMass,InvI,ImpactRestitution,GetStaticWorldContactFriction(World,N),ParentComponent->GetPhysMaxSpeed(),ParentComponent->GetPhysMaxAngularSpeed(),ResponseTime2996,false,
+            bCornersTogether ? MakeArrayView(CornerTargets,Count) : TConstArrayView<double>());
         Response=Bounded2996.Contact;
+        FVector VelocityAhead, SpinAhead;
+        double ImpactClosing = 0; // of the corners that touch now
+        for (int32 I = 0; I < Count; ++I)
+            if (ContactGaps2996[I] == 0) ImpactClosing = FMath::Max(ImpactClosing, -FVector::DotProduct(
+                State.Velocity + FVector::CrossProduct(State.AngularVelocity, Points[I] - State.Location), N));
+        if (Response.bSolved && bCornersTogether && GetStateWithPushAhead(State, ImpactClosing, VelocityAhead, SpinAhead))
+        {
+            double TargetsAhead[4] = {};
+            for (int32 I = 0; I < Count; ++I)
+            {
+                const double Approach = FMath::Max(0., -FVector::DotProduct(
+                    VelocityAhead + FVector::CrossProduct(SpinAhead, Points[I] - State.Location), N));
+                TargetsAhead[I] = FMath::Max(-Approach, ImpactRestitution * Approach -
+                    (1. + ImpactRestitution) * ContactGaps2996[I] / ResponseTime2996);
+            }
+            constexpr double NoLimit = 1e9; // the owner limits its own speeds afterwards
+            const auto Ahead = Speed::SolveBoundedPlanarContact(MakeArrayView(Points, Count), MakeArrayView(ContactGaps2996, Count), N,
+                State.Location, VelocityAhead, SpinAhead, InvMass, InvI, ImpactRestitution, GetStaticWorldContactFriction(World, N),
+                NoLimit, NoLimit, ResponseTime2996, false, MakeArrayView(TargetsAhead, Count));
+            if (Ahead.Contact.bSolved)
+            {
+                NeedlessPush += Response.DeltaVelocity - Ahead.Contact.DeltaVelocity;
+                NeedlessTurn += Response.DeltaAngularVelocity - Ahead.Contact.DeltaAngularVelocity;
+            }
+        }
         if(!Response.bSolved)UE_LOG(BoxSubBodyLog,Warning,TEXT("[CoupledContact2996Rejected] frame=%u count=%d responseTime=%.17g"),ParentComponent->NumFrame(),Count,ResponseTime2996);
     }else{
         Response=Speed::SolvePlanarCoulombImpulse(MakeArrayView(Points,Count),N,State.Location,State.Velocity,State.AngularVelocity,InvMass,InvI,ImpactRestitution,GetStaticWorldContactFriction(World,N));
