@@ -342,6 +342,13 @@ public:
 	void AddPhysImpulseBatchAtPoints(const TArray<FVector>& Impulses,
 		const TArray<FVector>& WorldPoints, const USolidSubBody* SubBody = nullptr);
 	void AddPhysAcceleration(const FVector& DeltaAcceleration);
+	/**
+	 * Acceleration to add along Normal so that this body, taken at its center of mass, does not enter Other during the step.
+	 * AlongNormal is the acceleration to answer, negative toward the surface; AlreadyApplied is what was applied before it.
+	 * p.IAmSpeed.Collision.ContactAnswersOnlyApproach selects the contacts; the others answer everything.
+	 */
+	double GetContactReaction(const FVector& Normal, const FVector& ContactPoint, const UPrimitiveComponent* Other,
+		double AlongNormal, double AlreadyApplied = 0.0) const;
 	void AddPhysAngularAcceleration(const FVector& DeltaAngularAcceleration);
 	void AddPhysAngularAccelerationLocal(const FVector& LocalAngularAccel);
 	void AddPhysForceAtPoint(const FVector& Force, const FVector& WorldPoint, const USolidSubBody* SubBody = nullptr);
@@ -462,9 +469,15 @@ protected:
 	void SetPhysCOMVelocityRaw(const FVector& NewVelocity);
 	void SetPhysAngularVelocityRaw(const FVector& NewAngularVelocity);
 	bool IsPhysicalConstraintStillRelevant(const FPhysicalContactConstraint& Constraint) const;
+	// Same as ProjectLinearDeltaAgainstConstraints for an acceleration, but a sphere that leaves a contact keeps what its own separation absorbs.
+	void ProjectAccelerationAgainstConstraints(FVector& DeltaAcceleration) const;
+	// Speed at which this body leaves Other along Normal, or 0 when the setting keeps the full answer of that contact.
+	double GetAbsorbingSeparation(const FVector& Normal, const FVector& ContactPoint, const UPrimitiveComponent* Other) const;
 	void ProjectLinearDeltaAgainstConstraints(FVector& DeltaLinear) const;
 	void ProjectAngularDeltaAgainstConstraints(FVector& DeltaAngular) const;
 	void ProjectPointDeltaAgainstConstraints(FVector& DeltaLinear, FVector& DeltaAngular) const;
+	// Same, but optionally keeps the push and the torque together for a centred sphere on static surfaces.
+	void ProjectPointPairAgainstConstraints(FVector& DeltaLinear, FVector& DeltaAngular, bool bCentredSphereKeepsPair, bool bImpulse) const;
 	static bool AreSimilarPhysicalConstraints(const FPhysicalContactConstraint& A, const FPhysicalContactConstraint& B);
 
 	virtual void SetIsFrozen(bool bFrozen) = 0;
