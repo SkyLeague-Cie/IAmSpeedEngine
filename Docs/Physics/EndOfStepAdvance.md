@@ -33,11 +33,14 @@ carried it, with the same end velocity as with 0.
 - Two bodies that meet within the step read the velocity and the push that a step in one part
   has at that time. What the parts add is set aside for the contact, then given back.
 
-A vehicle whose box rests on something that does not move takes part only as far as its speed
-and its forces take it off: not at all while the step ends pressed down, fully from the push of
-its own weight upward. This includes a face that lies on the floor without any impact, which
-the exact support law holds. A step that no vehicle takes part in is the same as with 0, to the
-last bit. A vehicle that comes to rest in the first part keeps the plain acceleration for the rest.
+A vehicle whose box touches something that does not move takes part only as far as its forces take
+it off: not at all when they press it down, fully from the push of its own weight upward. This
+includes a face that lies on the floor without any impact, which the exact support law holds.
+There the speed at which the face leaves the floor counts as well. After an impact it does not:
+a vehicle that drags one end on the floor while a strong torque presses it down bounces at each
+step, and recorded motions are closer with one acceleration there. A step that no vehicle takes
+part in is the same as with 0, to the last bit. A vehicle that comes to rest in the first part
+keeps the plain acceleration for the rest.
 
 ## Not covered
 
