@@ -40,7 +40,10 @@ namespace Speed::ActorDiagnostics
 	}
 	void FScope::Begin(const FSimulationWorld& World, const ISpeedComponent& Component, EPhase Phase)
 	{
-		const uint64 Id = World.FindStableId(Component);
+		Begin(World.FindStableId(Component), Component, Phase);
+	}
+	void FScope::Begin(const uint64 Id, const ISpeedComponent& Component, EPhase Phase)
+	{
 		if (Id == 0 || Id >= UE_ARRAY_COUNT(Actors)) { ++OverflowScopes; return; }
 		FActor& Actor = Actors[Id];
 		Actor.SubBodies = Component.GetSubBodies().Num();
@@ -57,7 +60,8 @@ namespace Speed::ActorDiagnostics
 	void EndRun()
 	{
 		if (!bEnabled) return;
-		static const TCHAR* Names[] = { TEXT("Prepare"), TEXT("Reset"), TEXT("Sweep"), TEXT("Integrate"), TEXT("Projection"), TEXT("Post") };
+		static const TCHAR* Names[] = { TEXT("Prepare"), TEXT("Reset"), TEXT("Sweep"), TEXT("Integrate"), TEXT("Projection"), TEXT("Post"), TEXT("Suspension") };
+		static_assert(UE_ARRAY_COUNT(Names) == static_cast<uint32>(EPhase::Count));
 		for (uint32 Id = 1; Id < UE_ARRAY_COUNT(Actors); ++Id)
 		{
 			const FActor& Actor = Actors[Id];
@@ -86,7 +90,8 @@ namespace Speed::ActorDiagnostics
 	{
 		if (!bEnabled) return;
         if(Analytic::InspectCurrentAnalyticNumericContext(Analytic::EAnalyticNumericContract::Binary64NearestAllowFlush).Status!=Analytic::EAnalyticNumericStatus::Complete)return;
-		static const TCHAR* Names[] = { TEXT("Prepare"), TEXT("Reset"), TEXT("Sweep"), TEXT("Integrate"), TEXT("Projection"), TEXT("Post") };
+		static const TCHAR* Names[] = { TEXT("Prepare"), TEXT("Reset"), TEXT("Sweep"), TEXT("Integrate"), TEXT("Projection"), TEXT("Post"), TEXT("Suspension") };
+		static_assert(UE_ARRAY_COUNT(Names) == static_cast<uint32>(EPhase::Count));
 		for (uint32 Id = 1; Id < UE_ARRAY_COUNT(Actors); ++Id)
 		{
 			const FActor& Actor = Actors[Id];

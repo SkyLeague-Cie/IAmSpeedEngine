@@ -26,6 +26,7 @@ void ObserveCallbackStage(uint32 stage,uint64 start);
 #include "IAmSpeed/IAmSpeed.h"
 #include "IAmSpeed/World/Simulation/CanonicalFrameContext.h"
 #include "IAmSpeed/World/Simulation/CanonicalFrameDriver.h"
+#include "IAmSpeed/World/Simulation/SimulationActorDiagnostics.h"
 #include "ChaosVehicleManager.h"
 #include "IAmSpeed/Base/SpeedConstant.h"
 #include "IAmSpeed/SubBodies/Configs/WheelSubBodyConfig.h"
@@ -3713,6 +3714,7 @@ void USpeedWheeledComponent::HandleSuspension(const float& delta)
 {
 	if (delta <= KINDA_SMALL_NUMBER)
 		return;
+	IAMSPEED_OWN_SCOPE(*this, Suspension);
 	BeforeSuspensionUpdate(delta);
 
 	// 1) Update suspension for each wheel
