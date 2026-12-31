@@ -434,6 +434,8 @@ protected:
 	// Call after a sudden change of the body's speed within a step: the lateral tire forces of this step answer the new speed.
 	// Does nothing when this step has not applied any.
 	void RenewRocketSimGroundLateralFriction();
+	/** Same, once the suspension and what the car adds to it are known: the tires read the speed that this support gives in the step. */
+	void RenewRocketSimGroundLateralFrictionAfterSupport(float Delta);
     void ApplyRocketSimGroundDriveAcceleration();
 	virtual bool IsAcceleratingForWheelFriction() const;
 	virtual bool HasDriveInputForGroundFriction() const;
@@ -449,6 +451,11 @@ private:
 	FVector LateralTireAcceleration = FVector::ZeroVector;
 	FVector LateralTireAngularAcceleration = FVector::ZeroVector;
 	uint32 LateralTireFrame = MAX_uint32;
+	// Acceleration of the step before the suspension, then the speed and spin that the support gives, as the lateral tires read them.
+	FVector BeforeSupportAcceleration = FVector::ZeroVector;
+	FVector BeforeSupportAngularAcceleration = FVector::ZeroVector;
+	FVector LateralTireSupportVelocity = FVector::ZeroVector;
+	FVector LateralTireSupportSpin = FVector::ZeroVector;
 protected:
 	virtual FVector GetWheelFrictionApplicationPoint(
 		const USWheelSubBody& Wheel,

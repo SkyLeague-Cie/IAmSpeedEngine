@@ -2429,6 +2429,8 @@ void USpeedWheeledComponent::PreGameplayTick(const float& DeltaTime, const float
 	HandleGroundFriction(DeltaTime);
 	HandleDamping(DeltaTime);
 	HandleAngularDamping(DeltaTime);
+	BeforeSupportAcceleration = GetPhysAcceleration();
+	BeforeSupportAngularAcceleration = GetPhysAngularAcceleration();
 	HandleSuspension(DeltaTime);
 	/*if (CanMove() && CVarIAmSpeedDebugKinematics.GetValueOnAnyThread() != 0 && NumFrame() % 30 == 0)
 	{
@@ -2680,15 +2682,26 @@ void USpeedWheeledComponent::ApplyRocketSimGroundLateralFriction(const float Del
 {
     if (Delta <= 0.f || GetPhysMass() <= 0.f) return;
     UpdateWheelFrameHandbrakeValue(Delta);
+    LateralTireSupportVelocity = FVector::ZeroVector;
+    LateralTireSupportSpin = FVector::ZeroVector;
     AddRocketSimGroundLateralForces();
 }
 
 void USpeedWheeledComponent::RenewRocketSimGroundLateralFriction()
 {
     if (LateralTireFrame != NumFrame()) return;
-    AddPhysAcceleration(-LateralTireAcceleration);
-    AddPhysAngularAcceleration(-LateralTireAngularAcceleration);
+    // Taken back as it is: a body contact must not cut a part of it.
+    SetPhysAcceleration(GetPhysAcceleration() - LateralTireAcceleration);
+    SetPhysAngularAcceleration(GetPhysAngularAcceleration() - LateralTireAngularAcceleration);
     AddRocketSimGroundLateralForces();
+}
+
+void USpeedWheeledComponent::RenewRocketSimGroundLateralFrictionAfterSupport(const float Delta)
+{
+    if (LateralTireFrame != NumFrame() || Delta <= 0.f) return;
+    LateralTireSupportVelocity = (GetPhysAcceleration() - BeforeSupportAcceleration) * Delta;
+    LateralTireSupportSpin = (GetPhysAngularAcceleration() - BeforeSupportAngularAcceleration) * Delta;
+    RenewRocketSimGroundLateralFriction();
 }
 
 void USpeedWheeledComponent::AddRocketSimGroundLateralForces()
@@ -2727,8 +2740,10 @@ void USpeedWheeledComponent::AddRocketSimGroundLateralForces()
         const FVector Longitudinal = FVector::CrossProduct(Axle, Normal).GetSafeNormal();
         const FVector Contact = GroundForceContactPoint(*Wheel, bGroundForceContactAlongSuspension || bBodyPlane);
         const FVector SlipPoint = GroundSlipPoint(*Wheel, Up, GroundSlipPointHeight);
-        FVector HardVelocity = GetPhysVelocityAtPoint(SlipPoint);
-        FVector ContactVelocity = GetPhysVelocityAtPoint(Contact);
+        FVector HardVelocity = GetPhysVelocityAtPoint(SlipPoint) + LateralTireSupportVelocity
+            + FVector::CrossProduct(LateralTireSupportSpin, SlipPoint - COM);
+        FVector ContactVelocity = GetPhysVelocityAtPoint(Contact) + LateralTireSupportVelocity
+            + FVector::CrossProduct(LateralTireSupportSpin, Contact - COM);
         FVector SupportVelocity;
         if (Wheel->TryGetPrescribedSupportVelocity(SlipPoint, SupportVelocity)) HardVelocity -= SupportVelocity;
         if (Wheel->TryGetPrescribedSupportVelocity(Contact, SupportVelocity)) ContactVelocity -= SupportVelocity;
