@@ -319,6 +319,9 @@ public:
 	/** Spin in rad/s that the body can still give itself within Seconds, before any spin limit: a manoeuvre that goes on. 0: nothing but contacts turns it.
 	 * An answer that looks ahead in time reads here how long its forecast can hold. */
 	virtual double GetPhysOwnTurnWithin(double Seconds) const { return 0.0; }
+	/** Spin in rad/s that a hit between a sphere and a box of this body reads on top of its spin at the hit. An engine that solves its contacts
+	 * once per step reads the spin at the end of that step. Zero: the hit reads the spin it finds. */
+	virtual FVector GetTurnAheadOfSphereHit() const { return FVector::ZeroVector; }
 	// Sets the rigid body's center-of-mass velocity and clamps that physical
 	// velocity, while keeping the stored component-origin velocity coherent.
 	void SetPhysCOMVelocity(const FVector& NewCOMVelocity);

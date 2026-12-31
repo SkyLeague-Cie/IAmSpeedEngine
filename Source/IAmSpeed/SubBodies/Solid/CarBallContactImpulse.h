@@ -34,6 +34,16 @@ struct FStepMeanHit
     FVector Normal = FVector::ZeroVector; // hitbox to ball there
 };
 FStepMeanHit StepMeanHit(const SSphere& Sphere, const FVector& SphereSpin, const SBox& Box, const ::ISpeedComponent* BoxOwner);
+// Speed that a turn adds to a point of a box, for a hit with a sphere that reads it ahead of time. A turn that takes the box away from the
+// sphere keeps its part along the face and loses its part along the normal: it never cancels a hit, and nothing jumps when it changes side.
+// Given as a speed of the point, so that the limits of the spin still see the spin the box really has.
+inline FVector TurnAheadAtPoint(const FVector& Turn, const FVector& Arm, const FVector& NormalBoxToSphere)
+{
+    const FVector Added = FVector::CrossProduct(Turn, Arm), N = NormalBoxToSphere.GetSafeNormal();
+    return Added - FMath::Min(0.0, double(FVector::DotProduct(Added, N))) * N;
+}
+// State of the box that the impulse of a hit reads. False: the state it has.
+bool ReadTurnAhead(const SKinematic& Box, const ::ISpeedComponent* BoxOwner, const FVector& Point, const FVector& NormalBoxToSphere, SKinematic& Out);
 inline double FadeStep(const double Value)
 {
     const double T = FMath::Clamp(Value, 0.0, 1.0);

@@ -117,6 +117,15 @@ static TAutoConsoleVariable<int32> CVarCarBallContactStepMean(
     TEXT("1: solve a ball-hitbox hit away from the roof at the mean pose of an engine that detects it once per 120 Hz step, half a step after the surfaces are 1.9 cm apart. The bodies stay where they touch. 2: as 1, only for a hitbox whose wheels stand on the ground. 0 (default): at the touching pose. Startup-only."),
     ECVF_ReadOnly);
 
+bool Speed::CarBallContact::ReadTurnAhead(const SKinematic& Box, const ISpeedComponent* BoxOwner, const FVector& Point, const FVector& NormalBoxToSphere, SKinematic& Out)
+{
+    const FVector Turn = BoxOwner ? BoxOwner->GetTurnAheadOfSphereHit() : FVector::ZeroVector;
+    if (Turn.IsZero() || Turn.ContainsNaN()) return false;
+    Out = Box;
+    Out.Velocity += TurnAheadAtPoint(Turn, Point - BoxOwner->GetPhysCOM(), NormalBoxToSphere); // a box may stand away from the centre its owner turns around
+    return true;
+}
+
 Speed::CarBallContact::FStepMeanHit Speed::CarBallContact::StepMeanHit(const SSphere& Sphere, const FVector& SphereSpin, const SBox& Box, const ISpeedComponent* BoxOwner)
 {
     FStepMeanHit Out;
@@ -1003,9 +1012,12 @@ void USphereSubBody::ResolveHitVsBox(UBoxSubBody& OtherBox, const float& delta, 
     const SKinematic& ImpulseSphereKS = bUsePostNormalFriction
         ? FakePhysicsContext.SelfParentKinematics
         : SphereKS;
-    const SKinematic& ImpulseBoxKS = bUsePostNormalFriction
+    const SKinematic& HitBoxKS = bUsePostNormalFriction
         ? FakePhysicsContext.OtherParentKinematics
         : BoxKSAtTOI;
+    SKinematic AheadBoxKS;
+    const SKinematic& ImpulseBoxKS = Speed::CarBallContact::ReadTurnAhead(HitBoxKS, OtherBox.GetParentComponent(),
+        CurrentHit.ImpactPoint, CurrentHit.ImpactNormal, AheadBoxKS) ? AheadBoxKS : HitBoxKS;
     FVector ImpThis, ImpOther;
     bool ok = Speed::SImpulseSolver::ComputeCollisionImpulse(
         CurrentHit.ImpactPoint,

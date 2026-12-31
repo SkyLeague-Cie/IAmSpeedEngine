@@ -3103,9 +3103,12 @@ void UBoxSubBody::ResolveHitVsSphere(USphereSubBody& Sphere, const float& delta)
         Sphere.UsesAerialShotContactModel();
     const bool bUsePostNormalFriction = bAerialContact ||
         UsesPostNormalFrictionImpulse() || Sphere.UsesPostNormalFrictionImpulse();
-    const SKinematic& ImpulseBoxKS = bUsePostNormalFriction
+    const SKinematic& HitBoxKS = bUsePostNormalFriction
         ? FakePhysicsContext.SelfParentKinematics
         : BoxKS;
+    SKinematic AheadBoxKS;
+    const SKinematic& ImpulseBoxKS = Speed::CarBallContact::ReadTurnAhead(HitBoxKS, ParentComponent,
+        CurrentHit.ImpactPoint, -CurrentHit.ImpactNormal, AheadBoxKS) ? AheadBoxKS : HitBoxKS;
     const SKinematic& ImpulseSphereKS = bUsePostNormalFriction
         ? FakePhysicsContext.OtherParentKinematics
         : SphereKS0;
