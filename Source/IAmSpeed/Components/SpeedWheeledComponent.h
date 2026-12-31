@@ -163,8 +163,12 @@ public:
 	virtual float GetPhysMaxSpeed() const;
 	virtual float GetPhysMaxAngularSpeed() const;
 	/** Moves this step at the velocity of its end. Once the forces and the limits of the step are known. See Speed::FStepArcs.
+	 * bOnlyPushOffSpheres: only for what the wheels that rest on a sphere they let through push. The car also turns this way, as in
+	 * free flight, when it touches nothing but such spheres. Everything else keeps the motion of a step in one piece.
 	 * False when the step keeps its single acceleration. */
-	bool BeginStepArcs(float StepSeconds, bool bTurnToo);
+	bool BeginStepArcs(float StepSeconds, bool bTurnToo, bool bOnlyPushOffSpheres = false);
+	/** See p.IAmSpeed.WheelSphere.PushFromStepStart. */
+	static bool PushesOffSpheresFromStepStart();
 	/** Where the first part of the step ends. */
 	void TurnStepArcs(float StepSeconds);
 	/** Before anything reads the state of the finished step. */
@@ -344,6 +348,11 @@ private:
 	void applyAccelerationConstraint(const float& delta);
 	// Within one step only, never saved or sent.
 	FVector VelocityChangeOverLimit = FVector::ZeroVector; // asked by the forces, refused by the speed limit
+	struct FPushOffSpheres
+	{
+		FVector Acceleration = FVector::ZeroVector, SpinAcceleration = FVector::ZeroVector;
+	};
+	TOptional<FPushOffSpheres> PushOffSpheres; // what the wheels that rest on a sphere they let through give the car; unset without such a wheel
 	Speed::FStepArcs VelocityArcs, SpinArcs;
 	// Where a box of this car rests on something that does not move. bLies: a whole face lies there, no impact showed it.
 	void ForEachStaticBoxSupport(TFunctionRef<void(const FVector& Point, const FVector& Normal, bool bLies)> Visit) const;

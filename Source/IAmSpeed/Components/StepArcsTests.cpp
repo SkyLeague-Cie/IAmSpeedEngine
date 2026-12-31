@@ -149,6 +149,39 @@ bool FIAmSpeedStepArcsTest::RunTest(const FString& Parameters)
 		Car->PutStepArcsBack(Cleared);
 		TestTrue(TEXT("a cleared push does not come back"), Car->GetPhysAcceleration().IsZero() && !Car->GetPhysAngularAcceleration().IsZero());
 	}
+
+	// Wheels on a sphere they let through: only their push counts from the start of the step, and the turn as in free flight.
+	const FVector Weight(0, 0, -650), OffSphere(0, 40, 2000), Start(0, 0, 400), Rolling(1, 0, 0);
+	for (const double Part : { 0., .01, .5, 1. })
+	{
+		const FVector Push = Part * OffSphere, Turn(200. - 60. * Part, 0, 0);
+		Place(Start, Forward, Weight + Push, Turn);
+		Car->SetPhysAngularVelocity(Rolling);
+		Car->PushOffSpheres.Emplace();
+		Car->PushOffSpheres->Acceleration = Push;
+		Car->PushOffSpheres->SpinAcceleration = FVector(-60. * Part, 0, 0);
+		if (!TestTrue(TEXT("a car on a sphere takes part"), Car->BeginStepArcs(Step, true, true))) return false;
+		TestFalse(TEXT("the push of one step is used once"), Car->PushOffSpheres.IsSet());
+		Advance(FirstPart);
+		Car->TurnStepArcs(Step);
+		Advance(Step - FirstPart);
+		Car->EndStepArcs();
+		const FVector Plain = Start + Forward * Step + .5 * Step * Step * (Weight + Push), Early = .5 * Step * Step * Push;
+		TestTrue(TEXT("it ends the step with the velocity of a step in one piece"), Car->GetPhysCOMVelocity().Equals(Forward + (Weight + Push) * Step, 1.e-3));
+		TestTrue(TEXT("the push of the wheels moved it for the whole step, its weight as before"), Car->GetPhysCOM().Equals(Plain + Early, 1.e-3));
+		const FVector End = Rolling + Turn * Step;
+		TestTrue(TEXT("its spin is the one of a step in one piece"), Car->GetPhysAngularVelocity().Equals(End, 1.e-5));
+		TestTrue(TEXT("and it turned at that rate for the whole step"), Car->GetPhysRotation().AngularDistance(FQuat(FVector::ForwardVector, End.X * Step)) < 1.e-4);
+	}
+	Place(Start, Forward, Weight + OffSphere, Turning);
+	TestFalse(TEXT("without a wheel on such a sphere the step keeps one acceleration"), Car->BeginStepArcs(Step, true, true));
+	TestTrue(TEXT("and nothing moved"), Car->GetPhysAcceleration() == Weight + OffSphere && Car->GetPhysAngularAcceleration() == Turning);
+	Car->SetStaticCollisionWorldForFrame(&Floor, Step);
+	Place(FVector(0, 0, 20), FVector(1500, 0, 0), Pushed);
+	Car->PushOffSpheres.Emplace();
+	Car->PushOffSpheres->Acceleration = Weight;
+	TestFalse(TEXT("a sphere that presses a car on the floor does not move it"), Car->BeginStepArcs(Step, true, true));
+	Car->SetStaticCollisionWorldForFrame(nullptr);
 	Car->EndStepArcs();
 	return !HasAnyErrors();
 }

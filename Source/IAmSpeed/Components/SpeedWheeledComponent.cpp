@@ -1293,20 +1293,24 @@ void USpeedWheeledComponent::ForEachStaticBoxSupport(const TFunctionRef<void(con
 	}
 }
 
-bool USpeedWheeledComponent::BeginStepArcs(const float StepSeconds, const bool bTurnToo)
+bool USpeedWheeledComponent::BeginStepArcs(const float StepSeconds, const bool bTurnToo, const bool bOnlyPushOffSpheres)
 {
 	VelocityArcs = SpinArcs = Speed::FStepArcs();
 	const FVector OverLimit = VelocityChangeOverLimit;
 	VelocityChangeOverLimit = FVector::ZeroVector;
-	if (IsFrozen() || IsPhysicsSleeping() || IsPrescribedMotion()) return false;
+	const TOptional<FPushOffSpheres> OffSpheres = PushOffSpheres;
+	PushOffSpheres.Reset();
+	if (IsFrozen() || IsPhysicsSleeping() || IsPrescribedMotion() || (bOnlyPushOffSpheres && !OffSpheres.IsSet())) return false;
 	const FVector Acceleration = GetPhysAcceleration(), SpinAcceleration = GetPhysAngularAcceleration();
 	// The support of a box that rests on something cancels one constant acceleration. Such a car takes part only as far as
 	// its forces take it off: not at all when they press it down, fully from the push of its own weight upward. The speed at which
 	// it leaves counts too for a face that lies there. After an impact it does not: a car that drags its nose on the floor under a
 	// strong turn bounces at each step, and would come back to the floor within the same step.
 	double Leaving = TNumericLimits<double>::Max();
+	bool bTouchesOnlySpheres = true;
 	ForEachStaticBoxSupport([&](const FVector& Point, const FVector& Normal, const bool bLies)
 	{
+		bTouchesOnlySpheres = false;
 		const FVector Arm = Point - GetPhysCOM();
 		const double Rising = !bLies ? 0.0 : FVector::DotProduct(GetPhysCOMVelocity() + FVector::CrossProduct(GetPhysAngularVelocity(), Arm), Normal);
 		Leaving = FMath::Min(Leaving, FMath::Max(0.0, Rising) / StepSeconds
@@ -1315,12 +1319,24 @@ bool USpeedWheeledComponent::BeginStepArcs(const float StepSeconds, const bool b
 	const double Share = FMath::Clamp(Leaving / FMath::Max(1.0, FMath::Abs(double(GravityZ))), 0.0, 1.0);
 	if (Share <= 0.0) return false;
 	const FVector Applied = Acceleration * StepSeconds;
-	VelocityArcs = Speed::FStepArcs::Advance(Applied + OverLimit, Applied, Share, StepSeconds);
+	VelocityArcs = bOnlyPushOffSpheres ? Speed::FStepArcs(Applied, (Share * StepSeconds) * OffSpheres->Acceleration, StepSeconds)
+		: Speed::FStepArcs::Advance(Applied + OverLimit, Applied, Share, StepSeconds);
 	SetPhysAcceleration(VelocityArcs.First);
-	if (!bTurnToo) return true;
+	// Without angular acceleration, a car on three wheels or more already turns at the rate of the end of the step.
+	if (!bTurnToo || (bOnlyPushOffSpheres && SpinAcceleration.IsZero())) return true;
+	const FVector SpinChange = SpinAcceleration * StepSeconds;
+	FVector EarlyChange = SpinChange;
+	if (bOnlyPushOffSpheres)
+	{
+		for (const auto& Wheel : WheelSubBodies)
+		{
+			if (Wheel && Wheel->IsOnGround() && !Wheel->RestsOnSphereItLetsThrough()) bTouchesOnlySpheres = false;
+		}
+		if (!bTouchesOnlySpheres) EarlyChange = StepSeconds * OffSpheres->SpinAcceleration;
+	}
 	// The spin limit also acts within the step, so the spin where the parts meet stays within it.
-	const FVector SpinChange = SpinAcceleration * StepSeconds, Straight = GetPhysAngularVelocity() + Speed::FStepArcs::FirstPart * SpinChange;
-	SpinArcs = Speed::FStepArcs(SpinChange, (Straight + Share * SpinChange).GetClampedToMaxSize(GetPhysMaxAngularSpeed()) - Straight, StepSeconds);
+	const FVector Straight = GetPhysAngularVelocity() + Speed::FStepArcs::FirstPart * SpinChange;
+	SpinArcs = Speed::FStepArcs(SpinChange, (Straight + Share * EarlyChange).GetClampedToMaxSize(GetPhysMaxAngularSpeed()) - Straight, StepSeconds);
 	SetPhysAngularAcceleration(SpinArcs.First);
 	return true;
 }
@@ -3664,6 +3680,16 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSpherePushBeforeImpact(
 	TEXT("p.IAmSpeed.WheelSphere.PushBeforeImpact"), 0,
 	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. Otherwise the wheels brake the car over one step for that contact, then the car gives this push back, so they never push it twice. 2: the pushes of each wheel before the contact, this one included, last the time it has been in the sphere plus half a step, so the hit no longer depends on when it comes inside the step."));
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSpherePushFromStepStart(
+	TEXT("p.IAmSpeed.WheelSphere.PushFromStepStart"), 0,
+	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, how far the push of the wheels on the sphere they sink into moves the car within a step. 0: as every other force, by its mean over the step. 1: as if the step started with it, and a car that touches nothing else also turns at the angular velocity of the end of the step, as in free flight. Its velocities, and those that a contact reads, stay the same. Nothing to do when p.IAmSpeed.Body.AdvanceAtEndOfStepVelocity is on. Must match on every simulating peer."),
+	ECVF_Default);
+
+bool USpeedWheeledComponent::PushesOffSpheresFromStepStart()
+{
+	return CVarIAmSpeedWheelSpherePushFromStepStart.GetValueOnAnyThread() != 0;
+}
+
 void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, float TimePassed, FWheelPushAhead& OutAhead)
 {
 	const int32 Form = CVarIAmSpeedWheelSpherePushBeforeImpact.GetValueOnAnyThread();
@@ -3727,6 +3753,7 @@ float USpeedWheeledComponent::GetWheelSphereRestAcceleration() const
 
 void USpeedWheeledComponent::HandleSuspension(const float& delta)
 {
+	PushOffSpheres.Reset();
 	if (delta <= KINDA_SMALL_NUMBER)
 	{
 		// A step played again may have the number of an earlier one: nothing of that one must stay.
@@ -3821,8 +3848,18 @@ void USpeedWheeledComponent::HandleSuspension(const float& delta)
 #endif
 			};
 
-		ApplyWheelSuspension(*WheelA);
-		ApplyWheelSuspension(*WheelB);
+		// What the wheels that rest on a sphere they let through give the car. See p.IAmSpeed.WheelSphere.PushFromStepStart.
+		const auto ApplyAndMeasure = [this, &ApplyWheelSuspension](USWheelSubBody& W)
+		{
+			const FVector PushBefore = GetPhysAcceleration(), TurnBefore = GetPhysAngularAcceleration();
+			ApplyWheelSuspension(W);
+			if (!W.RestsOnSphereItLetsThrough()) return;
+			if (!PushOffSpheres.IsSet()) PushOffSpheres.Emplace();
+			PushOffSpheres->Acceleration += GetPhysAcceleration() - PushBefore;
+			PushOffSpheres->SpinAcceleration += GetPhysAngularAcceleration() - TurnBefore;
+		};
+		ApplyAndMeasure(*WheelA);
+		ApplyAndMeasure(*WheelB);
 	}
 
 }

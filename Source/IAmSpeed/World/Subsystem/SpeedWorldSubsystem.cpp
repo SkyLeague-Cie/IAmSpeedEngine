@@ -3141,12 +3141,14 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     // After the turn above, which leaves no angular acceleration. The step then has two parts, each under its own acceleration.
     TArray<USpeedWheeledComponent*, TInlineAllocator<8>> CarsOnArcs;
     TArray<USpeedMovementComponent*, TInlineAllocator<4>> SpheresOnArcs;
-    if (const int32 Rule = CVarIAmSpeedAdvanceAtEndOfStepVelocity.GetValueOnAnyThread(); Rule != 0 && !bPreparedIntervalRouteRequested)
+    const int32 Rule = CVarIAmSpeedAdvanceAtEndOfStepVelocity.GetValueOnAnyThread();
+    const bool bOnlyPushOffSpheres = Rule == 0 && USpeedWheeledComponent::PushesOffSpheresFromStepStart();
+    if ((Rule != 0 || bOnlyPushOffSpheres) && !bPreparedIntervalRouteRequested)
     {
         for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
         {
             USpeedWheeledComponent* Car = Comp ? Comp->AsWheeledPhysicsComponent() : nullptr;
-            if (Car && Car->BeginStepArcs(Dt, Rule >= 2)) CarsOnArcs.Add(Car);
+            if (Car && Car->BeginStepArcs(Dt, bOnlyPushOffSpheres || Rule >= 2, bOnlyPushOffSpheres)) CarsOnArcs.Add(Car);
             USpeedMovementComponent* Sphere = Rule == 3 && Comp ? Comp->AsMovementComponent() : nullptr;
             if (Sphere && Sphere->BeginSphereStepArcs(Dt)) SpheresOnArcs.Add(Sphere);
         }
