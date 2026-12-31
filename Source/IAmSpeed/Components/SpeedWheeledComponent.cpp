@@ -3607,11 +3607,12 @@ static TAutoConsoleVariable<float> CVarIAmSpeedWheelSphereRestAcceleration(
 
 static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSpherePushBeforeImpact(
 	TEXT("p.IAmSpeed.WheelSphere.PushBeforeImpact"), 0,
-	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. 1: the wheels brake the car over one step first, so the body meets the sphere more slowly."));
+	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. 1: the wheels brake the car over one step first, so the body meets the sphere more slowly. 2: the same, but a wheel that already stood on the sphere when the step began only completes the push of that step."));
 
-void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta)
+void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, float TimeInStep)
 {
-	if (CVarIAmSpeedWheelSpherePushBeforeImpact.GetValueOnAnyThread() == 0 || Delta <= 0.0f || !WheelsLetSpheresThrough()) return;
+	const int32 Rule = CVarIAmSpeedWheelSpherePushBeforeImpact.GetValueOnAnyThread();
+	if (Rule == 0 || Delta <= 0.0f || !WheelsLetSpheresThrough()) return;
 	const ISpeedComponent* Owner = Sphere.GetParentComponent();
 	if (!Owner || Owner == this) return;
 	FVector Away = Normal.GetSafeNormal();
@@ -3622,13 +3623,19 @@ void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sph
 	const double Share = FMath::Clamp(Closing / 100.0, 0.0, 1.0);
 	if (Share <= 0.0) return;
 
+	// The forces of the step already hold the push of a wheel that stood on the sphere when it began: this is the part of it that
+	// the velocity does not hold yet. Nothing is left when the car moves at the velocity of the end of the step.
+	const double Left = Rule != 2 ? 1.0 : Speed::AdvancesAtEndOfStepVelocity() ? 0.0
+		: 1.0 - FMath::Clamp(double(TimeInStep) / Delta, 0.0, 1.0);
+
 	// All the wheels read the same speed, then push together.
 	TArray<FVector, TInlineAllocator<4>> Forces, Points;
 	for (const auto& Wheel : WheelSubBodies)
 	{
 		FVector Force, At;
 		if (!Wheel || !Wheel->TryComputePushOffSphere(Sphere, Delta, Force, At)) continue;
-		Forces.Add(Force);
+		const bool bStoodOnIt = Wheel->IsOnGround() && Wheel->GetHit().SubBody.Get() == &Sphere;
+		Forces.Add(Force * (bStoodOnIt ? Left : 1.0));
 		Points.Add(At);
 	}
 	for (int32 Index = 0; Index < Forces.Num(); ++Index)
