@@ -3601,6 +3601,39 @@ static TAutoConsoleVariable<float> CVarIAmSpeedWheelSphereRestAcceleration(
 	TEXT("p.IAmSpeed.WheelSphere.RestAcceleration"), -1.0f,
 	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, the acceleration in cm/s2 that each wheel gives the sphere it rests on, along the contact normal. Negative: each car's own value."));
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSpherePushBeforeImpact(
+	TEXT("p.IAmSpeed.WheelSphere.PushBeforeImpact"), 0,
+	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. 1: the wheels brake the car over one step first, so the body meets the sphere more slowly."));
+
+void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta)
+{
+	if (CVarIAmSpeedWheelSpherePushBeforeImpact.GetValueOnAnyThread() == 0 || Delta <= 0.0f || !WheelsLetSpheresThrough()) return;
+	const ISpeedComponent* Owner = Sphere.GetParentComponent();
+	if (!Owner || Owner == this) return;
+	FVector Away = Normal.GetSafeNormal();
+	if (FVector::DotProduct(Away, Owner->GetPhysCOM() - Point) < 0.0) Away = -Away;
+	const double Closing = FVector::DotProduct(GetPhysVelocityAtPoint(Point) - Owner->GetPhysVelocityAtPoint(Point), Away);
+	// A sphere that rests on the body meets it at every step, and the wheels already push the car once per step: nothing is added
+	// at rest, and all of it from 100 cm/s.
+	const double Share = FMath::Clamp(Closing / 100.0, 0.0, 1.0);
+	if (Share <= 0.0) return;
+
+	// All the wheels read the same speed, then push together.
+	TArray<FVector, TInlineAllocator<4>> Forces, Points;
+	for (const auto& Wheel : WheelSubBodies)
+	{
+		FVector Force, At;
+		if (!Wheel || !Wheel->TryComputePushOffSphere(Sphere, Delta, Force, At)) continue;
+		Forces.Add(Force);
+		Points.Add(At);
+	}
+	for (int32 Index = 0; Index < Forces.Num(); ++Index)
+	{
+		AddPhysImpulseAtPoint(Forces[Index] * (Share * Delta), Points[Index]);
+	}
+	if (Forces.Num() > 0) UpdateSubBodiesKinematics();
+}
+
 bool USpeedWheeledComponent::WheelsLetSpheresThrough() const
 {
 	const int32 Forced = CVarIAmSpeedWheelSphereLetThrough.GetValueOnAnyThread();
