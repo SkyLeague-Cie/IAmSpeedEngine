@@ -60,8 +60,11 @@ neighbouring slides up to 600 cm/s. Between 5 and 25 degrees, no corner may come
 
 ## Known gaps
 
-- In the separate calculation, for 63 pairs of speed and slide, a quarter of a degree changes the speed by at most 39 cm/s
-  from 5 to 30 degrees, second touches included. From 30 to 45 degrees some pairs reach 63 cm/s, whatever the time the squeeze lasts.
+- In the separate calculation, for 63 pairs of speed and slide, watched for 0.75 s, a quarter of a degree changes the speed by
+  at most 40 cm/s from 5 to 30 degrees, second touches included.
+- From 30 to 45 degrees, 48 of the 63 pairs pass 50 cm/s somewhere, and the worst reaches 230. A second corner touches there up to 0.75 s
+  after the first, later than the squeeze can count. An earlier version of this page said 63 cm/s: it watched only the first 0.3 s.
+- Below 5 degrees, 9 of the 63 pairs pass 50 cm/s, up to 114, all with a slide of 300 or 600 cm/s. This is in the first answer.
 - A box close to a post touches it between two corners and keeps the older answer.
 - Between about 5 and 20 degrees, the push of the second corner comes with the first one, up to 0.2 s early.
 - The squeeze ignores the forces that act on the box meanwhile, except that a manoeuvre shortens it. The bounce also counts the speed that the forces of the same
