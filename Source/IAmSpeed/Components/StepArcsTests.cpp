@@ -168,11 +168,25 @@ bool FIAmSpeedStepArcsTest::RunTest(const FString& Parameters)
 		Car->EndStepArcs();
 		const FVector Plain = Start + Forward * Step + .5 * Step * Step * (Weight + Push), Early = .5 * Step * Step * Push;
 		TestTrue(TEXT("it ends the step with the velocity of a step in one piece"), Car->GetPhysCOMVelocity().Equals(Forward + (Weight + Push) * Step, 1.e-3));
-		TestTrue(TEXT("the push of the wheels moved it for the whole step, its weight as before"), Car->GetPhysCOM().Equals(Plain + Early, 1.e-3));
+		TestTrue(TEXT("the push of the wheels moved it for the whole step, its weight as before"), Car->GetKinematicState().Location.Equals(Plain + Early, 1.e-3));
 		const FVector End = Rolling + Turn * Step;
 		TestTrue(TEXT("its spin is the one of a step in one piece"), Car->GetPhysAngularVelocity().Equals(End, 1.e-5));
-		TestTrue(TEXT("and it turned at that rate for the whole step"), Car->GetPhysRotation().AngularDistance(FQuat(FVector::ForwardVector, End.X * Step)) < 1.e-4);
+		TestTrue(TEXT("and it turned at that rate for the whole step"), Car->GetKinematicState().Rotation.AngularDistance(FQuat(FVector::ForwardVector, End.X * Step)) < 1.e-4);
 	}
+	// At the speed limit, which refuses this push: the car moves by it in this step, but no further than at the velocity before the limit.
+	const double Limit = Car->GetPhysMaxSpeed();
+	const FVector Refused(2000, 0, 0);
+	Place(Start, FVector(Limit, 0, 0), FVector::ZeroVector);
+	Car->PushOffSpheres.Emplace();
+	Car->PushOffSpheres->Acceleration = Refused;
+	TestTrue(TEXT("a car at its speed limit takes part"), Car->BeginStepArcs(Step, true, true));
+	Advance(FirstPart);
+	Car->TurnStepArcs(Step);
+	Advance(Step - FirstPart);
+	Car->EndStepArcs();
+	const double Further = Car->GetKinematicState().Location.X - Limit * Step;
+	TestTrue(TEXT("it moves by half of the push that the limit refuses"), FMath::IsNearlyEqual(Further, .5 * Refused.X * Step * Step, 2.e-3));
+	TestTrue(TEXT("and ends the step at its limit"), FMath::IsNearlyEqual(Car->GetPhysCOMVelocity().Size(), Limit, 1.e-2));
 	Place(Start, Forward, Weight + OffSphere, Turning);
 	TestFalse(TEXT("without a wheel on such a sphere the step keeps one acceleration"), Car->BeginStepArcs(Step, true, true));
 	TestTrue(TEXT("and nothing moved"), Car->GetPhysAcceleration() == Weight + OffSphere && Car->GetPhysAngularAcceleration() == Turning);
