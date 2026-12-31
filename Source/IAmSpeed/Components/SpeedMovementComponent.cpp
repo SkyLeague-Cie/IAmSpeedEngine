@@ -224,7 +224,52 @@ const SKinematic& USpeedMovementComponent::GetKinematicStateForFrame(const unsig
 
 float USpeedMovementComponent::GetPhysMaxSpeed() const
 {
-	return PhysMaxSpeed;
+	// Within a step the velocity may pass its end value. That part must not use up the limit.
+	return PhysMaxSpeed + float(SphereArcs.Bulge.Size());
+}
+
+bool USpeedMovementComponent::BeginSphereStepArcs(const float StepSeconds)
+{
+	SphereArcs = Speed::FStepArcs();
+	if (IsFrozen() || IsPhysicsSleeping() || IsPrescribedMotion() || SolidSubBodies.IsEmpty()) return false;
+	for (const USolidSubBody* Body : SolidSubBodies)
+	{
+		// A support cancels one constant acceleration: a sphere that rests or rolls keeps it.
+		if (!Cast<USphereSubBody>(Body) || Body->HasHit() || Body->HasToApplyRestForce()) return false;
+	}
+	const FVector Applied = GetPhysAcceleration() * StepSeconds;
+	SphereArcs = Speed::FStepArcs::Advance(Applied, Applied, 1.0, StepSeconds);
+	SetPhysAcceleration(SphereArcs.First);
+	return true;
+}
+
+void USpeedMovementComponent::TurnSphereStepArcs()
+{
+	if (SphereArcs.Bulge.IsZero()) return;
+	const FVector Now = GetPhysAcceleration();
+	SetPhysAcceleration(SphereArcs.Second + (Now.IsZero() ? FVector::ZeroVector : Now - SphereArcs.First));
+	UpdateSubBodiesKinematics();
+}
+
+void USpeedMovementComponent::LeaveSphereStepArcs(const bool bFirstPart, const double TimeInStep, const double StepSeconds)
+{
+	if (SphereArcs.Bulge.IsZero()) return;
+	const Speed::FStepArcs Arcs = SphereArcs;
+	SphereArcs = Speed::FStepArcs();
+	SetPhysCOMVelocity(GetPhysCOMVelocity() - Arcs.ExtraVelocity(bFirstPart, TimeInStep, StepSeconds));
+	if (!GetPhysAcceleration().IsZero()) SetPhysAcceleration(GetPhysAcceleration() - Arcs.ExtraAcceleration(bFirstPart));
+	UpdateSubBodiesKinematics();
+}
+
+void USpeedMovementComponent::EndSphereStepArcs()
+{
+	if (SphereArcs.Bulge.IsZero()) return;
+	const FVector Push = SphereArcs.Plain;
+	SphereArcs = Speed::FStepArcs();
+	SetPhysCOMVelocity(GetPhysCOMVelocity()); // within the plain limit again
+	// The corrections after the step read the force of the step, not one of its parts.
+	if (!GetPhysAcceleration().IsZero()) SetPhysAcceleration(Push);
+	UpdateSubBodiesKinematics();
 }
 
 float USpeedMovementComponent::GetPhysMaxAngularSpeed() const

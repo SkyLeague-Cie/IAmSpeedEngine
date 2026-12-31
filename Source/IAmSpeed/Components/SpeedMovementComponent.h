@@ -7,6 +7,7 @@ namespace Speed::Replay { class FFieldWriter; }
 #include "GameFramework/MovementComponent.h"
 #include "ISpeedComponent.h"
 #include "Netcode/SpeedPhysicsComponent.h"
+#include "IAmSpeed/World/Subsystem/StepArcs.h"
 #include "SpeedMovementComponent.generated.h"
 namespace Speed {struct FPreparedNativeOwnerBinding;struct FNativePrepareGTFields;namespace Analytic::Certified {struct FDistanceBudget;}}
 
@@ -30,6 +31,7 @@ class IAMSPEED_API USpeedMovementComponent : public UMovementComponent, public I
 	friend struct FNetworkBaseSpeedState;
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FIAmSpeedOriginGetterTest;
+	friend class FIAmSpeedSphereStepArcsTest;
     friend class FCustomMapMovingSolidWorldTest;
 	friend class FSLBallEpisodeAdmissionOwnerTest;
 	friend class FSLBallEpisodeAdmissionOffTest;
@@ -92,6 +94,16 @@ public:
 	virtual const SKinematic& GetKinematicStateForFrame(const unsigned int& NumFrame) const;
 	virtual float GetPhysMaxSpeed() const;
 	virtual float GetPhysMaxAngularSpeed() const;
+	USpeedMovementComponent* AsMovementComponent() override { return this; }
+	/** Moves this step at the velocity of its end, for a body made of spheres that touched nothing in the step before.
+	 * Once the forces and the limits of the step are known. False when the step keeps its single acceleration. See Speed::FStepArcs. */
+	bool BeginSphereStepArcs(float StepSeconds);
+	/** Where the first part of the step ends. */
+	void TurnSphereStepArcs();
+	/** Before a contact is answered: the response and the rest of the step have the plain motion. */
+	void LeaveSphereStepArcs(bool bFirstPart, double TimeInStep, double StepSeconds);
+	/** Before anything reads the state of the finished step. */
+	void EndSphereStepArcs();
 
 	// overload this function for the component to perform any necessary updates after the physics state has been updated
 	void PostPhysicsUpdatePrv(const float& delta) override;
@@ -154,6 +166,7 @@ public:
 	// Set whether the movement is currently frozen (e.g. due to the game being paused)
 	void SetIsFrozen(bool bFrozen) override;
 private:
+	Speed::FStepArcs SphereArcs; // of the step in progress, empty between two steps
 	// Set the owner of this component. Call this at begin play
 	void SetOwner(AActor* NewOwner);
 	void SetEngineFPS(const unsigned int& FPS);

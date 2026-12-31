@@ -1,13 +1,15 @@
 # How far a vehicle moves in a step
 
 `p.IAmSpeed.Body.AdvanceAtEndOfStepVelocity`, off by default. It must match on every
-simulating peer. Only vehicles use it; other bodies keep 0.
+simulating peer. 1 and 2 move vehicles only, 3 also moves
+spheres in the air; other bodies keep 0.
 
 | Value | Movement in one step |
 | --- | --- |
 | 0 (default) | The mean of the velocities at the start and at the end of the step. This is the exact path under a constant force. |
 | 1 | The velocity that the forces of the step give at its end, before the speed limit. A vehicle at its limit that still accelerates moves a little further than the limit allows, and keeps the limited velocity for the next step. |
 | 2 | The same, and the vehicle turns at the angular velocity of the end of the step. |
+| 3 | The same as 2, and a body made of spheres that touches nothing moves the same way. |
 
 Some engines add the forces to the velocity first and move the body with the result. 1 and 2
 reproduce where such an engine puts the body.
@@ -42,6 +44,18 @@ step, and recorded motions are closer with one acceleration there. A step that n
 part in is the same as with 0, to the last bit. A vehicle that comes to rest in the first part
 keeps the plain acceleration for the rest.
 
+## Spheres
+
+With 1 and 2 a sphere keeps 0. In free flight a vehicle then moves away from a sphere by half of
+(gravity x step squared) in each step, compared with an engine that moves both the other way.
+This adds up to about a centimetre in a third of a second at 120 steps a second, enough for the
+wheels of a vehicle to miss a sphere, or to touch it for one step instead of two. 3 removes this drift.
+
+A sphere that a contact stopped in the step before keeps one acceleration. A sphere that meets
+something leaves the two parts before the contact is answered: the response and the rest of the
+step have the plain velocity and the plain acceleration. It then ends the step at most half of
+(gravity x step squared) away from where the end velocity would have carried it.
+
 ## Not covered
 
 - An impact with the static world gets the velocity and the acceleration of its part, not of the
@@ -49,8 +63,6 @@ keeps the plain acceleration for the rest.
   larger in the first part, and a quarter of it, reversed, in the rest.
 - A vehicle that lands in the first part keeps the velocity that this part added along the
   surface, and is pressed on it by up to one more push of the step. That happens once per landing.
-- A sphere keeps 0. In free flight a vehicle therefore moves away from a sphere by half of
-  (gravity x step squared) in each step, compared with an engine that moves both the other way.
-- With 2, the spin where the parts meet stays within the angular speed limit, so a body
+- With 2 and 3, the spin where the parts meet stays within the angular speed limit, so a body
   near that limit turns a little less.
 - The prepared interval route ignores the setting.

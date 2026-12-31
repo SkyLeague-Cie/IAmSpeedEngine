@@ -328,6 +328,7 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedAdvanceAtEndOfStepVelocity(
 	0,
 	TEXT("How far a vehicle moves in a step. 0: at the mean of its velocities at the start and at the end of the step. ")
 	TEXT("1: at the velocity the forces give it at the end of the step, before the speed limit. 2: the same, and it turns at the angular velocity of the end of the step. ")
+	TEXT("3: as 2, and a sphere that touches nothing moves the same way, so that a vehicle and a sphere in the air keep their distance. ")
 	TEXT("A vehicle pressed on something by its box keeps 0. Must match on every simulating peer."),
 	ECVF_Default);
 
@@ -3138,12 +3139,15 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     }
     // After the turn above, which leaves no angular acceleration. The step then has two parts, each under its own acceleration.
     TArray<USpeedWheeledComponent*, TInlineAllocator<8>> CarsOnArcs;
+    TArray<USpeedMovementComponent*, TInlineAllocator<4>> SpheresOnArcs;
     if (const int32 Rule = CVarIAmSpeedAdvanceAtEndOfStepVelocity.GetValueOnAnyThread(); Rule != 0 && !bPreparedIntervalRouteRequested)
     {
         for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
         {
             USpeedWheeledComponent* Car = Comp ? Comp->AsWheeledPhysicsComponent() : nullptr;
-            if (Car && Car->BeginStepArcs(Dt, Rule == 2)) CarsOnArcs.Add(Car);
+            if (Car && Car->BeginStepArcs(Dt, Rule >= 2)) CarsOnArcs.Add(Car);
+            USpeedMovementComponent* Sphere = Rule == 3 && Comp ? Comp->AsMovementComponent() : nullptr;
+            if (Sphere && Sphere->BeginSphereStepArcs(Dt)) SpheresOnArcs.Add(Sphere);
         }
     }
     Speed::FrameParallel::FJoinedActorKinematics1213 JoinedActors1213;
@@ -3389,10 +3393,11 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     bool bLastRefusedHadBody = false;
     TWeakObjectPtr<const UObject> LastRefusedBody, LastRefusedOther;
     const float FirstPart = Speed::FStepArcs::FirstSeconds(Dt);
-    bool bFirstPart = !CarsOnArcs.IsEmpty();
+    bool bFirstPart = !CarsOnArcs.IsEmpty() || !SpheresOnArcs.IsEmpty();
     const auto TurnArcs = [&]()
     {
         for (USpeedWheeledComponent* Car : CarsOnArcs) Car->TurnStepArcs(Dt);
+        for (USpeedMovementComponent* Sphere : SpheresOnArcs) Sphere->TurnSphereStepArcs();
         bFirstPart = false;
     };
 	while (TimePassed < Dt)
@@ -3861,6 +3866,12 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             auto MatrixResolution042 = Speed::CollisionMatrix042::FObserver::Before(
                 Frame, TimePassed, *Resolver, Hit.Hit);
 #endif
+            for (USpeedMovementComponent* Sphere : SpheresOnArcs)
+            {
+                const ISpeedComponent* Body = Sphere;
+                if ((RollingBodyA && Body == RollingBodyA->GetParentComponent()) || (RollingBodyB && Body == RollingBodyB->GetParentComponent()))
+                    Sphere->LeaveSphereStepArcs(bFirstPart, TimePassed, Dt);
+            }
             // Two bodies that meet read the velocities and the forces of the step, not what a step in two parts adds within it.
             TArray<TPair<USpeedWheeledComponent*, USpeedWheeledComponent::FStepArcsAside>, TInlineAllocator<2>> ArcsAside;
             if (RollingBodyA && RollingBodyB && RollingBodyA->GetParentComponent() != RollingBodyB->GetParentComponent())
@@ -4076,6 +4087,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
     }
 
     for (USpeedWheeledComponent* Car : CarsOnArcs) Car->EndStepArcs();
+    for (USpeedMovementComponent* Sphere : SpheresOnArcs) Sphere->EndSphereStepArcs();
     for (const TPair<ISpeedComponent*, FVector>& Held : HeldCreep)
     {
         Held.Key->SetPhysVelocity(Held.Key->GetPhysVelocity() + Held.Value);

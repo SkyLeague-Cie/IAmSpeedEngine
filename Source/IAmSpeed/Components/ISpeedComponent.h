@@ -10,6 +10,7 @@ namespace Speed::Input::V2 { struct FOwnerInputSnapshot; class FInputSessionRegi
 #include "IAmSpeed/Base/KinematicQuantizationCache.h"
 #include "IAmSpeed/World/Simulation/SimulationSleepState.h"
 class USpeedWheeledComponent;
+class USpeedMovementComponent;
 struct FSimulationWheelVisual;
 
 #if !UE_BUILD_SHIPPING
@@ -453,6 +454,7 @@ public:
 	virtual ~ISpeedComponent() = default;
     // Lifetime-invariant adapter type, used by values-only snapshot references.
     virtual USpeedWheeledComponent* AsWheeledPhysicsComponent() { return nullptr; }
+    virtual USpeedMovementComponent* AsMovementComponent() { return nullptr; }
 protected:
 #if !UE_BUILD_SHIPPING
 	/** Opt-in observer of actual reaction evaluations; no diagnostic dispatch in normal runtime. */

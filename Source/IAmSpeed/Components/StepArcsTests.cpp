@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "SpeedWheeledComponent.h"
+#include "SpeedMovementComponent.h"
+#include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/BoxSubBody.h"
 #include "IAmSpeed/World/Collision/BoxRestingSupport.h"
 #include "Misc/AutomationTest.h"
@@ -148,6 +150,92 @@ bool FIAmSpeedStepArcsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("a cleared push does not come back"), Car->GetPhysAcceleration().IsZero() && !Car->GetPhysAngularAcceleration().IsZero());
 	}
 	Car->EndStepArcs();
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedSphereStepArcsTest,
+	"IAmSpeed.PhysicalLaws.StepArcs.SphereKeepsItsDistanceToACar",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIAmSpeedSphereStepArcsTest::RunTest(const FString& Parameters)
+{
+	constexpr float Step = 1.f / 120.f;
+	const float FirstPart = Speed::FStepArcs::FirstSeconds(Step);
+	const FVector Fall(0, 0, -600);
+	TStrongObjectPtr<USpeedMovementComponent> Ball(NewObject<USpeedMovementComponent>());
+	TStrongObjectPtr<USphereSubBody> Sphere(NewObject<USphereSubBody>());
+	Ball->SubBodies = { Sphere.Get() };
+	Ball->SolidSubBodies = { Sphere.Get() };
+	Ball->PhysMass = 10.f;
+	Ball->PhysMaxSpeed = 1000.f;
+	Sphere->Initialize(Ball.Get());
+	Ball->SetIsFrozen(false);
+	const auto Place = [&](const FVector& Velocity)
+	{
+		Ball->EndSphereStepArcs();
+		SKinematic State;
+		State.Location = FVector(0, 0, 500);
+		State.Velocity = Velocity;
+		State.Acceleration = Fall;
+		Ball->SetKinematicState(State);
+		Ball->UpdateSubBodiesKinematics();
+	};
+	const auto Advance = [&](const float Seconds)
+	{
+		Ball->SetKinematicState(Ball->GetKinematicState().Integrate(Seconds));
+		Ball->SetPhysCOMVelocity(Ball->GetPhysCOMVelocity());
+	};
+
+	// The second speed meets the limit exactly at the end of the step.
+	for (const FVector& Opening : { FVector(300, -20, 100), FVector(0, 0, -995) })
+	{
+		Place(Opening);
+		if (!TestTrue(TEXT("a sphere in the air takes part"), Ball->BeginSphereStepArcs(Step))) return false;
+		Advance(FirstPart);
+		Ball->TurnSphereStepArcs();
+		Advance(Step - FirstPart);
+		Ball->EndSphereStepArcs();
+		const FVector End = Opening + Fall * Step;
+		TestTrue(TEXT("it ends the step with the velocity of a step in one piece"), Ball->GetPhysCOMVelocity().Equals(End, 1.e-3));
+		TestTrue(TEXT("and has moved at that velocity, as a car does"), Ball->GetPhysCOM().Equals(FVector(0, 0, 500) + End * Step, 1.e-3));
+		TestTrue(TEXT("what reads the step afterwards sees its force"), Ball->GetPhysAcceleration().Equals(Fall, 1.e-6));
+	}
+
+	// A contact at any time: the response reads the plain motion, and the rest of the step keeps it.
+	for (const double At : { 0., .1, .2, .5, .9 })
+	{
+		const FVector Opening(300, -20, 100);
+		Place(Opening);
+		Ball->BeginSphereStepArcs(Step);
+		const bool bFirst = At <= .2;
+		if (bFirst) Advance(FMath::Min(float(At * Step), FirstPart));
+		else
+		{
+			Advance(FirstPart);
+			Ball->TurnSphereStepArcs();
+			Advance(float(At * Step) - FirstPart);
+		}
+		Ball->LeaveSphereStepArcs(bFirst, At * Step, Step);
+		TestTrue(TEXT("a contact reads the plain velocity and the plain force"), Ball->GetPhysCOMVelocity().Equals(Opening + Fall * (At * Step), 1.e-3)
+			&& Ball->GetPhysAcceleration().Equals(Fall, 1.e-6));
+		if (bFirst)
+		{
+			Advance(FirstPart - FMath::Min(float(At * Step), FirstPart));
+			Ball->TurnSphereStepArcs();
+			Advance(Step - FirstPart);
+		}
+		else Advance(Step - float(At * Step));
+		Ball->EndSphereStepArcs();
+		TestTrue(TEXT("and the step ends with the plain velocity"), Ball->GetPhysCOMVelocity().Equals(Opening + Fall * Step, 1.e-3));
+	}
+
+	SHitResult Touch;
+	Touch.bBlockingHit = true;
+	Sphere->SetFutureHit(Touch);
+	Sphere->AcceptHit();
+	Place(FVector(300, 0, 0));
+	TestFalse(TEXT("a sphere that touched something keeps one acceleration"), Ball->BeginSphereStepArcs(Step));
+	TestTrue(TEXT("and its force"), Ball->GetPhysAcceleration().Equals(Fall, 1.e-9));
 	return !HasAnyErrors();
 }
 #endif
