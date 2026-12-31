@@ -113,6 +113,8 @@ The iteration cuts the push that would stop a corner to its Coulomb limit. That 
 because a push at a corner also turns the box. With `p.IAmSpeed.Box.FrictionAgainstSlip=1` (default 0), a corner
 that already slides faster than it hits keeps the direction of the slip it had before the contact, and a slower
 one opposes the slip that is left. The two shares change with the fourth power of the slip, so neighbouring hits
-stay close. The amount of friction does not change. Each corner is solved exactly, see `PlanarFriction.h`; test
+stay close. The amount of friction does not change. Each corner is solved exactly, see `PlanarFriction.h`. Two or four
+corners can settle slowly; from the 17th turn on, the calculation then leaps by the sum of the turns to come. An
+answer is still accepted only when a whole turn changes nothing. Test
 `IAmSpeed.PhysicalLaws.NormalResponse.FrictionAgainstSlip`. The sticking support that works on accelerations is
 not concerned.

@@ -352,6 +352,10 @@ FPlanarNormalImpulse SolvePlanarCoulombImpulse(
 	}
 	const double Tolerance = 256 * DBL_EPSILON * FMath::Max(1.0, Velocity.Size() + AngularVelocity.Size() * R[0].Size());
 	FVector Linear = Velocity, Angular = AngularVelocity;
+	constexpr int32 TurnsBeforeLeap = 16;
+	FVector LastTurn[4] = {};
+	bool bLastTurn = false;
+	int32 NextLeap = TurnsBeforeLeap;
 	for (int32 Iteration = 0; Iteration < 256; ++Iteration)
 	{
 		Linear = Velocity; Angular = AngularVelocity;
@@ -366,6 +370,8 @@ FPlanarNormalImpulse SolvePlanarCoulombImpulse(
 		if (!Result.bSolved) return Result;
 		Linear += Result.DeltaVelocity;
 		Angular += Result.DeltaAngularVelocity;
+		FVector Before[4];
+		if (bFrictionAgainstSlip) for (int32 I = 0; I < Count; ++I) Before[I] = Rubbing[I].State();
 		double MaximumChange = 0;
 		for (int32 I = 0; I < Count; ++I)
 		{
@@ -398,6 +404,30 @@ FPlanarNormalImpulse SolvePlanarCoulombImpulse(
 			Result.DeltaVelocity = Linear - Velocity;
 			Result.DeltaAngularVelocity = Angular - AngularVelocity;
 			return Result;
+		}
+		if (bFrictionAgainstSlip)
+		{
+			// Two or four corners can settle slowly: each turn then changes the impulses by the same share of the
+			// turn before. Leap by the sum of the turns to come. This only moves the start of the next turn: an
+			// answer is still accepted when one whole turn changes nothing.
+			FVector Turned[4];
+			double Along = 0, Squared = 0;
+			for (int32 I = 0; I < Count; ++I)
+			{
+				Turned[I] = Rubbing[I].State() - Before[I];
+				Along += FVector::DotProduct(Turned[I], LastTurn[I]);
+				Squared += LastTurn[I].SizeSquared();
+			}
+			const bool bLeap = bLastTurn && Iteration >= NextLeap && Along > 0 && Along < Squared;
+			for (int32 I = 0; I < Count; ++I)
+			{
+				LastTurn[I] = Turned[I];
+				if (!bLeap) continue;
+				Rubbing[I].Set(Rubbing[I].State() + Turned[I] * (Along / (Squared - Along)));
+				TangentImpulses[I] = Rubbing[I].PushU() * U + Rubbing[I].PushT() * V;
+			}
+			if (bLeap) NextLeap = Iteration + TurnsBeforeLeap;
+			bLastTurn = !bLeap;
 		}
 	}
 	Result.bSolved = false;

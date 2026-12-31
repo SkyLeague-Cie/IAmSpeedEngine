@@ -468,7 +468,7 @@ bool FIAmSpeedPlanarFrictionAgainstSlipTest::RunTest(const FString& Parameters)
 			// The slide goes through every speed, from faster than the hit to nothing and back.
 			const FVector V(10. * (Step - 100), Across, Hit), W(.2, -.4, .3);
 			const auto R = Solve(Count, V, W, true);
-			bSolved &= R.bSolved || Count > 1;
+			bSolved &= R.bSolved;
 			Answered += R.bSolved ? 1 : 0;
 			FormerAnswered += Solve(Count, V, W, false).bSolved ? 1 : 0;
 			if (!R.bSolved) continue;
@@ -479,7 +479,7 @@ bool FIAmSpeedPlanarFrictionAgainstSlipTest::RunTest(const FString& Parameters)
 			Last = R.DeltaVelocity;
 		}
 	}
-	TestTrue(TEXT("every slide of one corner is answered"), bSolved);
+	TestTrue(TEXT("every slide is answered, on one, two or four corners"), bSolved);
 	TestTrue(*FString::Printf(TEXT("the rule settles at least as often as the former one (%d, %d)"), Answered, FormerAnswered), Answered >= FormerAnswered);
 	TestTrue(TEXT("no corner takes more than its friction"), bWithinLimit);
 	TestTrue(TEXT("a contact never adds energy"), bNoEnergy);

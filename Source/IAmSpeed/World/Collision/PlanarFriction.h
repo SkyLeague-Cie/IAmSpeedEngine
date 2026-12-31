@@ -57,6 +57,9 @@ struct FPoint
 		OutU=D*LineU+NextU-U;OutT=D*LineT+NextT-T;
 		Line=NextLine;U=NextU;T=NextT;
 	}
+	/** The impulses so far, to compare two turns and to leap ahead of them. */
+	FVector State() const { return FVector(Line,U,T); }
+	void Set(const FVector& To) { Line=To.X;U=To.Y;T=To.Z; }
 	double PushU() const { return Line*LineU+U; }
 	double PushT() const { return Line*LineT+T; }
 };
