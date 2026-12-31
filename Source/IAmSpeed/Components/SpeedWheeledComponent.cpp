@@ -3728,7 +3728,11 @@ float USpeedWheeledComponent::GetWheelSphereRestAcceleration() const
 void USpeedWheeledComponent::HandleSuspension(const float& delta)
 {
 	if (delta <= KINDA_SMALL_NUMBER)
+	{
+		// A step played again may have the number of an earlier one: nothing of that one must stay.
+		for (auto& Wheel : WheelSubBodies) Wheel->ForgetPushOnSphere();
 		return;
+	}
 	IAMSPEED_OWN_SCOPE(*this, Suspension);
 	BeforeSuspensionUpdate(delta);
 	const bool bPushesByTime = CVarIAmSpeedWheelSpherePushBeforeImpact.GetValueOnAnyThread() == 2;
