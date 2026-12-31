@@ -129,6 +129,12 @@ public:
     // Force of the suspension on the car at this instant, against a sphere this wheel lets through. False when the wheel does not
     // reach the sphere or already stands on something else. Changes nothing in the wheel.
     bool TryComputePushOffSphere(const USphereSubBody& Sphere, float Delta, FVector& OutForce, FVector& OutPoint);
+    // Time this wheel was in the sphere before its first push, or until now when it has not pushed yet, never more than one step.
+    // The suspension only sees a sphere at the end of a step, so what it misses depends on when the sphere arrives.
+    double MissedTimeInSphere(const USphereSubBody& Sphere, float Delta) const;
+    // Time a wheel has been in a sphere, from its depth in cm and the closing speed in cm/s. Continuous in both, never more than one step.
+    static double TimeSinceArrival(double Depth, double Closing, double Delta);
+    void ForgetPushedSphere();
     void SetOnGround(const bool& on_ground);
     void SetIsJumping(const uint8 NbFrames);
     uint8 IsJumping() const;
@@ -282,6 +288,12 @@ private:
         FVector LocalNormal = FVector::UpVector;
     };
     TOptional<FSphereAtImpact> SphereAtImpact;
+    // Sphere this wheel pushes, and the time it was in it before the first push.
+    TWeakObjectPtr<const USphereSubBody> PushedSphere;
+    double MissedSphereTime = 0.0;
+    uint32 PushedSphereFrame = 0;
+    void CountPushOnSphere(float Delta);
+    double TimeInSphere(const SHitResult& Reached, const USphereSubBody& Sphere, float Delta) const;
     bool ProbeSuspensionOnSpheres(SHitResult& OutHit, float Delta, const USphereSubBody* Only = nullptr) const;
     bool RecallSphereAtImpact(SHitResult& OutHit) const;
 
