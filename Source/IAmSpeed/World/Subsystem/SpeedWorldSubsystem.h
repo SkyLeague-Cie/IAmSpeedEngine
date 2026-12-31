@@ -87,6 +87,7 @@ class IAMSPEED_API USpeedWorldSubsystem : public UWorldSubsystem
 	friend class FIAmSpeedDestroyedBodyStepTest;
 	friend class FIAmSpeedSphereOwnChannelTest;
 	friend class FIAmSpeedBoxCutFloorTest;
+	friend class FIAmSpeedBoxFreeAfterWallTouchTest;
 	friend class FIAmSpeedBoxUnownedSourceTest;
 	friend class FIAmSpeedLiveBoundary01621Test;
 	friend class FSkyReplayLiveFreeplayHelpers01621Test;
