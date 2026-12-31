@@ -44,17 +44,18 @@ bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 	const FReference References[] = {
 		{ FQuat(0, 0, 0.0021816598343367697, 0.99999762017735183), FVector(500, 0, -35), FVector(0, 0, 0), FVector(-29.3613535, 0, -90.7082704), FVector(0.00135589205, -1.29629782, -0.0585543518) },
 		{ FQuat(0, 0, 0.010908091494182374, 0.99994050500014975), FVector(1800, 0, -35), FVector(0, 0, 0), FVector(-92.9068407, 0, -271.688926), FVector(0.027522096, -3.88433506, -0.467479375) },
-		{ FQuat(-0.0018260116073394788, 0.069732569942780001, 0.026113182577443994, 0.99722220997451816), FVector(1800, 600, -35), FVector(0, 0, 0), FVector(-72.9384419, 530.311438, -477.182035), FVector(-0.171002757, -5.4331806, -0.838205804) },
+		{ FQuat(-0.0018260116073394788, 0.069732569942780001, 0.026113182577443994, 0.99722220997451816), FVector(1800, 600, -35), FVector(0, 0, 0), FVector(-72.9384419, 530.311438, -477.182035), FVector(-0.170999133, -5.43306544, -0.838188038) },
 		{ FQuat(0, 0, 0, 1), FVector(2300, 0, 0), FVector(0, 0, 0), FVector(-114.668126, 0, -320.596307), FVector(0, -4.58269062, 0) },
 		// Here one corner leaves the wall before the next one comes.
-		{ FQuat(0, 0, 0.078459095727844944, 0.99691733373312796), FVector(500, 0, -35), FVector(0, 0, 0), FVector(-100.195192, 0, -76.2389234), FVector(0.249486105, -0.947904484, -0.3533849) },
-		{ FQuat(0, 0, 0.10452846326765347, 0.99452189536827329), FVector(1000, 0, -35), FVector(0, 0, 0), FVector(-99.4010568, 0, -109.370906), FVector(0.29210974, -1.39651313, -0.244618234) },
-		{ FQuat(0, 0, 0.15643446504023087, 0.98768834059513777), FVector(1800, 0, -35), FVector(0, 0, 0), FVector(-103.86229, 0, -182.545384), FVector(0.566116659, -2.27547362, -1.9660719) },
+		{ FQuat(0, 0, 0.078459095727844944, 0.99691733373312796), FVector(500, 0, -35), FVector(0, 0, 0), FVector(-100.828344, 0, -76.2522168), FVector(0.249195574, -0.948282971, -0.338116463) },
+		{ FQuat(0, 0, 0.10452846326765347, 0.99452189536827329), FVector(1000, 0, -35), FVector(0, 0, 0), FVector(-100.109376, 0, -109.394377), FVector(0.291715283, -1.39710585, -0.228056987) },
+		{ FQuat(0, 0, 0.15643446504023087, 0.98768834059513777), FVector(1800, 0, -35), FVector(0, 0, 0), FVector(-104.202218, 0, -182.078445), FVector(0.568233356, -2.26821207, -1.91377313) },
 		// A long slide: the friction across acts too.
-		{ FQuat(-0.034072239281146978, 0.0075536335929234045, -0.21630776477329444, 0.97570127397103124), FVector(1000, -900, 150), FVector(0, 0, 0), FVector(10.9153696, -769.602603, 27.857987), FVector(-1.1713529, -0.501402915, 5.35055718) },
+		{ FQuat(-0.034072239281146978, 0.0075536335929234045, -0.21630776477329444, 0.97570127397103124), FVector(1000, -900, 150), FVector(0, 0, 0), FVector(-74.2025039, -747.696211, 20.4970663), FVector(-1.48903394, -1.05670532, 5.18835396) },
 		// Corners that already slide fast because the box turns: the friction keeps the direction of that slip.
-		{ FQuat(-0.052217014097794348, 0.16561121050749114, 0.29613740272754274, 0.93922784727601605), FVector(300, 900, -250), FVector(1.5, -3, 2), FVector(28.940957, 819.765216, -252.561224), FVector(2.15307117, -5.06104589, 0.0263121431) },
-		{ FQuat(0.022557566113149834, -0.25783416049629954, 0.084185982829369191, 0.96225018689905828), FVector(400, -200, -300), FVector(0, 5, 0), FVector(83.040426, -172.258066, -245.010136), FVector(-1.48437053, -4.82040324, -0.410796947) } };
+		{ FQuat(-0.052217014097794348, 0.16561121050749114, 0.29613740272754274, 0.93922784727601605), FVector(300, 900, -250), FVector(1.5, -3, 2), FVector(28.940957, 819.765216, -252.561224), FVector(2.15305006, -5.06099626, 0.0263118851) },
+		{ FQuat(0.022557566113149834, -0.25783416049629954, 0.084185982829369191, 0.96225018689905828), FVector(400, -200, -300), FVector(0, 5, 0), FVector(83.0525016, -172.380132, -245.292365), FVector(-1.494177, -4.8032892, -0.42949727) },
+	};
 	for (const FReference& R : References)
 	{
 		const auto Answer = Speed::SolvePlanarSqueeze(MakeHit(R.Q, R.V, R.W));
@@ -91,6 +92,25 @@ bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 			const FVector After = Before + Answer.DeltaVelocity;
 			if (I > -60) TestTrue(FString::Printf(TEXT("%.0f cm/s into the wall, %s from %d to %d: the speed changes by %.1f cm/s, at most 50"), Speed, bFall ? TEXT("up") : TEXT("side"), (I - 1) * 10, I * 10, (After - Previous).Size()), (After - Previous).Size() <= 50);
 			Previous = After;
+		}
+	}
+	// At an angle, a second corner comes back after the first one. The answer already counts it, so the box then flies off and no
+	// corner meets the wall again soon: a slow second touch would grow like a square root of the angle.
+	for (const double Speed : { 500., 1000., 1800., 2300. }) for (const double Slide : { 0., 300., 600. })
+	{
+		for (double Angle = 5; Angle <= 25; Angle += .25)
+		{
+			const auto Hit = MakeHit(Yaw(Angle), FVector(Speed, Slide, -35));
+			const auto Answer = Speed::SolvePlanarSqueeze(Hit);
+			const FVector V = Hit.V + Answer.DeltaVelocity, W = Hit.W + Answer.DeltaAngularVelocity;
+			const FVector Turn = W.GetClampedToMaxSize(5.5);
+			double Fastest = 0;
+			for (double Time = .01; Time <= .1501; Time += .0025) for (const FVector& Corner : Hit.Corners)
+			{
+				const FVector Arm = FQuat(Turn / FMath::Max(Turn.Size(), 1.e-9), Turn.Size() * Time).RotateVector(Corner);
+				if (V.X * Time + Arm.X > -Hit.FaceOffset) Fastest = FMath::Max(Fastest, V.X + FVector::CrossProduct(Turn, Arm).X);
+			}
+			TestTrue(FString::Printf(TEXT("%.0f cm/s, slide %.0f, %.2f degrees: a corner comes back at %.0f cm/s, at most 1"), Speed, Slide, Angle, Fastest), Fastest <= 1);
 		}
 	}
 	auto Bad = MakeHit(FQuat::Identity, FVector(500, 0, 0));

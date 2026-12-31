@@ -28,10 +28,12 @@ the speed and spin at the end of the squeeze are used.
 - The spin above the limit of the owner fades with a time of 1/120 s. The owner then applies its own limit.
   That limit is the one from one step to the next, `GetPhysKeptAngularSpeed`. An owner that lets its body turn faster
   within a step must override it, or the squeeze runs with the higher limit.
-- The push is whole for 0.03 s after the first touch, then fades to nothing at 0.09 s. A box at an angle can touch
+- The push is whole for 0.03 s after the first touch, then fades to nothing at 0.2 s. A box at an angle can touch
   with one corner, leave, then touch with the next one: the answer counts that second corner less and less as it
-  comes later. A squeeze that ended with the first corner jumped by about 270 cm/s for a quarter of a degree.
-- The squeeze is cut into 180 parts of 1/2000 s. Each part is solved implicitly.
+  comes later. A squeeze that ended with the first corner jumped by about 270 cm/s for a quarter of a degree. With 0.09 s
+  instead of 0.2, a second corner that the answer had partly counted came back slowly between 13 and 21 degrees: the speed of
+  that touch starts at zero and grows like a square root of the angle, up to 140 cm/s for a quarter of a degree.
+- The squeeze is cut into 400 parts of 1/2000 s. Each part is solved implicitly.
 
 ## Where it acts
 
@@ -50,13 +52,13 @@ A box held by another part that does not move, or that does not touch with a cor
 
 `IAmSpeed.PhysicalLaws.NormalResponse.PlanarSqueeze` compares ten hits with a separate calculation, two of them with a spin, and
 checks symmetry and neighbouring attitudes from 500 to 2300 cm/s, up to 45 degrees from the wall's normal, and
-neighbouring slides up to 600 cm/s.
+neighbouring slides up to 600 cm/s. Between 5 and 25 degrees, no corner may come back to the wall in the 0.15 s that follow.
 
 ## Known gaps
 
-- Between 15 and 20 degrees, a second corner can come back to the wall slowly, after the squeeze. That slow contact keeps
-  the usual answer, and a quarter of a degree then still changes the speed by up to 97 cm/s in the separate calculation.
+- In the separate calculation, for 63 pairs of speed and slide, a quarter of a degree changes the speed by at most 39 cm/s
+  from 5 to 30 degrees, second touches included. From 30 to 45 degrees some pairs reach 63 cm/s, whatever the time the squeeze lasts.
 - A box close to a post touches it between two corners and keeps the older answer.
-- Between about 5 and 20 degrees, the push of the second corner comes with the first one, up to 0.09 s early.
+- Between about 5 and 20 degrees, the push of the second corner comes with the first one, up to 0.2 s early.
 - The squeeze ignores the forces that act on the box meanwhile. The bounce also counts the speed that the forces of the same
   step have just given.
