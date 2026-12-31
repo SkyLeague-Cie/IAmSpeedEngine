@@ -231,6 +231,8 @@ private:
     bool TryResolveWallSqueeze(const float& Delta, const float& SimTime);
     /** How far the wall around this point stays flat, in cm, up to MaxReach: until it falls away (an opening) and until it rises (a hollow curve or another face). */
     void MeasureFlatWall(const Speed::IStaticCollisionWorld& World, const FVector& OnFace, const FVector& N, double MaxReach, double& OutToOpening, double& OutToRise) const;
+    /** True when the current touch, on a wall, must not hold the box once its push is given: see FreeAfterWallTouch. */
+    bool IsFreeAfterThisTouch() const;
     bool bAnswersUnderSqueeze = false; // true only while the usual answer runs for a share of the result
     bool bOlderAnswerWanted = false;   // the same, beside an opening
     // Friction of a box that keeps sliding on a curved surface between two impacts.
