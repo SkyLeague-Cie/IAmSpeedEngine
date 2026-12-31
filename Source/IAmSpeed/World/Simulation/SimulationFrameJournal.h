@@ -6,6 +6,7 @@
 
 #include "HAL/CriticalSection.h"
 #include "IAmSpeed/Base/Kinematic.h"
+#include <atomic>
 
 /**
  * Small, engine-agnostic message used at the simulation boundary.  The
@@ -246,6 +247,13 @@ namespace Speed::SimulationBoundary
 		TMap<uint64, FSimulationInputFrameRange> FrameRanges;
 	};
 
+	/** Which publication is the latest, and when it became readable. */
+	struct FPublicationReceipt
+	{
+		uint64 Serial = 0;    // 0 until the first publication
+		double Seconds = 0.0; // FPlatformTime
+	};
+
 	/** Two-slot publication buffer. Readers receive a complete immutable copy. */
 	class IAMSPEED_API FSnapshotBuffer final
 	{
@@ -262,6 +270,8 @@ namespace Speed::SimulationBoundary
 
 		uint64 PublishedFrame() const;
 		uint64 PublishedSerial() const;
+		/** Lock-free, so a display can wait for the next step without ever delaying the simulation. */
+		FPublicationReceipt LatestReceipt() const;
 #if !UE_BUILD_SHIPPING
         bool PublishWithCadenceTiming(const FSimulationSnapshot& Snapshot,
             Speed::PublicationCadence::FTiming Timing);
@@ -282,6 +292,10 @@ namespace Speed::SimulationBoundary
 		FSimulationSnapshot Slots[2];
 		int32 PublishedSlot = INDEX_NONE;
 		uint64 PublicationSerial = 0;
+		// One date per slot: a serial is not paired with the date of the next publication. A reader
+		// interrupted during two publications can still get the date of the second: wait with a limit.
+		std::atomic<double> ReceiptSeconds[2] = {};
+		std::atomic<uint64> ReceiptSerial{0};
 	};
 
 	/** Bounded exact-frame history for physics-side camera samples. */

@@ -195,6 +195,8 @@ namespace Speed::SimulationBoundary
             FPlatformTime::Seconds(), Timing);
 #endif
 		PublishedSlot = NextSlot;
+		ReceiptSeconds[PublicationSerial % 2].store(FPlatformTime::Seconds(), std::memory_order_relaxed);
+		ReceiptSerial.store(PublicationSerial, std::memory_order_release);
 		return true;
 	}
 
@@ -260,6 +262,14 @@ namespace Speed::SimulationBoundary
 	{
 		FScopeLock Lock(&Mutex);
 		return PublishedSlot == INDEX_NONE ? 0 : Slots[PublishedSlot].PublicationSerial;
+	}
+
+	FPublicationReceipt FSnapshotBuffer::LatestReceipt() const
+	{
+		FPublicationReceipt Receipt;
+		Receipt.Serial = ReceiptSerial.load(std::memory_order_acquire);
+		Receipt.Seconds = ReceiptSeconds[Receipt.Serial % 2].load(std::memory_order_relaxed);
+		return Receipt;
 	}
 
 	FCameraSampleBuffer::FCameraSampleBuffer(const uint32 InCapacity)

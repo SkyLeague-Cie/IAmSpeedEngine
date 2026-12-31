@@ -195,7 +195,11 @@ bool FIAmSpeedSnapshotBufferTest::RunTest(const FString& Parameters)
 	Source.NumFrame = 7;
 	Source.Payload = { 4, 3, 2, 1 };
 	Source.StateHash = Speed::SimulationBoundary::HashBytes(Source.Payload.GetData(), Source.Payload.Num());
+	TestEqual(TEXT("no receipt before the first publication"), Buffer.LatestReceipt().Serial, uint64(0));
+	const double BeforePublication = FPlatformTime::Seconds();
 	TestTrue(TEXT("bounded snapshot publishes"), Buffer.Publish(Source));
+	TestEqual(TEXT("the receipt names the publication"), Buffer.LatestReceipt().Serial, Buffer.PublishedSerial());
+	TestTrue(TEXT("the receipt is dated"), Buffer.LatestReceipt().Seconds >= BeforePublication);
 	Source.Payload[0] = 99;
 	FSimulationSnapshot Published;
 	TestTrue(TEXT("published snapshot is readable"), Buffer.ReadLatest(Published));
@@ -204,6 +208,7 @@ bool FIAmSpeedSnapshotBufferTest::RunTest(const FString& Parameters)
 	Source.Payload.Add(0);
 	TestFalse(TEXT("oversized payload is rejected"), Buffer.Publish(Source));
 	TestEqual(TEXT("failed publication preserves previous frame"), Buffer.PublishedFrame(), uint64(7));
+	TestEqual(TEXT("failed publication gives no receipt"), Buffer.LatestReceipt().Serial, uint64(1));
     Speed::PublicationCadence::FObserver PublicationObserver;
     const auto Receipt = Buffer.ReadCadenceObservation(PublicationObserver, 0.00025);
     TestTrue(TEXT("accepted publication has a receipt"), Receipt.Available);

@@ -99,6 +99,8 @@ public:
 	void SealSimulationInputs();
 	const Speed::SimulationBoundary::FInputJournal& GetSimulationInputJournal() const { return InputJournal; }
 	bool ReadLatestSimulationSnapshot(FSimulationSnapshot& OutSnapshot) const { return SnapshotBuffer.ReadLatest(OutSnapshot); }
+	/** Any thread. Never blocks the simulation. */
+	Speed::SimulationBoundary::FPublicationReceipt LatestPublicationReceipt() const { return SnapshotBuffer.LatestReceipt(); }
 	/** GT config only; callbacks and state reads occur on the canonical owner lane.
 	 * Retiring/replacing a sink allows an already latched frame to finish safely. */
 	void SetReplaySink(TSharedPtr<ISimulationReplaySink, ESPMode::ThreadSafe> Sink);
