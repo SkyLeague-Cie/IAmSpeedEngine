@@ -6610,6 +6610,7 @@ bool UBoxSubBody::TryResolveWallSqueeze(const float& Delta, const float& SimTime
     Input.SlipLine = FMath::Max(0., double(CVarIAmSpeedBoxWallSqueezeSlipLine.GetValueOnAnyThread()));
     Input.SpinLimit = FMath::Max(0., double(ParentComponent->GetPhysKeptAngularSpeed()));
     Input.SpinSeconds = 1. / 120.; // the limit acts once per step of 1/120 s: a property of the answer, not of the step in use
+    Input.OwnTurn = FMath::Max(0., ParentComponent->GetPhysOwnTurnWithin(Speed::Squeeze::NoPushSeconds));
     const Speed::FPlanarSqueeze Answer = Speed::SolvePlanarSqueeze(Input);
     if (!Answer.bSolved) return false;
 

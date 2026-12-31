@@ -40,7 +40,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedPlanarSqueezeTest, "IAmSpeed.PhysicalL
 bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 {
 	// Values of a separate calculation, written in another language from the same law.
-	struct FReference { FQuat Q; FVector V, W, AfterV, AfterW; };
+	struct FReference { FQuat Q; FVector V, W, AfterV, AfterW; double OwnTurn = 0; };
 	const FReference References[] = {
 		{ FQuat(0, 0, 0.0021816598343367697, 0.99999762017735183), FVector(500, 0, -35), FVector(0, 0, 0), FVector(-29.3613535, 0, -90.7082704), FVector(0.00135589205, -1.29629782, -0.0585543518) },
 		{ FQuat(0, 0, 0.010908091494182374, 0.99994050500014975), FVector(1800, 0, -35), FVector(0, 0, 0), FVector(-92.9068407, 0, -271.688926), FVector(0.027522096, -3.88433506, -0.467479375) },
@@ -55,10 +55,15 @@ bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 		// Corners that already slide fast because the box turns: the friction keeps the direction of that slip.
 		{ FQuat(-0.052217014097794348, 0.16561121050749114, 0.29613740272754274, 0.93922784727601605), FVector(300, 900, -250), FVector(1.5, -3, 2), FVector(28.940957, 819.765216, -252.561224), FVector(2.15305006, -5.06099626, 0.0263118851) },
 		{ FQuat(0.022557566113149834, -0.25783416049629954, 0.084185982829369191, 0.96225018689905828), FVector(400, -200, -300), FVector(0, 5, 0), FVector(83.0525016, -172.380132, -245.292365), FVector(-1.494177, -4.8032892, -0.42949727) },
+		// The box goes on turning itself: a later corner counts less.
+		{ FQuat(0, 0, 0.10452846326765347, 0.99452189536827329), FVector(1000, 0, -35), FVector(0, 0, 0), FVector(-99.8837866, 0, -109.386833), FVector(0.291840903, -1.39691484, -0.233327028), 20 },
+		{ FQuat(0, 0, 0.15643446504023087, 0.98768834059513777), FVector(1800, 0, -35), FVector(0, 0, 0), FVector(63.4710942, 0, -173.808424), FVector(0.318391943, -1.57212516, -5.27972433), 45 },
 	};
 	for (const FReference& R : References)
 	{
-		const auto Answer = Speed::SolvePlanarSqueeze(MakeHit(R.Q, R.V, R.W));
+		auto Hit = MakeHit(R.Q, R.V, R.W);
+		Hit.OwnTurn = R.OwnTurn;
+		const auto Answer = Speed::SolvePlanarSqueeze(Hit);
 		TestTrue(TEXT("the squeeze ends"), Answer.bSolved);
 		const FVector V = R.V + Answer.DeltaVelocity, W = R.W + Answer.DeltaAngularVelocity;
 		TestTrue(FString::Printf(TEXT("speed %s for %s"), *V.ToString(), *R.AfterV.ToString()), V.Equals(R.AfterV, 1.e-3));
@@ -113,6 +118,23 @@ bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 			TestTrue(FString::Printf(TEXT("%.0f cm/s, slide %.0f, %.2f degrees: a corner comes back at %.0f cm/s, at most 1"), Speed, Slide, Angle, Fastest), Fastest <= 1);
 		}
 	}
+	// The spin that the box can still give itself, from none to a whole manoeuvre: a small part of it hardly counts, and none of it when the corners come together.
+	for (const double Speed : { 500., 1000., 1800., 2300. }) for (const double Angle : { 1.25, 5., 9., 12., 15., 18., 21. })
+	{
+		FVector First, Previous;
+		for (int32 Turn = 0; Turn <= 60; ++Turn)
+		{
+			auto Hit = MakeHit(Yaw(Angle), FVector(Speed, 0, -35));
+			Hit.OwnTurn = Turn;
+			const auto Answer = Speed::SolvePlanarSqueeze(Hit);
+			TestTrue(TEXT("every manoeuvre has an answer"), Answer.bSolved);
+			const FVector D = Answer.DeltaVelocity;
+			if (Turn == 0) First = D;
+			else TestTrue(FString::Printf(TEXT("%.0f cm/s, %.2f degrees: with %d rad/s of its own instead of %d the speed changes by %.1f cm/s, at most 50"), Speed, Angle, Turn, Turn - 1, (D - Previous).Size()), (D - Previous).Size() <= 50);
+			if (Angle <= 5) TestTrue(TEXT("a nearly frontal hit does not depend on the manoeuvre"), D.Equals(First, 1.e-3));
+			Previous = D;
+		}
+	}
 	auto Bad = MakeHit(FQuat::Identity, FVector(500, 0, 0));
 	Bad.InvMass = 0;
 	TestFalse(TEXT("a box without mass is refused"), Speed::SolvePlanarSqueeze(Bad).bSolved);
@@ -122,6 +144,9 @@ bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 	Bad = MakeHit(FQuat::Identity, FVector(500, 0, 0));
 	Bad.Up = FVector(1, 0, 0);
 	TestFalse(TEXT("a line that leaves the face is refused"), Speed::SolvePlanarSqueeze(Bad).bSolved);
+	Bad = MakeHit(FQuat::Identity, FVector(500, 0, 0));
+	Bad.OwnTurn = -1;
+	TestFalse(TEXT("a negative spin of its own is refused"), Speed::SolvePlanarSqueeze(Bad).bSolved);
 	const auto Leaving = Speed::SolvePlanarSqueeze(MakeHit(FQuat::Identity, FVector(-500, 0, 0)));
 	TestFalse(TEXT("a box that leaves gets no answer"), Leaving.bSolved);
 	return true;

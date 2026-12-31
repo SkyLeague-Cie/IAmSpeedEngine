@@ -33,6 +33,10 @@ the speed and spin at the end of the squeeze are used.
   comes later. A squeeze that ended with the first corner jumped by about 270 cm/s for a quarter of a degree. With 0.09 s
   instead of 0.2, a second corner that the answer had partly counted came back slowly between 13 and 21 degrees: the speed of
   that touch starts at zero and grows like a square root of the angle, up to 140 cm/s for a quarter of a degree.
+- That second corner is a forecast for a box that turns freely. When the box goes on turning itself, as a car during a dodge,
+  the corner may never come. The owner tells with `GetPhysOwnTurnWithin` how much spin it can still give itself within 0.2 s. The push then ends at
+  `0.05 + 0.15 / (1 + (spin / 20)^4)` seconds: 0.2 s with nothing, 0.125 s with 20 rad/s, 0.056 s with 45. It is the spin that is left which counts,
+  so a hit just before the end of the manoeuvre is answered as one just after.
 - The squeeze is cut into 400 parts of 1/2000 s. Each part is solved implicitly.
 
 ## Where it acts
@@ -50,7 +54,7 @@ A box held by another part that does not move, or that does not touch with a cor
 
 ## Tests
 
-`IAmSpeed.PhysicalLaws.NormalResponse.PlanarSqueeze` compares ten hits with a separate calculation, two of them with a spin, and
+`IAmSpeed.PhysicalLaws.NormalResponse.PlanarSqueeze` compares twelve hits with a separate calculation, two of them with a spin, and
 checks symmetry and neighbouring attitudes from 500 to 2300 cm/s, up to 45 degrees from the wall's normal, and
 neighbouring slides up to 600 cm/s. Between 5 and 25 degrees, no corner may come back to the wall in the 0.15 s that follow.
 
@@ -60,5 +64,5 @@ neighbouring slides up to 600 cm/s. Between 5 and 25 degrees, no corner may come
   from 5 to 30 degrees, second touches included. From 30 to 45 degrees some pairs reach 63 cm/s, whatever the time the squeeze lasts.
 - A box close to a post touches it between two corners and keeps the older answer.
 - Between about 5 and 20 degrees, the push of the second corner comes with the first one, up to 0.2 s early.
-- The squeeze ignores the forces that act on the box meanwhile. The bounce also counts the speed that the forces of the same
+- The squeeze ignores the forces that act on the box meanwhile, except that a manoeuvre shortens it. The bounce also counts the speed that the forces of the same
   step have just given.

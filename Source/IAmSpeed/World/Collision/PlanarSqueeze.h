@@ -13,6 +13,7 @@ namespace Speed {
  * Each part of the squeeze is solved implicitly for six speeds: into the face, along its two lines, and the spin.
  * A box that comes at an angle can touch with one corner, leave, then touch with the next one. The squeeze goes on between the two,
  * and its push fades with the time since the first touch: a corner that comes later counts less and less, never yes or no.
+ * That later corner is a forecast for a box that turns freely. When the box goes on turning itself, OwnTurn, the push fades sooner.
  */
 struct FPlanarSqueezeInput {
  FVector Corners[8];                 // from the centre of mass, at the moment of contact
@@ -30,6 +31,7 @@ struct FPlanarSqueezeInput {
  double SlipLine=0;                  // half of the friction keeps the direction of a corner's slip before the hit, when that slip is this many times the speed into the face, 0: none
  double SpinLimit=0;                 // rad/s: the part above it fades with time SpinSeconds, 0: no limit
  double SpinSeconds=0;
+ double OwnTurn=0;                   // rad/s that the box can still give itself within NoPushSeconds, 0: only contacts turn it
 };
 struct FPlanarSqueeze {
  FVector DeltaVelocity=FVector::ZeroVector,DeltaAngularVelocity=FVector::ZeroVector;
@@ -39,6 +41,8 @@ struct FPlanarSqueeze {
 namespace Squeeze {
 constexpr double PartSeconds=1./2000.;
 constexpr double FullPushSeconds=.03,NoPushSeconds=.2; // after the first touch: the push is whole, then it fades to nothing
+constexpr double TurnedNoPushSeconds=.05; // the same end, for a box that has much spin to give itself
+constexpr double HalfOwnTurn=20.;    // rad/s: half way between these two ends
 constexpr int32 MaxParts=400;        // NoPushSeconds
 constexpr double SlowestHit=100.;    // cm/s: SlideFade and SlipLine never count a slower hit than this
 constexpr double SlipSpeed=5.;       // cm/s: friction grows in proportion below about this slip, so it never flips
@@ -47,6 +51,11 @@ inline double Kept(const double Z){
  if(FMath::Abs(Z-1.)<1e-6)return FMath::Exp(-2.);
  if(Z<1.){const double S=FMath::Sqrt(1.-Z*Z);return FMath::Exp(-Z/S*FMath::Atan2(2.*Z*S,2.*Z*Z-1.));}
  const double S=FMath::Sqrt(Z*Z-1.);return FMath::Exp(-Z/S*FMath::Loge((Z+S)/(Z-S)));
+}
+/** When the push has faded to nothing. */
+inline double PushEnd(const double OwnTurn){
+ if(OwnTurn<=0)return NoPushSeconds;
+ const double A=OwnTurn/HalfOwnTurn;return TurnedNoPushSeconds+(NoPushSeconds-TurnedNoPushSeconds)/(1.+A*A*A*A);
 }
 inline double Damping(const double Bounce){
  double Lo=0,Hi=50;
@@ -65,7 +74,7 @@ inline FPlanarSqueeze SolvePlanarSqueeze(const FPlanarSqueezeInput& In)
 {
  FPlanarSqueeze Out;
  const auto Finite=[](const double X){return FMath::IsFinite(X);};
- if(!Finite(In.InvMass)||!Finite(In.FaceOffset)||!Finite(In.Seconds)||!Finite(In.Friction)||!Finite(In.SlideFade)||!Finite(In.SlipLine)||!Finite(In.SpinLimit)||!Finite(In.SpinSeconds)||
+ if(!Finite(In.InvMass)||!Finite(In.FaceOffset)||!Finite(In.Seconds)||!Finite(In.Friction)||!Finite(In.SlideFade)||!Finite(In.SlipLine)||!Finite(In.SpinLimit)||!Finite(In.SpinSeconds)||!Finite(In.OwnTurn)||In.OwnTurn<0||
   In.InvMass<=0||In.Seconds<1e-3||In.Friction<0||In.SlideFade<0||In.SlipLine<0||In.SpinLimit<0||(In.SpinLimit>0&&In.SpinSeconds<=0)||
   !(In.Bounce>0&&In.Bounce<1)||!(In.FaceBounce>0&&In.FaceBounce<1)||
   In.V.ContainsNaN()||In.W.ContainsNaN()||In.N.ContainsNaN()||In.Up.ContainsNaN()||FMath::Abs(In.N.SizeSquared()-1.)>1e-9||
@@ -97,12 +106,14 @@ inline FPlanarSqueeze SolvePlanarSqueeze(const FPlanarSqueezeInput& In)
  const double AcrossShare=Half>0?Slide*Slide/(Slide*Slide+Half*Half):1.;
  const double Z1=Squeeze::Damping(In.Bounce),Z2=Squeeze::Damping(In.FaceBounce),Rate=UE_DOUBLE_PI/In.Seconds;
  constexpr double H=Squeeze::PartSeconds;
+ const double End=Squeeze::PushEnd(In.OwnTurn);
  const double Fade=In.SpinLimit>0?FMath::Exp(-H/In.SpinSeconds):1.;
 
  FVector V=In.V,W=In.W;FQuat Q=FQuat::Identity;double Moved=0;bool bTouched=false;
  for(int32 Part=0;Part<Squeeze::MaxParts;++Part)
  {
-  const double Late=FMath::Clamp(((Part+.5)*H-Squeeze::FullPushSeconds)/(Squeeze::NoPushSeconds-Squeeze::FullPushSeconds),0.,1.),Push=1.-Late*Late*(3.-2.*Late);
+  if(Part*H>=End)break;
+  const double Late=FMath::Clamp(((Part+.5)*H-Squeeze::FullPushSeconds)/(End-Squeeze::FullPushSeconds),0.,1.),Push=1.-Late*Late*(3.-2.*Late);
   struct FRow{double J[6],G[2][6],T[6],C,F0,F;int32 Corner;};
   FRow Rows[8];double Depth[8];int32 Count=0;double Total=0,Deepest=0;FVector Arms[8];
   for(int32 Corner=0;Corner<8;++Corner){const FVector R=Q.RotateVector(In.Corners[Corner]);const double P=Moved+FVector::DotProduct(R,Into)+In.FaceOffset;if(P>0){Rows[Count].Corner=Corner;Arms[Count]=R;Depth[Count++]=P;Total+=P;Deepest=FMath::Max(Deepest,P);}}

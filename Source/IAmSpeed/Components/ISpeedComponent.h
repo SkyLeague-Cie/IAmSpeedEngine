@@ -314,6 +314,9 @@ public:
 	virtual float GetPhysMaxAngularSpeed() const = 0;
 	/** Spin limit from one step to the next. An owner that lets its body turn faster within a step, then limits it, returns that second limit. */
 	virtual float GetPhysKeptAngularSpeed() const { return GetPhysMaxAngularSpeed(); }
+	/** Spin in rad/s that the body can still give itself within Seconds, before any spin limit: a manoeuvre that goes on. 0: nothing but contacts turns it.
+	 * An answer that looks ahead in time reads here how long its forecast can hold. */
+	virtual double GetPhysOwnTurnWithin(double Seconds) const { return 0.0; }
 	// Sets the rigid body's center-of-mass velocity and clamps that physical
 	// velocity, while keeping the stored component-origin velocity coherent.
 	void SetPhysCOMVelocity(const FVector& NewCOMVelocity);
