@@ -1271,12 +1271,12 @@ float USpeedWheeledComponent::GetPhysMaxSpeed() const
 	return PhysMaxSpeed + float(VelocityArcs.Bulge.Size());
 }
 
-void USpeedWheeledComponent::ForEachStaticBoxSupport(const TFunctionRef<void(const FVector& Point, const FVector& Normal)> Visit) const
+void USpeedWheeledComponent::ForEachStaticBoxSupport(const TFunctionRef<void(const FVector& Point, const FVector& Normal, bool bLies)> Visit) const
 {
 	for (const auto& Constraint : GetPhysicalConstraints())
 	{
 		const UPrimitiveComponent* Other = Constraint.OtherComponent.Get();
-		if (!Other || Other->GetCollisionObjectType() == ECC_WorldStatic) Visit(Constraint.ContactPoint, Constraint.Normal);
+		if (!Other || Other->GetCollisionObjectType() == ECC_WorldStatic) Visit(Constraint.ContactPoint, Constraint.Normal, false);
 	}
 	const Speed::IStaticCollisionWorld* World = GetStaticCollisionWorldForFrame();
 	for (const USSubBody* Body : GetSubBodies())
@@ -1284,11 +1284,11 @@ void USpeedWheeledComponent::ForEachStaticBoxSupport(const TFunctionRef<void(con
 		const UBoxSubBody* Box = Cast<UBoxSubBody>(Body);
 		if (!Box) continue;
 		Speed::FBoxRestingSupport Face;
-		if (Box->HasPersistentGroundContact()) Visit(GetPhysCOM(), Box->GetGroundPlaneNormal());
+		if (Box->HasPersistentGroundContact()) Visit(GetPhysCOM(), Box->GetGroundPlaneNormal(), false);
 		// A face that lies on the floor is held without any impact. The box publishes that contact only when it neither turns nor
 		// moves up or down, to the last bit, so a sliding box may have none.
 		else if (World && Box->HasToApplyRestForce() && Box->EvaluateStaticRestingSupport(*World, GetNominalGravityAcceleration(), Face))
-			Visit(GetPhysCOM(), Face.Normal);
+			Visit(GetPhysCOM(), Face.Normal, true);
 	}
 }
 
@@ -1299,13 +1299,15 @@ bool USpeedWheeledComponent::BeginStepArcs(const float StepSeconds, const bool b
 	VelocityChangeOverLimit = FVector::ZeroVector;
 	if (IsFrozen() || IsPhysicsSleeping() || IsPrescribedMotion()) return false;
 	const FVector Acceleration = GetPhysAcceleration(), SpinAcceleration = GetPhysAngularAcceleration();
-	// The support of a box that rests on something cancels one constant acceleration. Such a car takes part only as far as its
-	// speed and its forces take it off: not at all while the step ends pressed down, fully from the push of its own weight upward.
+	// The support of a box that rests on something cancels one constant acceleration. Such a car takes part only as far as
+	// its forces take it off: not at all when they press it down, fully from the push of its own weight upward. The speed at which
+	// it leaves counts too for a face that lies there. After an impact it does not: a car that drags its nose on the floor under a
+	// strong turn bounces at each step, and would come back to the floor within the same step.
 	double Leaving = TNumericLimits<double>::Max();
-	ForEachStaticBoxSupport([&](const FVector& Point, const FVector& Normal)
+	ForEachStaticBoxSupport([&](const FVector& Point, const FVector& Normal, const bool bLies)
 	{
 		const FVector Arm = Point - GetPhysCOM();
-		const double Rising = FVector::DotProduct(GetPhysCOMVelocity() + FVector::CrossProduct(GetPhysAngularVelocity(), Arm), Normal);
+		const double Rising = !bLies ? 0.0 : FVector::DotProduct(GetPhysCOMVelocity() + FVector::CrossProduct(GetPhysAngularVelocity(), Arm), Normal);
 		Leaving = FMath::Min(Leaving, FMath::Max(0.0, Rising) / StepSeconds
 			+ FVector::DotProduct(Acceleration + FVector::CrossProduct(SpinAcceleration, Arm), Normal));
 	});
@@ -1329,7 +1331,7 @@ void USpeedWheeledComponent::TurnStepArcs(const float StepSeconds)
 	// A car that came to rest in the first part keeps the plain push of the step: the opposite one would lift it. A car
 	// that bounces away keeps its second part. In between, the change is gradual.
 	double Share = 1.0;
-	ForEachStaticBoxSupport([&](const FVector& Point, const FVector& Normal)
+	ForEachStaticBoxSupport([&](const FVector& Point, const FVector& Normal, bool)
 	{
 		const FVector Arm = Point - GetPhysCOM();
 		const double Pressing = -FVector::DotProduct(Push + FVector::CrossProduct(Turn, Arm), Normal);

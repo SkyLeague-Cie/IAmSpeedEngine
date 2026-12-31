@@ -345,8 +345,8 @@ private:
 	// Within one step only, never saved or sent.
 	FVector VelocityChangeOverLimit = FVector::ZeroVector; // asked by the forces, refused by the speed limit
 	Speed::FStepArcs VelocityArcs, SpinArcs;
-	// Where a box of this car rests on something that does not move.
-	void ForEachStaticBoxSupport(TFunctionRef<void(const FVector& Point, const FVector& Normal)> Visit) const;
+	// Where a box of this car rests on something that does not move. bLies: a whole face lies there, no impact showed it.
+	void ForEachStaticBoxSupport(TFunctionRef<void(const FVector& Point, const FVector& Normal, bool bLies)> Visit) const;
 	void applyAngularAccelerationConstraint(const float& delta);
 
 	// Timer method to handle countdown

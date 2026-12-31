@@ -71,6 +71,25 @@ bool FIAmSpeedStepArcsTest::RunTest(const FString& Parameters)
 		Previous = Share;
 	}
 	TestTrue(TEXT("a box that really leaves the floor takes part fully"), FMath::IsNearlyEqual(Previous, 1., 1.e-6));
+	// The same box struck by the floor and bouncing: the forces decide alone, at any speed. In between they count little by little.
+	TStrongObjectPtr<UBoxSubBody> Ground(NewObject<UBoxSubBody>());
+	Ground->SetCollisionObjectType(ECC_WorldStatic);
+	FPhysicalContactConstraint Impact;
+	Impact.Normal = FVector::UpVector;
+	Impact.ContactPoint = FVector(60, 0, 0);
+	Impact.SourceSubBody = Box.Get();
+	Impact.OtherComponent = Ground.Get();
+	for (const double Rising : { 0., 20., 200. })
+	{
+		Place(FVector(0, 0, 20.01), FVector(1500, 0, Rising), Pushed);
+		Car->RegisterPhysicalConstraint(Impact);
+		TestTrue(TEXT("this test sees the impact"), Car->GetPhysicalConstraints().Num() == 1);
+		TestFalse(TEXT("a box that bounces under its weight keeps one acceleration"), Car->BeginStepArcs(Step, true));
+		Place(FVector(0, 0, 20.01), FVector(1500, 0, Rising), FVector(900, 0, 325));
+		TestTrue(TEXT("one that is lifted takes part"), Car->BeginStepArcs(Step, true));
+		TestTrue(TEXT("by half with half its weight"), FMath::IsNearlyEqual(Car->VelocityArcs.Bulge.Size(), .5 * FVector(900, 0, 325).Size() * Step, 1.e-6));
+		Car->ClearPhysicalConstraints();
+	}
 	Place(FVector(0, 0, 20.01), FVector(1500, 0, 0), Pushed);
 	TestTrue(TEXT("so does a box just above it"), Car->BeginStepArcs(Step, true));
 	Car->SetStaticCollisionWorldForFrame(nullptr);
