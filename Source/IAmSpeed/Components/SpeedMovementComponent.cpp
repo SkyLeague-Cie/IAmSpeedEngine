@@ -231,13 +231,18 @@ float USpeedMovementComponent::GetPhysMaxSpeed() const
 bool USpeedMovementComponent::BeginSphereStepArcs(const float StepSeconds)
 {
 	SphereArcs = Speed::FStepArcs();
-	if (IsFrozen() || IsPhysicsSleeping() || IsPrescribedMotion() || SolidSubBodies.IsEmpty()) return false;
-	for (const USolidSubBody* Body : SolidSubBodies)
+	if (IsFrozen() || IsPhysicsSleeping() || IsPrescribedMotion()) return false;
+	// Decided from the state of this step alone: the contact of the step before is not restored for a replay.
+	// A support has already taken its share out of the acceleration, and a contact leaves the parts.
+	// Not SolidSubBodies: that list stays empty when a component gives its bodies through SetSubBodies.
+	bool bSphere = false;
+	for (const USSubBody* Body : SubBodies)
 	{
-		// Decided from the state of this step alone: the contact of the step before is not restored for a replay.
-		// A support has already taken its share out of the acceleration, and a contact leaves the parts.
+		if (!Cast<USolidSubBody>(Body)) continue;
 		if (!Cast<USphereSubBody>(Body)) return false;
+		bSphere = true;
 	}
+	if (!bSphere) return false;
 	const FVector Applied = GetPhysAcceleration() * StepSeconds;
 	if (Applied.IsZero()) return false;
 	SphereArcs = Speed::FStepArcs::Advance(Applied, Applied, 1.0, StepSeconds);

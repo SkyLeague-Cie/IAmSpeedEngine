@@ -164,8 +164,7 @@ bool FIAmSpeedSphereStepArcsTest::RunTest(const FString& Parameters)
 	const FVector Fall(0, 0, -600);
 	TStrongObjectPtr<USpeedMovementComponent> Ball(NewObject<USpeedMovementComponent>());
 	TStrongObjectPtr<USphereSubBody> Sphere(NewObject<USphereSubBody>());
-	Ball->SubBodies = { Sphere.Get() };
-	Ball->SolidSubBodies = { Sphere.Get() };
+	Ball->SetSubBodies(TArray<USSubBody*>{ Sphere.Get() }); // as a ball does: the list of solid bodies stays empty
 	Ball->PhysMass = 10.f;
 	Ball->PhysMaxSpeed = 1000.f;
 	Sphere->Initialize(Ball.Get());
