@@ -286,19 +286,84 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("A wheel that reaches the sphere pushes the car"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
     TestTrue(TEXT("Away from the sphere, where the wheel reaches it"), Push.Z > 0.0 && At.Equals(FVector(0.0f, 0.0f, -2.0f), 0.05f));
     TestFalse(TEXT("The wheel itself is unchanged"), Wheel->IsOnGround());
-    // How long it has been in the sphere, with no push yet: 10 cm deep at 500 cm/s is more than one step, at 2,000 cm/s it is 5 ms.
+    // Length of a first push, in steps. Nothing jumps where the wheel reaches the sphere, nor where it stops closing in.
+    const auto First = [](double Depth, double Travel) { return USWheelSubBody::FirstPushSteps(Depth, Travel); };
+    TestEqual(TEXT("Half a step before the wheel touches"), First(-2.0, 4.0), 0.0, 1.e-9);
+    TestEqual(TEXT("Touching"), First(0.0, 4.0), 0.5, 1.e-9);
+    TestEqual(TEXT("In the sphere for a whole step"), First(4.0, 4.0), 1.5, 1.e-9);
+    TestEqual(TEXT("Deeper than one step of travel"), First(4.00001, 4.0), 1.5, 1.e-5);
+    TestEqual(TEXT("Closing slowly"), First(1.0, 1.e-6), 1.0, 1.e-5);
+    TestEqual(TEXT("Leaving"), First(1.0, -1.e-6), 1.0, 1.e-9);
+    TestEqual(TEXT("Leaving without having touched"), First(-1.0, -1.0), 0.0, 1.e-9);
+    // Whenever the sphere reaches the wheel, then the body, the pushes before that last the time between the two plus half a step.
     auto* OtherMovement = NewObject<USpeedWheeledComponent>(Other);
     Passing->Initialize(OtherMovement);
-    TestEqual(TEXT("Never more than one step"), Wheel->MissedTimeInSphere(*Passing, Delta), double(Delta), 1.e-6);
-    Movement->SetPhysCOMVelocity(FVector(0.0f, 0.0f, -2000.0f));
-    TestEqual(TEXT("Depth over closing speed"), Wheel->MissedTimeInSphere(*Passing, Delta), 0.005, 1.e-5);
-    // Nothing jumps where the closing speed changes sign, nor where the wheel just touches.
-    const auto Since = [Delta](double Depth, double Closing) { return USWheelSubBody::TimeSinceArrival(Depth, Closing, Delta) / Delta; };
-    TestEqual(TEXT("Half a step"), Since(1.0, 240.0), 0.5, 1.e-5);
-    TestEqual(TEXT("Closing slowly"), Since(1.0, 0.01), 1.0, 1.e-9);
-    TestEqual(TEXT("Leaving slowly"), Since(1.0, -0.01), 1.0, 1.e-9);
-    TestTrue(TEXT("Just touching"), Since(0.001, 0.01) < 0.01 && Since(0.001, -0.01) < 0.01);
-    TestEqual(TEXT("Not in the sphere"), Since(0.0, 240.0), 0.0);
+    constexpr double Travel = 4.0;
+    Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, -Travel / Delta));
+    Spheres = {Passing};
+    const auto StepsAt = [&](double TimePassed)
+    {
+        double Steps = 0.0;
+        Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At, float(TimePassed * Delta), &Steps);
+        return Steps;
+    };
+    const auto PushesBefore = [&](double Reaches, double Meets)
+    {
+        // Times in steps. The bottom of the wheel is 12 cm below the car, and the sphere has a radius of 2 cm.
+        const auto DepthAt = [&](double Time) { return Travel * (Time - Reaches); };
+        SuspensionSim.SetLastDisplacement(-10.0f);
+        double Pushes = 0.0;
+        for (int32 Step = 0; Step < 16; ++Step)
+        {
+            PoseAt(Passing, float(DepthAt(Step) - 14.0));
+            Wheel->ResetForFrame(Delta);
+            Wheel->SweepSuspension(Delta);
+            // Only the count and the length of the spring come back after a rewind.
+            Wheel->ForgetPushOnSphere();
+            Wheel->MeasurePushOnSphere(Delta);
+            const double Now = Wheel->IsOnGround() ? StepsAt(0.0) : 0.0;
+            SuspensionSim.SetLastDisplacement(Wheel->IsOnGround() ? float(DepthAt(Step) - 10.0) : -10.0f);
+            const double Passed = Meets - Step;
+            if (Passed < 1.0)
+            {
+                PoseAt(Passing, float(DepthAt(Meets) - 14.0));
+                return Pushes + Now * Passed + StepsAt(Passed);
+            }
+            Pushes += Now;
+        }
+        return -1.0;
+    };
+    for (const double Reaches : {3.0, 3.25, 3.5, 3.9})
+    {
+        for (const double InSphere : {-0.4, -0.1, 0.05, 0.3, 0.7, 0.95, 1.5, 2.3})
+        {
+            TestEqual(*FString::Printf(TEXT("Pushes of a wheel reached at %.2f and in the sphere for %.2f steps"), Reaches, InSphere),
+                PushesBefore(Reaches, Reaches + InSphere), InSphere + 0.5, 0.01);
+        }
+    }
+    // In the middle of a contact, one step at a time, even right after a jump has restarted the count.
+    PoseAt(Passing, -8.0f);
+    Wheel->ResetForFrame(Delta);
+    Wheel->SweepSuspension(Delta);
+    for (const uint8 Frames : {uint8(1), uint8(5)})
+    {
+        for (const float Spring : {-10.0f, -6.0f})
+        {
+            Wheel->SetConsecutiveGroundFrames(Frames);
+            SuspensionSim.SetLastDisplacement(Spring);
+            Wheel->MeasurePushOnSphere(Delta);
+            TestEqual(TEXT("Only a first contact with a free spring is an arrival"), StepsAt(0.0),
+                Frames == 1 && Spring == -10.0f ? First(6.0, Travel) : 1.0, 0.01);
+        }
+    }
+    Wheel->ForgetPushOnSphere();
+    SuspensionSim.SetLastDisplacement(0.0f);
+    PoseAt(Passing, -40.0f);
+    Wheel->ResetForFrame(Delta);
+    Wheel->SweepSuspension(Delta);
+    TestFalse(TEXT("The sphere is gone"), Wheel->IsOnGround());
+    PoseAt(Passing, -4.0f);
+    TestTrue(TEXT("And the wheel is as before"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
     Movement->bWheelsLetSpheresThrough = false;
     TestFalse(TEXT("A solid wheel does not"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
     Movement->bWheelsLetSpheresThrough = true;

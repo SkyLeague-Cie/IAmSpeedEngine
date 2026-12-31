@@ -844,14 +844,33 @@ void USWheelSubBody::ObserveSphereAtImpact(const USphereSubBody& Sphere, float D
         SphereAtImpact = Seen;
 }
 
-bool USWheelSubBody::TryComputePushOffSphere(const USphereSubBody& Sphere, float Delta, FVector& OutForce, FVector& OutPoint)
+bool USWheelSubBody::TryComputePushOffSphere(const USphereSubBody& Sphere, float Delta, FVector& OutForce, FVector& OutPoint,
+    float TimePassed, double* OutSteps)
 {
-    SHitResult Reached;
     if (!LetsSpheresThrough() || !PWheel || !PSuspension || !WheelComponent
-        || (IsOnGround() && CurrentHit.SubBody.Get() != &Sphere) || !ProbeSuspensionOnSpheres(Reached, Delta, &Sphere))
+        || (IsOnGround() && CurrentHit.SubBody.Get() != &Sphere))
         return false;
 
     const FTransform ChassisTM(ParentComponent->GetPhysRotation(), ParentComponent->GetPhysLocation());
+    const bool bPushed = PushOnSphere.IsSet() && PushOnSphere->Sphere.Get() == &Sphere
+        && PushOnSphere->LocalFrame == ParentComponent->NumFrame();
+    const ISpeedComponent* Met = Sphere.GetParentComponent();
+    // Four times what it covers in half a step: seen along the suspension, a sphere that comes from the side is further away.
+    const double Beyond = OutSteps && !bPushed && Met
+        ? 2.0 * Delta * (Met->GetPhysVelocityAtPoint(WorldPos()) - ParentComponent->GetPhysVelocityAtPoint(WorldPos())).Size() : 0.0;
+    SHitResult Reached;
+    if (!ProbeSuspensionOnSpheres(Reached, Delta, &Sphere, Beyond)) return false;
+    if (OutSteps)
+    {
+        // A wheel that already pushes in this step has given the elapsed part of that push.
+        *OutSteps = bPushed ? FMath::Lerp(PushOnSphere->Steps, 1.0, FMath::Clamp(double(TimePassed) / double(Delta), 0.0, 1.0))
+            : FirstPushStepsOn(Reached, Sphere, Delta);
+        if (*OutSteps <= 0.0) return false;
+        // Before it reaches the sphere, a wheel has the force of one that just touches it.
+        const FVector Short = FMath::Max(0.0, -DepthInSphere(Reached)) * ChassisTM.GetUnitAxis(EAxis::Z);
+        Reached.ImpactPoint += Short;
+        Reached.Location += Short;
+    }
     const FVector Anchor = ChassisTM.TransformPosition(GetLocalOffset() + PSuspension->Setup().MaxLength * FVector::UpVector);
     const float Length = FVector::DotProduct(Anchor - Reached.Location, ChassisTM.GetUnitAxis(EAxis::Z));
     const float Displacement = QuantizeSuspensionDisplacement(PSuspension->Setup().MaxLength
@@ -879,51 +898,50 @@ bool USWheelSubBody::TryComputePushOffSphere(const USphereSubBody& Sphere, float
     return Force > 0.0f;
 }
 
-void USWheelSubBody::CountPushOnSphere(float Delta)
+double USWheelSubBody::FirstPushSteps(double Depth, double Travel)
 {
-    const USphereSubBody* Sphere = IsOnGround() && LetsSpheresThrough() ? Cast<USphereSubBody>(CurrentHit.SubBody.Get()) : nullptr;
-    // Measured once, on arrival: the wheels then slow the car, and depth over speed would no longer give the time.
-    // A step without this count (frozen, moved, rewound) makes it an arrival again.
-    const uint32 Frame = ParentComponent ? ParentComponent->NumFrame() : 0u;
-    if (!Sphere) MissedSphereTime = 0.0;
-    else if (PushedSphere.Get() != Sphere || Frame - PushedSphereFrame > 1u) MissedSphereTime = TimeInSphere(CurrentHit, *Sphere, Delta);
-    PushedSphere = Sphere;
-    PushedSphereFrame = Frame;
+    // No longer closing in: one whole push for a wheel that is in the sphere.
+    if (Travel <= 0.0) return Depth < 0.0 ? 0.0 : 1.0;
+    // Never in the sphere for more than one step before the first push. The half step then goes with the speed, so nothing jumps where
+    // the wheel stops closing in.
+    return Depth < Travel ? FMath::Max(0.0, Depth / Travel + 0.5) : 1.0 + 0.5 * Travel / Depth;
 }
 
-void USWheelSubBody::ForgetPushedSphere()
+double USWheelSubBody::DepthInSphere(const SHitResult& Reached) const
 {
-    PushedSphere.Reset();
-    MissedSphereTime = 0.0;
-}
-
-double USWheelSubBody::TimeSinceArrival(double Depth, double Closing, double Delta)
-{
-    // Depth over closing speed, at most one step. A sphere that no longer comes closer has been there for at least a step, so nothing
-    // jumps where the speed changes sign. Below this depth in cm the time fades out, so nothing jumps either where a wheel just touches.
-    constexpr double ShallowDepth = 0.5;
-    return Depth > 0.0 ? Delta * Depth / FMath::Max3(Depth, Closing * Delta, ShallowDepth) : 0.0;
-}
-
-double USWheelSubBody::TimeInSphere(const SHitResult& Reached, const USphereSubBody& Sphere, float Delta) const
-{
-    if (!ParentComponent || !Sphere.GetParentComponent()) return 0.0;
     const FTransform ChassisTM(ParentComponent->GetPhysRotation(), ParentComponent->GetPhysLocation());
     const FVector Up = ChassisTM.GetUnitAxis(EAxis::Z);
-    const FVector Bottom = ChassisTM.TransformPosition(GetLocalOffset()) - (SuspensionMaxDrop() + Radius()) * Up;
-    // Depth along the normal, and the speed at which it grows.
-    const double Depth = FVector::DotProduct(Reached.ImpactPoint - Bottom, Up) * FVector::DotProduct(Reached.ImpactNormal, Up);
-    const double Closing = FVector::DotProduct(Sphere.GetParentComponent()->GetPhysVelocityAtPoint(Reached.ImpactPoint)
-        - ParentComponent->GetPhysVelocityAtPoint(Reached.ImpactPoint), Reached.ImpactNormal);
-    return TimeSinceArrival(Depth, Closing, Delta);
+    return FVector::DotProduct(Reached.ImpactPoint - ChassisTM.TransformPosition(GetLocalOffset()), Up) + SuspensionMaxDrop() + Radius();
 }
 
-double USWheelSubBody::MissedTimeInSphere(const USphereSubBody& Sphere, float Delta) const
+double USWheelSubBody::FirstPushStepsOn(const SHitResult& Reached, const USphereSubBody& Sphere, float Delta) const
 {
-    if (PushedSphere.Get() == &Sphere && ParentComponent && ParentComponent->NumFrame() - PushedSphereFrame <= 1u) return MissedSphereTime;
-    SHitResult Reached;
-    if (!LetsSpheresThrough() || !ProbeSuspensionOnSpheres(Reached, Delta, &Sphere)) return 0.0;
-    return TimeInSphere(Reached, Sphere, Delta);
+    const ISpeedComponent* Met = Sphere.GetParentComponent();
+    if (!Met) return 1.0;
+    // Both along the normal.
+    const double Depth = DepthInSphere(Reached) * FVector::DotProduct(Reached.ImpactNormal, ParentComponent->GetPhysUpVector());
+    const double Closing = FVector::DotProduct(Met->GetPhysVelocityAtPoint(Reached.ImpactPoint)
+        - ParentComponent->GetPhysVelocityAtPoint(Reached.ImpactPoint), Reached.ImpactNormal);
+    return FirstPushSteps(Depth, Closing * Delta);
+}
+
+void USWheelSubBody::MeasurePushOnSphere(float Delta)
+{
+    ForgetPushOnSphere();
+    const USphereSubBody* Sphere = RestsOnSphereItLetsThrough() ? Cast<USphereSubBody>(CurrentHit.SubBody.Get()) : nullptr;
+    if (!Sphere || !ParentComponent || !PSuspension) return;
+    // First step in contact, with a spring still at full length. A jump restarts the count, and only the spring tells it then.
+    const bool bArrives = GetConsecutiveGroundFrames() <= 1
+        && QuantizeSuspensionDisplacement(SpringDisplacement()) <= QuantizeSuspensionDisplacement(PredictNextDisplacement(Delta));
+    PushOnSphere.Emplace();
+    PushOnSphere->Sphere = Sphere;
+    PushOnSphere->LocalFrame = ParentComponent->NumFrame();
+    if (bArrives) PushOnSphere->Steps = FirstPushStepsOn(CurrentHit, *Sphere, Delta);
+}
+
+void USWheelSubBody::ForgetPushOnSphere()
+{
+    PushOnSphere.Reset();
 }
 
 bool USWheelSubBody::RecallSphereAtImpact(SHitResult& OutHit) const
@@ -939,7 +957,7 @@ bool USWheelSubBody::RecallSphereAtImpact(SHitResult& OutHit) const
     return true;
 }
 
-bool USWheelSubBody::ProbeSuspensionOnSpheres(SHitResult& OutHit, float delta, const USphereSubBody* Only) const
+bool USWheelSubBody::ProbeSuspensionOnSpheres(SHitResult& OutHit, float delta, const USphereSubBody* Only, double Beyond) const
 {
     // --------------------------------------------------
     // Build suspension sweep segment
@@ -990,7 +1008,7 @@ bool USWheelSubBody::ProbeSuspensionOnSpheres(SHitResult& OutHit, float delta, c
         SSphere OSphere = OtherSphere->MakeSphere();
 
         SHitResult Hit = bProbeWithRay
-            ? SSRay().IntersectDuringMovement(OSphere, Start, End - Radius() * CarUp, delta)
+            ? SSRay().IntersectDuringMovement(OSphere, Start, End - (Radius() + Beyond) * CarUp, delta)
             : ThisSphere.IntersectDuringMovement(OSphere, Start, End, delta);
         if (!Hit.bHit)
             continue;
@@ -1110,7 +1128,6 @@ void USWheelSubBody::UpdateSuspension(const float& delta)
     const FVector Up = ChassisTM.GetUnitAxis(EAxis::Z);
     // update steering angle
     UpdateSteerAngle(delta);
-    CountPushOnSphere(delta);
 
     if (IsOnGround())
     {
@@ -1202,6 +1219,7 @@ void USWheelSubBody::UpdateSuspension(const float& delta)
         {
             SuspensionForce = FMath::Max(0.0f, SuspensionForce);
         }
+        if (PushOnSphere.IsSet()) SuspensionForce *= float(PushOnSphere->Steps);
         SuspensionForce = QuantizeSuspensionForce(SuspensionForce);
 #if !(UE_BUILD_SHIPPING)
         if (CVarSkyLeagueSuspensionForceDebug.GetValueOnAnyThread() != 0)

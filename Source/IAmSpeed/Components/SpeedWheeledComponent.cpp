@@ -3662,9 +3662,9 @@ static TAutoConsoleVariable<float> CVarIAmSpeedWheelSphereRestAcceleration(
 
 static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSpherePushBeforeImpact(
 	TEXT("p.IAmSpeed.WheelSphere.PushBeforeImpact"), 0,
-	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. Otherwise the wheels brake the car over one step for that contact, then the car gives this push back, so they never push it twice. 2: each wheel brakes it over half a step, plus the time it has been in the sphere that its pushes missed, so the hit no longer depends on when it comes inside the step."));
+	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. Otherwise the wheels brake the car over one step for that contact, then the car gives this push back, so they never push it twice. 2: the pushes of each wheel before the contact, this one included, last the time it has been in the sphere plus half a step, so the hit no longer depends on when it comes inside the step."));
 
-void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, FWheelPushAhead& OutAhead)
+void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, float TimePassed, FWheelPushAhead& OutAhead)
 {
 	const int32 Form = CVarIAmSpeedWheelSpherePushBeforeImpact.GetValueOnAnyThread();
 	if (Form == 0 || Delta <= 0.0f || !WheelsLetSpheresThrough()) return;
@@ -3684,9 +3684,9 @@ void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sph
 	for (const auto& Wheel : WheelSubBodies)
 	{
 		FVector Force, At;
-		if (!Wheel || !Wheel->TryComputePushOffSphere(Sphere, Delta, Force, At)) continue;
-		// Half a step: the mean of what whole pushes add to the time a wheel is in the sphere.
-		Seconds.Add(Form == 2 ? Wheel->MissedTimeInSphere(Sphere, Delta) + 0.5 * Delta : double(Delta));
+		double Steps = 1.0;
+		if (!Wheel || !Wheel->TryComputePushOffSphere(Sphere, Delta, Force, At, TimePassed, Form == 2 ? &Steps : nullptr)) continue;
+		Seconds.Add(Steps * Delta);
 		Forces.Add(Force);
 		Points.Add(At);
 	}
@@ -3731,16 +3731,23 @@ void USpeedWheeledComponent::HandleSuspension(const float& delta)
 		return;
 	IAMSPEED_OWN_SCOPE(*this, Suspension);
 	BeforeSuspensionUpdate(delta);
+	const bool bPushesByTime = CVarIAmSpeedWheelSpherePushBeforeImpact.GetValueOnAnyThread() == 2;
 
 	// 1) Update suspension for each wheel
 	for (auto& Wheel : WheelSubBodies)
 	{
 		Wheel->UpdatePhysicsState(delta);
+		if (bPushesByTime) Wheel->MeasurePushOnSphere(delta);
+		else Wheel->ForgetPushOnSphere();
 		Wheel->UpdateSuspension(delta);
 	}
 
 	if (DisableSuspensionThisFrame())
+	{
+		// No wheel pushes in this step.
+		for (auto& Wheel : WheelSubBodies) Wheel->ForgetPushOnSphere();
 		return;
+	}
 
 	// 2) Apply suspension force + wall force
 	for (auto& Axle : SkySimulation->PVehicle->GetAxles())
@@ -4132,7 +4139,7 @@ void USpeedWheeledComponent::ResetWheelTransientStateForCurrentPose(
 			: W->SpringDisplacement();
 		W->SetLastDisplacement(CurrentDisplacement);
 		W->SetAngularVelocity(0.0f);
-		W->ForgetPushedSphere();
+		W->ForgetPushOnSphere();
 		WheeledPhysicsState.SuspensionLastDisplacement[W->Idx()] = CurrentDisplacement;
 	}
 }
