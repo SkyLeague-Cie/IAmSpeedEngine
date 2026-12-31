@@ -118,6 +118,27 @@ bool FIAmSpeedSmallRotationIntegrationTest::RunTest(const FString& Parameters)
 		}
 	}
 
+	// A point on a support: at rest under a push it keeps the plain step, and it is free once it leaves faster than the push can hold it.
+	constexpr double Weight = 650.;
+	TestEqual(TEXT("a point pressed at rest does not take part"), Speed::FStepArcs::ShareAtSupport(-6600., 0., Weight, Step), 0.);
+	TestEqual(TEXT("a point pressed and still approaching does not take part"), Speed::FStepArcs::ShareAtSupport(-6600., -20., Weight, Step), 0.);
+	TestEqual(TEXT("a point lifted by its own weight is free"), Speed::FStepArcs::ShareAtSupport(Weight, 0., Weight, Step), 1.);
+	TestTrue(TEXT("half of its weight, half free"), FMath::IsNearlyEqual(Speed::FStepArcs::ShareAtSupport(.5 * Weight, 0., Weight, Step), .5, 1.e-12));
+	TestEqual(TEXT("a corner that leaves a wall at 16 cm/s is free, though a torque presses it back"),
+		Speed::FStepArcs::ShareAtSupport(-6600., 16., Weight, Step), 1.);
+	for (double Lift = -9000.; Lift <= 1000.; Lift += 250.)
+	{
+		double Slower = Speed::FStepArcs::ShareAtSupport(Lift, -5., Weight, Step);
+		for (double Opening = -5.; Opening <= 20.; Opening += .05)
+		{
+			const double Share = Speed::FStepArcs::ShareAtSupport(Lift, Opening, Weight, Step);
+			TestTrue(TEXT("leaving a little faster frees a little more, without a jump"), Share >= Slower && Share - Slower <= .0465);
+			TestTrue(TEXT("pushing a little harder changes it a little"),
+				FMath::Abs(Share - Speed::FStepArcs::ShareAtSupport(Lift + 1., Opening, Weight, Step)) <= .0016);
+			Slower = Share;
+		}
+	}
+
 	// The angular velocity a contact reads: the one of the impact time, with no jump where a step ends and the next one starts.
 	const FVector Lever(70, 25, 10), Approach = FVector(1, .1, .1).GetSafeNormal(), Rate(0, 0, 1.5);
 	for (const double Sign : { 1., -1. })

@@ -36,6 +36,16 @@ struct FStepArcs
 	{
 		return FStepArcs(Applied, Share * (2. * Requested - Applied), StepSeconds);
 	}
+	/**
+	 * How far a point of a body that touches a support still takes part, from 0, it rests there, to 1. Lift: the acceleration
+	 * that the forces give it away from the support. Opening: the speed at which it already leaves; pass 0 to ignore it.
+	 * A point that leaves faster than the first part of the step can press it back does not rest there any more.
+	 */
+	static double ShareAtSupport(const double Lift, const double Opening, const double Weight, const double StepSeconds)
+	{
+		const double Leaving = FMath::Max(Lift / Weight, Opening / (FirstPart * StepSeconds * FMath::Max(Weight, -Lift)));
+		return FMath::Clamp(Leaving, 0., 1.);
+	}
 };
 
 /** True when vehicles advance this way. See p.IAmSpeed.Body.AdvanceAtEndOfStepVelocity. */
