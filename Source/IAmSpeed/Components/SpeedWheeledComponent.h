@@ -534,6 +534,10 @@ public:
 	void PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, FWheelPushAhead& OutAhead);
 	// Never so much that the car closes in on the sphere again.
 	void GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met);
+	// Part of the car's velocity that comes from this push while the contact is answered, zero otherwise. For a response that needs
+	// the velocity the car had before it.
+	const FVector& GetPushAheadVelocity() const { return PushAheadVelocity; }
+	FVector PushAheadVelocity = FVector::ZeroVector;
     void ConfigureRocketSimGroundHandlingDefaults();
     // Derived gameplay owners expose their recorded raw boost request and actual fuel.
     virtual bool HasBoostThrottleForRocketSimGroundHandling() const { return false; }

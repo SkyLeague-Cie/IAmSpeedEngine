@@ -3556,10 +3556,12 @@ void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sph
 	if (Forces.Num() == 0) return;
 	UpdateSubBodiesKinematics();
 	OutAhead = { GetPhysCOMVelocity() - VelocityBefore, GetPhysAngularVelocity() - AngularVelocityBefore, Away, Point };
+	PushAheadVelocity = OutAhead.Velocity;
 }
 
 void USpeedWheeledComponent::GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met)
 {
+	PushAheadVelocity = FVector::ZeroVector;
 	if (Ahead.Velocity.IsZero() && Ahead.AngularVelocity.IsZero()) return;
 	const double Leaving = FVector::DotProduct(Met.GetPhysVelocityAtPoint(Ahead.Point) - GetPhysVelocityAtPoint(Ahead.Point), Ahead.Away);
 	const double Closing = -FVector::DotProduct(Ahead.Velocity + FVector::CrossProduct(Ahead.AngularVelocity, Ahead.Point - GetPhysCOM()), Ahead.Away);
