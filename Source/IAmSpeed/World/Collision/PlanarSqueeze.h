@@ -112,7 +112,7 @@ inline FPlanarSqueeze SolvePlanarSqueeze(const FPlanarSqueezeInput& In)
  FVector V=In.V,W=In.W;FQuat Q=FQuat::Identity;double Moved=0;bool bTouched=false;
  for(int32 Part=0;Part<Squeeze::MaxParts;++Part)
  {
-  if(Part*H>=End)break;
+  if((Part+.5)*H>=End)break; // the push of a part is the one at its middle
   const double Late=FMath::Clamp(((Part+.5)*H-Squeeze::FullPushSeconds)/(End-Squeeze::FullPushSeconds),0.,1.),Push=1.-Late*Late*(3.-2.*Late);
   struct FRow{double J[6],G[2][6],T[6],C,F0,F;int32 Corner;};
   FRow Rows[8];double Depth[8];int32 Count=0;double Total=0,Deepest=0;FVector Arms[8];
