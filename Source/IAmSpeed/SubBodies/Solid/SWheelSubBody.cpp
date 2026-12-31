@@ -882,15 +882,15 @@ bool USWheelSubBody::TryComputePushOffSphere(const USphereSubBody& Sphere, float
 void USWheelSubBody::CountPushOnSphere(float Delta)
 {
     const USphereSubBody* Sphere = IsOnGround() && LetsSpheresThrough() ? Cast<USphereSubBody>(CurrentHit.SubBody.Get()) : nullptr;
-    if (!Sphere || PushedSphere.Get() != Sphere) PushedSphereTime = 0.0;
+    // Measured once, on arrival: the wheels then slow the car, and depth over speed would no longer give the time.
+    if (!Sphere) MissedSphereTime = 0.0;
+    else if (PushedSphere.Get() != Sphere) MissedSphereTime = FMath::Min(TimeInSphere(CurrentHit, *Sphere), double(Delta));
     PushedSphere = Sphere;
-    if (Sphere) PushedSphereTime += Delta;
 }
 
-double USWheelSubBody::MissedTimeInSphere(const USphereSubBody& Sphere, float Delta, float Elapsed) const
+double USWheelSubBody::TimeInSphere(const SHitResult& Reached, const USphereSubBody& Sphere) const
 {
-    SHitResult Reached;
-    if (!LetsSpheresThrough() || !ParentComponent || !Sphere.GetParentComponent() || !ProbeSuspensionOnSpheres(Reached, Delta, &Sphere)) return 0.0;
+    if (!ParentComponent || !Sphere.GetParentComponent()) return 0.0;
     const FTransform ChassisTM(ParentComponent->GetPhysRotation(), ParentComponent->GetPhysLocation());
     const FVector Up = ChassisTM.GetUnitAxis(EAxis::Z);
     const FVector Bottom = ChassisTM.TransformPosition(GetLocalOffset()) - (SuspensionMaxDrop() + Radius()) * Up;
@@ -898,10 +898,15 @@ double USWheelSubBody::MissedTimeInSphere(const USphereSubBody& Sphere, float De
     const double Depth = FVector::DotProduct(Reached.ImpactPoint - Bottom, Up) * FVector::DotProduct(Reached.ImpactNormal, Up);
     const double Closing = FVector::DotProduct(Sphere.GetParentComponent()->GetPhysVelocityAtPoint(Reached.ImpactPoint)
         - ParentComponent->GetPhysVelocityAtPoint(Reached.ImpactPoint), Reached.ImpactNormal);
-    if (Depth <= 0.0 || Closing <= 0.0) return 0.0;
-    // The last push covers the whole step: only its part before this instant counts.
-    const double Covered = PushedSphere.Get() == &Sphere ? FMath::Max(0.0, PushedSphereTime - Delta + Elapsed) : 0.0;
-    return FMath::Clamp(Depth / Closing - Covered, 0.0, double(Delta));
+    return Depth > 0.0 && Closing > 0.0 ? Depth / Closing : 0.0;
+}
+
+double USWheelSubBody::MissedTimeInSphere(const USphereSubBody& Sphere, float Delta) const
+{
+    if (PushedSphere.Get() == &Sphere) return MissedSphereTime;
+    SHitResult Reached;
+    if (!LetsSpheresThrough() || !ProbeSuspensionOnSpheres(Reached, Delta, &Sphere)) return 0.0;
+    return FMath::Min(TimeInSphere(Reached, Sphere), double(Delta));
 }
 
 bool USWheelSubBody::RecallSphereAtImpact(SHitResult& OutHit) const

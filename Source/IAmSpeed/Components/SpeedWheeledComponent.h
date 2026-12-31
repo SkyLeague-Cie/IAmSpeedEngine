@@ -530,8 +530,8 @@ public:
 		// From the car to the sphere.
 		FVector Away = FVector::ZeroVector, Point = FVector::ZeroVector;
 	};
-	// OutAhead: what the car was given and must give back after the response. Elapsed: instant of the impact inside the step.
-	void PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, float Elapsed, FWheelPushAhead& OutAhead);
+	// OutAhead: what the car was given and must give back after the response.
+	void PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, FWheelPushAhead& OutAhead);
 	// Never so much that the car closes in on the sphere again.
 	void GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met);
 	// Part of the car's velocity that comes from this push while the contact is answered, zero otherwise. For a response that needs
