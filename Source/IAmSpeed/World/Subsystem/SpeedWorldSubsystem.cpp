@@ -3825,12 +3825,13 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                 {
                     const USphereSubBody* Sphere = Cast<USphereSubBody>(Met[Side]);
                     ISpeedComponent* Behind = Met[1 - Side]->GetParentComponent();
-                    const USpeedWheeledComponent* Wheeled = Behind ? Behind->AsWheeledPhysicsComponent() : nullptr;
+                    USpeedWheeledComponent* Wheeled = Behind ? Behind->AsWheeledPhysicsComponent() : nullptr;
                     if (!Sphere || Sphere->IsA<USWheelSubBody>() || !Wheeled || !Wheeled->WheelsLetSpheresThrough()) continue;
                     for (auto& Wheel : Wheeled->GetWheelSubBodies())
                     {
                         if (Wheel) Wheel->ObserveSphereAtImpact(*Sphere, Dt);
                     }
+                    Wheeled->PushOffSphereBeforeImpact(*Sphere, Hit.Hit.ImpactPoint, Hit.Hit.ImpactNormal, Dt);
                 }
             }
             ISpeedComponent* TurningCar = nullptr;

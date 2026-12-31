@@ -126,6 +126,9 @@ public:
     // A sphere this wheel lets through meets the body behind it inside the step, then leaves: remember what the wheel reaches
     // at that instant, its deepest. It supports the wheel at the end of the step only if nothing else does by then.
     void ObserveSphereAtImpact(const USphereSubBody& Sphere, float Delta);
+    // Force of the suspension on the car at this instant, against a sphere this wheel lets through. False when the wheel does not
+    // reach the sphere or already stands on something else. Changes nothing in the wheel.
+    bool TryComputePushOffSphere(const USphereSubBody& Sphere, float Delta, FVector& OutForce, FVector& OutPoint);
     void SetOnGround(const bool& on_ground);
     void SetIsJumping(const uint8 NbFrames);
     uint8 IsJumping() const;

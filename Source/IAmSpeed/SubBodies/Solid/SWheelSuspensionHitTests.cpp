@@ -273,6 +273,22 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     Supported(TEXT("The box of another car wins"), FVector(0.0f, 0.0f, -7.0f));
     TestTrue(TEXT("It names the box"), Hit.SubBody.Get() == NearBox);
     Boxes.Reset();
+
+    // Force of a wheel on its car while the body meets the sphere.
+    FVector Push = FVector::ZeroVector, At = FVector::ZeroVector;
+    PoseAt(Passing, -4.0f);
+    Movement->SetPhysCOMVelocity(FVector(0.0f, 0.0f, -500.0f));
+    TestFalse(TEXT("A wheel that stands on something else does not push off the sphere"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
+    WheelSim.SetOnGround(false);
+    TestTrue(TEXT("A wheel that reaches the sphere pushes the car"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
+    TestTrue(TEXT("Away from the sphere, where the wheel reaches it"), Push.Z > 0.0 && At.Equals(FVector(0.0f, 0.0f, -2.0f), 0.05f));
+    TestFalse(TEXT("The wheel itself is unchanged"), Wheel->IsOnGround());
+    Movement->bWheelsLetSpheresThrough = false;
+    TestFalse(TEXT("A solid wheel does not"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
+    Movement->bWheelsLetSpheresThrough = true;
+    PoseAt(Passing, -40.0f);
+    TestFalse(TEXT("Nor a wheel out of reach"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
+    Movement->SetPhysCOMVelocity(FVector::ZeroVector);
     AActor* Floor = World->SpawnActor<AActor>();
     auto* FloorBox = NewObject<UBoxComponent>(Floor);
     FloorBox->SetBoxExtent(FVector(50.0f, 50.0f, 2.0f));
