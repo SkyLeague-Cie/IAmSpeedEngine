@@ -879,6 +879,31 @@ bool USWheelSubBody::TryComputePushOffSphere(const USphereSubBody& Sphere, float
     return Force > 0.0f;
 }
 
+void USWheelSubBody::CountPushOnSphere(float Delta)
+{
+    const USphereSubBody* Sphere = IsOnGround() && LetsSpheresThrough() ? Cast<USphereSubBody>(CurrentHit.SubBody.Get()) : nullptr;
+    if (!Sphere || PushedSphere.Get() != Sphere) PushedSphereTime = 0.0;
+    PushedSphere = Sphere;
+    if (Sphere) PushedSphereTime += Delta;
+}
+
+double USWheelSubBody::MissedTimeInSphere(const USphereSubBody& Sphere, float Delta, float Elapsed) const
+{
+    SHitResult Reached;
+    if (!LetsSpheresThrough() || !ParentComponent || !Sphere.GetParentComponent() || !ProbeSuspensionOnSpheres(Reached, Delta, &Sphere)) return 0.0;
+    const FTransform ChassisTM(ParentComponent->GetPhysRotation(), ParentComponent->GetPhysLocation());
+    const FVector Up = ChassisTM.GetUnitAxis(EAxis::Z);
+    const FVector Bottom = ChassisTM.TransformPosition(GetLocalOffset()) - (SuspensionMaxDrop() + Radius()) * Up;
+    // Depth along the normal, and the speed at which it grows.
+    const double Depth = FVector::DotProduct(Reached.ImpactPoint - Bottom, Up) * FVector::DotProduct(Reached.ImpactNormal, Up);
+    const double Closing = FVector::DotProduct(Sphere.GetParentComponent()->GetPhysVelocityAtPoint(Reached.ImpactPoint)
+        - ParentComponent->GetPhysVelocityAtPoint(Reached.ImpactPoint), Reached.ImpactNormal);
+    if (Depth <= 0.0 || Closing <= 0.0) return 0.0;
+    // The last push covers the whole step: only its part before this instant counts.
+    const double Covered = PushedSphere.Get() == &Sphere ? FMath::Max(0.0, PushedSphereTime - Delta + Elapsed) : 0.0;
+    return FMath::Clamp(Depth / Closing - Covered, 0.0, double(Delta));
+}
+
 bool USWheelSubBody::RecallSphereAtImpact(SHitResult& OutHit) const
 {
     if (!SphereAtImpact.IsSet() || SphereAtImpact->LocalFrame != ParentComponent->NumFrame()
@@ -1063,6 +1088,7 @@ void USWheelSubBody::UpdateSuspension(const float& delta)
     const FVector Up = ChassisTM.GetUnitAxis(EAxis::Z);
     // update steering angle
     UpdateSteerAngle(delta);
+    CountPushOnSphere(delta);
 
     if (IsOnGround())
     {

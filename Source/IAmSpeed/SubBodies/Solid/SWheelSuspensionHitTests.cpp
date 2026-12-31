@@ -286,6 +286,10 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("A wheel that reaches the sphere pushes the car"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
     TestTrue(TEXT("Away from the sphere, where the wheel reaches it"), Push.Z > 0.0 && At.Equals(FVector(0.0f, 0.0f, -2.0f), 0.05f));
     TestFalse(TEXT("The wheel itself is unchanged"), Wheel->IsOnGround());
+    // How long it has been in the sphere, with no push yet: depth over closing speed, never more than one step.
+    const double Missed = Wheel->MissedTimeInSphere(*Passing, Delta, 0.0f);
+    TestTrue(TEXT("A wheel in the sphere has missed some time"), Missed > 0.0 && Missed <= Delta);
+    TestEqual(TEXT("With no push, the instant of the step changes nothing"), Wheel->MissedTimeInSphere(*Passing, Delta, 0.5f * Delta), Missed);
     Movement->bWheelsLetSpheresThrough = false;
     TestFalse(TEXT("A solid wheel does not"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
     Movement->bWheelsLetSpheresThrough = true;
