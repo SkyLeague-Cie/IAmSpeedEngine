@@ -536,7 +536,16 @@ public:
 	float GetWheelSphereRestAcceleration() const override;
 	// The body is about to answer a sphere its wheels let through: their suspension brakes the car first, over one step.
 	// See p.IAmSpeed.WheelSphere.PushBeforeImpact.
-	void PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, float TimeInStep);
+	struct FWheelPushAhead
+	{
+		FVector Velocity = FVector::ZeroVector, AngularVelocity = FVector::ZeroVector;
+		// From the car to the sphere.
+		FVector Away = FVector::ZeroVector, Point = FVector::ZeroVector;
+	};
+	// OutAhead: what the car was given and must give back after the response. Zero when it keeps it.
+	void PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, float TimeInStep, FWheelPushAhead& OutAhead);
+	// Never so much that the car closes in on the sphere again.
+	void GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met);
     void ConfigureRocketSimGroundHandlingDefaults();
     // Derived gameplay owners expose their recorded raw boost request and actual fuel.
     virtual bool HasBoostThrottleForRocketSimGroundHandling() const { return false; }
