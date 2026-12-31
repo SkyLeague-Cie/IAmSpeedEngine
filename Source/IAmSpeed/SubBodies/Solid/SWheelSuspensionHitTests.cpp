@@ -277,7 +277,10 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     // Force of a wheel on its car while the body meets the sphere.
     FVector Push = FVector::ZeroVector, At = FVector::ZeroVector;
     PoseAt(Passing, -4.0f);
+    // A new vehicle is frozen and ignores the speed it is given.
+    Movement->SetIsFrozen(false);
     Movement->SetPhysCOMVelocity(FVector(0.0f, 0.0f, -500.0f));
+    TestEqual(TEXT("The car moves toward the sphere"), Movement->GetPhysCOMVelocity().Z, -500.0);
     TestFalse(TEXT("A wheel that stands on something else does not push off the sphere"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
     WheelSim.SetOnGround(false);
     TestTrue(TEXT("A wheel that reaches the sphere pushes the car"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
