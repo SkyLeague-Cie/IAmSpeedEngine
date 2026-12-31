@@ -43,6 +43,7 @@ constexpr double PartSeconds=1./2000.;
 constexpr double FullPushSeconds=.03,NoPushSeconds=.2; // after the first touch: the push is whole, then it fades to nothing
 constexpr double TurnedNoPushSeconds=.05; // the same end, for a box that has much spin to give itself
 constexpr double HalfOwnTurn=20.;    // rad/s: half way between these two ends
+constexpr double LittleOwnTurn=10.,MuchOwnTurn=40.; // rad/s: ShareBesideOwnTurn is whole up to the first, nothing from the second
 constexpr int32 MaxParts=400;        // NoPushSeconds
 constexpr double SlowestHit=100.;    // cm/s: SlideFade and SlipLine never count a slower hit than this
 constexpr double SlipSpeed=5.;       // cm/s: friction grows in proportion below about this slip, so it never flips
@@ -56,6 +57,10 @@ inline double Kept(const double Z){
 inline double PushEnd(const double OwnTurn){
  if(OwnTurn<=0)return NoPushSeconds;
  const double A=OwnTurn/HalfOwnTurn;return TurnedNoPushSeconds+(NoPushSeconds-TurnedNoPushSeconds)/(1.+A*A*A*A);
+}
+/** The share of this answer when the usual one is wanted while the box still has much spin to give itself: 1 to 0, without a step. */
+inline double ShareBesideOwnTurn(const double OwnTurn){
+ const double A=FMath::Clamp((OwnTurn-LittleOwnTurn)/(MuchOwnTurn-LittleOwnTurn),0.,1.);return 1.-A*A*(3.-2.*A);
 }
 inline double Damping(const double Bounce){
  double Lo=0,Hi=50;

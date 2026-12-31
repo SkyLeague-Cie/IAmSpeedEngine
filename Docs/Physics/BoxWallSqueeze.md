@@ -1,7 +1,8 @@
 # A box that hits a flat wall hard
 
 `p.IAmSpeed.Box.WallSqueeze=1` answers a hard hit of a box on a flat wall with all its corners
-together. The default, 0, changes nothing. The settings below must match on every simulating peer.
+together. The default, 0, changes nothing. With 2, the box keeps the usual answers while it still has much spin to give
+itself, as a car during a dodge. The settings below must match on every simulating peer.
 
 ## Why
 
@@ -48,7 +49,9 @@ The result is a mix of this answer and the usual one. The share of this answer g
 - when the wall rises by 1 cm at 60 down to 25 cm from the centre of mass, seen along the normal: the
   start of a hollow curve, or another face;
 - when the wall ends at 30 down to 0 cm from that point: an opening or a post. There the rest comes from
-  the older answer of [`OlderAnswerOnBulges`](BoxImpactOnCurves.md#surfaces-that-bulge).
+  the older answer of [`OlderAnswerOnBulges`](BoxImpactOnCurves.md#surfaces-that-bulge);
+- with `WallSqueeze=2` only, when the spin that the box can still give itself within 0.2 s goes from 10 to 40 rad/s. Above, the
+  result is exactly the one of `WallSqueeze=0`. Below, exactly the one of `WallSqueeze=1`.
 
 A box held by another part that does not move, or that does not touch with a corner, keeps the usual answer.
 
@@ -60,6 +63,9 @@ neighbouring slides up to 600 cm/s. Between 5 and 25 degrees, no corner may come
 
 ## Known gaps
 
+- During a manoeuvre, value 1 is closer to a solver with one corner for each step than the usual answers, but the box can then stay against the wall
+  for twenty steps, and the end of that slide can go further from it. Value 2 leaves this case as it was, with its jumps between neighbouring
+  attitudes.
 - In the separate calculation, for 63 pairs of speed and slide, watched for 0.75 s, a quarter of a degree changes the speed by
   at most 40 cm/s from 5 to 30 degrees, second touches included.
 - From 30 to 45 degrees, 48 of the 63 pairs pass 50 cm/s somewhere, and the worst reaches 230. A second corner touches there up to 0.75 s

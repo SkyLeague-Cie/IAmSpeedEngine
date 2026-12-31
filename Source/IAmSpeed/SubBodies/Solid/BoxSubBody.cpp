@@ -6477,6 +6477,7 @@ bool UBoxSubBody::TryResolveCurvedImpact()
 static TAutoConsoleVariable<int32> CVarIAmSpeedBoxWallSqueeze(
     TEXT("p.IAmSpeed.Box.WallSqueeze"), 0,
     TEXT("1: a box that hits a flat wall hard answers with all its corners together, as a short squeeze. 0 (default): the usual answers. ")
+    TEXT("2: like 1, but the usual answers stay while the box still has much spin to give itself, as a car during a dodge. ")
     TEXT("Must match on every simulating peer."),
     ECVF_Default);
 static TAutoConsoleVariable<float> CVarIAmSpeedBoxWallSqueezeTime(
@@ -6546,7 +6547,8 @@ void UBoxSubBody::MeasureFlatWall(const Speed::IStaticCollisionWorld& World, con
 
 bool UBoxSubBody::TryResolveWallSqueeze(const float& Delta, const float& SimTime)
 {
-    if (bAnswersUnderSqueeze || CVarIAmSpeedBoxWallSqueeze.GetValueOnAnyThread() == 0) return false;
+    const int32 Wanted = CVarIAmSpeedBoxWallSqueeze.GetValueOnAnyThread();
+    if (bAnswersUnderSqueeze || Wanted == 0) return false;
     const Speed::IStaticCollisionWorld* World = ParentComponent->GetStaticCollisionWorldForFrame();
     if (!World || !HasToApplyRestForce() || ParentComponent->GetPhysMass() <= 0 || CurrentHit.SourceId == 0 || CurrentHit.SurfaceId == 0 ||
         CurrentHit.bStartPenetrating || !CurrentHit.Component.IsValid() || CurrentHit.Component->GetCollisionObjectType() != ECC_WorldStatic ||
@@ -6561,6 +6563,9 @@ bool UBoxSubBody::TryResolveWallSqueeze(const float& Delta, const float& SimTime
     // The share of this answer. It fades on slopes, in slow contacts, near a curve and near an opening: nothing changes at once.
     const FVector N = CurrentHit.ImpactNormal.GetSafeNormal();
     double Share = N.IsNearlyZero() ? 0. : 1. - Smooth(FMath::Abs(N.Z), 0.3, 0.7);
+    if (Share <= 0.) return false;
+    const double OwnTurn = FMath::Max(0., ParentComponent->GetPhysOwnTurnWithin(Speed::Squeeze::NoPushSeconds));
+    if (Wanted == 2) Share *= Speed::Squeeze::ShareBesideOwnTurn(OwnTurn);
     if (Share <= 0.) return false;
 
     const SKinematic State = ParentComponent->GetKinematicState();
@@ -6610,7 +6615,7 @@ bool UBoxSubBody::TryResolveWallSqueeze(const float& Delta, const float& SimTime
     Input.SlipLine = FMath::Max(0., double(CVarIAmSpeedBoxWallSqueezeSlipLine.GetValueOnAnyThread()));
     Input.SpinLimit = FMath::Max(0., double(ParentComponent->GetPhysKeptAngularSpeed()));
     Input.SpinSeconds = 1. / 120.; // the limit acts once per step of 1/120 s: a property of the answer, not of the step in use
-    Input.OwnTurn = FMath::Max(0., ParentComponent->GetPhysOwnTurnWithin(Speed::Squeeze::NoPushSeconds));
+    Input.OwnTurn = OwnTurn;
     const Speed::FPlanarSqueeze Answer = Speed::SolvePlanarSqueeze(Input);
     if (!Answer.bSolved) return false;
 
