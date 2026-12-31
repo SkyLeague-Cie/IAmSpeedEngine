@@ -31,8 +31,7 @@ With 1, 2 or 3:
   the impact to the older answer.
 - The speed limits of the owner are applied after the push.
 - With 2 or 3 the push is the whole answer. The contact is not held afterwards, so forces that
-  press the body towards the surface keep acting on it. A contact slower than the threshold is still
-  held, unless [the box is free after it](BoxFreeAfterWallTouch.md).
+  press the body towards the surface keep acting on it.
 - A box that has not reached the surface yet gets no push. The next sweep of the step finds the
   real contact.
 
