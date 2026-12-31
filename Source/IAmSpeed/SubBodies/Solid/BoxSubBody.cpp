@@ -2498,6 +2498,23 @@ void ReportStaticContact(const SHitResult& Hit, const EStaticContactAnswer Answe
 #endif
 }
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedBoxFreeAfterWallTouch(
+    TEXT("p.IAmSpeed.Box.FreeAfterWallTouch"), 0,
+    TEXT("1: a box that touches a wall gets its push and is free at once, whatever its speed. ")
+    TEXT("0 (default): after a slow touch the wall also holds the box until the forces of the next step are in, and cancels the turns that press the box towards it. ")
+    TEXT("Must match on every simulating peer."),
+    ECVF_Default);
+
+bool UBoxSubBody::IsFreeAfterThisTouch() const
+{
+    // A wall, not a floor: gravity presses a box on a floor, and that contact has to be held.
+    constexpr double SteepestLean = 0.3;
+    if (CVarIAmSpeedBoxFreeAfterWallTouch.GetValueOnAnyThread() == 0 || !CurrentHit.Component.IsValid() ||
+        CurrentHit.Component->GetCollisionObjectType() != ECC_WorldStatic) return false;
+    const FVector N = CurrentHit.ImpactNormal.GetSafeNormal();
+    return !N.IsNearlyZero() && FMath::Abs(N.Z) <= SteepestLean && !KeepsOlderAnswerAt(CurrentHit.ImpactPoint, N);
+}
+
 void UBoxSubBody::ResolveCurrentHitPrv(const float& delta, const float& SimTime)
 {
     if (!CurrentHit.bBlockingHit || !ParentComponent)
@@ -2518,7 +2535,9 @@ void UBoxSubBody::ResolveCurrentHitPrv(const float& delta, const float& SimTime)
     if (TryResolveCurvedImpact()) { Report(EStaticContactAnswer::Curved); return; }
     Report(CurrentHit.Component.IsValid() ? EStaticContactAnswer::General : EStaticContactAnswer::None);
 
-	RegisterCurrentHitAsConstraint();
+    // A held contact also acts on the next step, whose forces are gathered first: a turn that presses a corner towards the
+    // wall would be cancelled, and the wall would not give the push that goes with it.
+    if (!IsFreeAfterThisTouch()) RegisterCurrentHitAsConstraint();
 
     USphereSubBody* Sphere = Cast<USphereSubBody>(CurrentHit.Component.Get());
     UBoxSubBody* Box = Cast<UBoxSubBody>(CurrentHit.Component.Get());

@@ -581,6 +581,141 @@ bool FIAmSpeedBoxCutFloorTest::RunTest(const FString&)
 	return !HasAnyErrors();
 }
 
+// A box that touches a wall slowly gets its push. A turn given to it at the next step must then reach it whole: cancelled,
+// it would leave the wall without the push that goes with that turn. On a floor nothing may change.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedBoxFreeAfterWallTouchTest,
+	"IAmSpeed.PhysicalLaws.BoxWallTouch.FreeAfter",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIAmSpeedBoxFreeAfterWallTouchTest::RunTest(const FString&)
+{
+	IConsoleVariable* Backend = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.StaticCollision.Backend"));
+	IConsoleVariable* Rest = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.Collision.ExactBoxRestingSupport"));
+	IConsoleVariable* Free = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.Box.FreeAfterWallTouch"));
+	if (!TestNotNull(TEXT("static collision backend exists"), Backend) || !TestNotNull(TEXT("exact support switch exists"), Rest) ||
+		!TestNotNull(TEXT("the switch exists"), Free)) return false;
+	const int32 OldBackend = Backend->GetInt(), OldRest = Rest->GetInt(), OldFree = Free->GetInt();
+	TestEqual(TEXT("the engine keeps the former rule by default"), FCString::Atoi(*Free->GetDefaultValue()), 0);
+	Backend->Set(2, ECVF_SetByCode);
+	Rest->Set(0, ECVF_SetByCode); // the general answer, the one that slow touches get
+	ON_SCOPE_EXIT { Backend->Set(OldBackend, ECVF_SetByCode); Rest->Set(OldRest, ECVF_SetByCode); Free->Set(OldFree, ECVF_SetByCode); };
+	const UWorld::InitializationValues WorldOptions = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).RequiresHitProxies(false).CreateNavigation(false)
+		.CreateAISystem(false).ShouldSimulatePhysics(false).SetTransactional(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr,
+		true, ERHIFeatureLevel::Num, &WorldOptions);
+	if (!TestNotNull(TEXT("canonical test world can be created"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+	USpeedWorldSubsystem* Bridge = World->GetSubsystem<USpeedWorldSubsystem>();
+	if (!TestNotNull(TEXT("canonical test world owns its runtime bridge"), Bridge)) return false;
+	AActor* StaticActor = World->SpawnActor<AActor>();
+	UBoxComponent* Static = NewObject<UBoxComponent>(StaticActor);
+	StaticActor->AddInstanceComponent(Static);
+	Static->SetMobility(EComponentMobility::Static);
+	Static->SetCollisionObjectType(ECC_WorldStatic);
+	Static->SetCollisionResponseToAllChannels(ECR_Block);
+	Bridge->AnalyticSourceComponents.Add(1, Static);
+	const auto MakeSurface = [&](const FVector& Normal, const FVector& AxisU, const FVector& AxisV)
+	{
+		auto Data = MakeShared<Speed::Analytic::FAnalyticWorldData>();
+		Speed::Analytic::FBoundedPlane Plane;
+		Plane.SourceId = 1; Plane.SurfaceId = 2; Plane.FeatureId = 3; Plane.PrimitiveId = 4;
+		Plane.Normal = Normal; Plane.AxisU = AxisU; Plane.AxisV = AxisV;
+		Plane.HalfExtents = FVector2d(5000, 5000);
+		Plane.BlockingChannels = MAX_uint64;
+		Plane.bAuthorityEligible = true;
+		Data->Planes.Add(Plane);
+		if (!TestTrue(TEXT("test surface validates"), Data->FinalizeAndValidate())) return false;
+		Bridge->AnalyticWorldData = Data;
+		Bridge->SimulationWorld.SetStaticCollisionWorld(MakeUnique<Speed::FAnalyticStaticCollisionWorld>(*Data));
+		return true;
+	};
+	struct FTouch { bool bTouched = false; int32 Held = 0; FVector Asked = FVector::ZeroVector, Given = FVector::ZeroVector; SKinematic End; };
+	// One corner comes to a wall at X = 0. The step after it touches, a turn presses that corner towards the wall.
+	const auto TouchWall = [&](const int32 Value, const double Closing)
+	{
+		Free->Set(Value, ECVF_SetByCode);
+		AActor* Actor = World->SpawnActor<AActor>();
+		FBoxLawBody Body(*Actor);
+		Body.State.Rotation = FRotator(8, 25, 0).Quaternion();
+		const auto LeadingCorner = [&Body]
+		{
+			FVector Leading = FVector::ZeroVector;
+			for (int32 Corner = 0; Corner < 8; ++Corner)
+			{
+				const FVector E = Body.Config.BoxExtent;
+				const FVector Arm = Body.State.Rotation.RotateVector(FVector((Corner & 1) ? E.X : -E.X, (Corner & 2) ? E.Y : -E.Y, (Corner & 4) ? E.Z : -E.Z));
+				if (Arm.X < Leading.X) Leading = Arm;
+			}
+			return Leading;
+		};
+		Body.State.Location = FVector(.02 - LeadingCorner().X, 0, 0);
+		Body.State.Velocity = FVector(-Closing, 0, 0);
+		Body.PreviousRotation = Body.State.Rotation;
+		Body.UpdateSubBodiesKinematics();
+		Bridge->AddComponent(Body);
+		ON_SCOPE_EXIT { Bridge->RemoveComponent(Body); Actor->Destroy(); };
+		FTouch Result;
+		int32 Frame = 0;
+		for (; Frame < 12 && !Result.bTouched; ++Frame)
+		{
+			const FCanonicalFrameContext Context(Frame);
+			Bridge->PrepareCanonicalFrame(Context);
+			Bridge->Step(Context.PhysicalDeltaTime, Context.SimTime, Frame);
+			Result.bTouched = Body.State.Velocity.X > -Closing + .1;
+		}
+		Result.Held = Body.GetPhysicalConstraints().Num();
+		Bridge->PrepareCanonicalFrame(FCanonicalFrameContext(Frame));
+		Result.Asked = -10. * FVector::CrossProduct(LeadingCorner(), FVector::ForwardVector).GetSafeNormal();
+		Body.AddPhysAngularAcceleration(Result.Asked);
+		Result.Given = Body.GetPhysAngularAcceleration();
+		Result.End = Body.State;
+		return Result;
+	};
+	if (!MakeSurface(FVector::ForwardVector, FVector::RightVector, FVector::UpVector)) return false;
+	for (const double Closing : { 3., 4.5, 20. }) // well under the impact threshold of the box, just under it, and over it
+	{
+		const FTouch Former = TouchWall(0, Closing), New = TouchWall(1, Closing);
+		const FString Label = FString::Printf(TEXT("%.3g cm/s towards the wall"), Closing);
+		AddInfo(FString::Printf(TEXT("[FreeAfterWallTouch] %s held=%d then %d, turn asked=%s given=%s then %s"), *Label,
+			Former.Held, New.Held, *Former.Asked.ToString(), *Former.Given.ToString(), *New.Given.ToString()));
+		if (!TestTrue(Label + TEXT(": the corner touches"), Former.bTouched && New.bTouched)) continue;
+		TestTrue(Label + TEXT(": the push itself is the same, to the bit"), Former.End.Location == New.End.Location &&
+			Former.End.Velocity == New.End.Velocity && Former.End.AngularVelocity == New.End.AngularVelocity);
+		TestTrue(Label + TEXT(": the former rule cancels most of the turn"), Former.Held > 0 && Former.Given.Size() < .5 * Former.Asked.Size());
+		TestTrue(Label + TEXT(": the box now gets the whole turn"), New.Held == 0 && New.Given == New.Asked);
+	}
+
+	// On a floor the contact is still held: the same fall gives the same bits with both rules.
+	if (!MakeSurface(FVector::UpVector, FVector::ForwardVector, FVector::RightVector)) return false;
+	AddExpectedError(TEXT("SpeedSolverIteration"), EAutomationExpectedErrorFlags::Contains, -1);
+	const auto Fall = [&](const int32 Value)
+	{
+		Free->Set(Value, ECVF_SetByCode);
+		AActor* Actor = World->SpawnActor<AActor>();
+		FBoxLawBody Body(*Actor);
+		Body.State.Rotation = FRotator(12, 30, 0).Quaternion();
+		Body.State.Location = FVector(0, 0, 60);
+		Body.PreviousRotation = Body.State.Rotation;
+		Body.UpdateSubBodiesKinematics();
+		Bridge->AddComponent(Body);
+		ON_SCOPE_EXIT { Bridge->RemoveComponent(Body); Actor->Destroy(); };
+		for (int32 Frame = 0; Frame < 240; ++Frame)
+		{
+			const FCanonicalFrameContext Context(Frame);
+			Bridge->PrepareCanonicalFrame(Context);
+			Bridge->Step(Context.PhysicalDeltaTime, Context.SimTime, Frame);
+		}
+		return Body.State;
+	};
+	const SKinematic Former = Fall(0), New = Fall(1);
+	TestTrue(TEXT("the box reached the floor"), Former.Location.Z < 45);
+	TestTrue(TEXT("a floor gives the same bits with both rules"), Former.Location == New.Location && Former.Rotation == New.Rotation &&
+		Former.Velocity == New.Velocity && Former.AngularVelocity == New.AngularVelocity);
+	return !HasAnyErrors();
+}
+
 // Surfaces built at run time can declare a source id without any component. A
 // box must still answer them as it answers a floor that has one.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedBoxUnownedSourceTest,
