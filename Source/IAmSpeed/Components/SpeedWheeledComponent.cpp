@@ -1282,7 +1282,7 @@ void USpeedWheeledComponent::ForEachStaticBoxSupport(const TFunctionRef<void(con
 			Visit(GetPhysCOM(), Box->GetGroundPlaneNormal());
 }
 
-void USpeedWheeledComponent::BeginStepArcs(const float StepSeconds, const bool bTurnToo, const bool bOpeningCounts)
+void USpeedWheeledComponent::BeginStepArcs(const float StepSeconds, const bool bTurnToo)
 {
 	VelocityArcs = SpinArcs = Speed::FStepArcs();
 	const FVector OverLimit = VelocityChangeOverLimit;
@@ -1290,18 +1290,14 @@ void USpeedWheeledComponent::BeginStepArcs(const float StepSeconds, const bool b
 	if (IsFrozen() || IsPhysicsSleeping() || IsPrescribedMotion()) return;
 	const FVector Acceleration = GetPhysAcceleration(), SpinAcceleration = GetPhysAngularAcceleration();
 	// The support of a box that rests on something cancels one constant acceleration. Such a car takes part only as far as
-	// its forces lift it off: not at all when they press it down, fully from its own weight upward. After a slow touch the
-	// support is still known one step later, when the box may already be leaving it.
-	const double Weight = FMath::Max(1.0, FMath::Abs(double(GravityZ)));
-	double Share = 1.0;
+	// its forces lift it off: not at all when they press it down, fully from its own weight upward.
+	double Leaving = TNumericLimits<double>::Max();
 	ForEachStaticBoxSupport([&](const FVector& Point, const FVector& Normal)
 	{
-		const FVector Arm = Point - GetPhysCOM();
-		const double Lift = FVector::DotProduct(Acceleration + FVector::CrossProduct(SpinAcceleration, Arm), Normal);
-		const double Opening = bOpeningCounts ? FVector::DotProduct(GetPhysCOMVelocity()
-			+ FVector::CrossProduct(GetPhysAngularVelocity(), Arm), Normal) : 0.0;
-		Share = FMath::Min(Share, Speed::FStepArcs::ShareAtSupport(Lift, Opening, Weight, StepSeconds));
+		Leaving = FMath::Min(Leaving, FVector::DotProduct(Acceleration
+			+ FVector::CrossProduct(SpinAcceleration, Point - GetPhysCOM()), Normal));
 	});
+	const double Share = FMath::Clamp(Leaving / FMath::Max(1.0, FMath::Abs(double(GravityZ))), 0.0, 1.0);
 	if (Share <= 0.0) return;
 	const FVector Applied = Acceleration * StepSeconds;
 	VelocityArcs = Speed::FStepArcs::Advance(Applied + OverLimit, Applied, Share, StepSeconds);

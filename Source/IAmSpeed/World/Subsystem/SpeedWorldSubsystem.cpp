@@ -328,7 +328,6 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedAdvanceAtEndOfStepVelocity(
 	0,
 	TEXT("How far a vehicle moves in a step. 0: at the mean of its velocities at the start and at the end of the step. ")
 	TEXT("1: at the velocity the forces give it at the end of the step, before the speed limit. 2: the same, and it turns at the angular velocity of the end of the step. ")
-	TEXT("3: the same as 2, and a box that is already leaving what it touched no longer counts as resting on it. ")
 	TEXT("A vehicle pressed on something by its box keeps 0. Must match on every simulating peer."),
 	ECVF_Default);
 
@@ -3145,7 +3144,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
         {
             USpeedWheeledComponent* Car = Comp ? Comp->AsWheeledPhysicsComponent() : nullptr;
             if (!Car) continue;
-            Car->BeginStepArcs(Dt, Rule >= 2, Rule >= 3);
+            Car->BeginStepArcs(Dt, Rule == 2);
             CarsOnArcs.Add(Car);
         }
     }

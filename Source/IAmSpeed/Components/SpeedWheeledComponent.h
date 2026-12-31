@@ -163,7 +163,7 @@ public:
 	virtual float GetPhysMaxSpeed() const;
 	virtual float GetPhysMaxAngularSpeed() const;
 	/** Moves this step at the velocity of its end. Once the forces and the limits of the step are known. See Speed::FStepArcs. */
-	void BeginStepArcs(float StepSeconds, bool bTurnToo, bool bOpeningCounts);
+	void BeginStepArcs(float StepSeconds, bool bTurnToo);
 	/** Where the first part of the step ends. */
 	void TurnStepArcs(float StepSeconds);
 	/** Before anything reads the state of the finished step. */
