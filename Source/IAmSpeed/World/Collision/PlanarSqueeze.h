@@ -38,8 +38,8 @@ struct FPlanarSqueeze {
 };
 namespace Squeeze {
 constexpr double PartSeconds=1./2000.;
-constexpr double FullPushSeconds=.03,NoPushSeconds=.09; // after the first touch: the push is whole, then it fades to nothing
-constexpr int32 MaxParts=180;        // NoPushSeconds
+constexpr double FullPushSeconds=.03,NoPushSeconds=.2; // after the first touch: the push is whole, then it fades to nothing
+constexpr int32 MaxParts=400;        // NoPushSeconds
 constexpr double SlowestHit=100.;    // cm/s: SlideFade and SlipLine never count a slower hit than this
 constexpr double SlipSpeed=5.;       // cm/s: friction grows in proportion below about this slip, so it never flips
 /** Speed kept by a damped spring that can push but never pull. */
