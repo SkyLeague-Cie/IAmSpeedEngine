@@ -23,6 +23,7 @@ namespace Speed {struct FPreparedNativeOwnerBinding;struct FNativePrepareGTField
 DECLARE_LOG_CATEGORY_EXTERN(WheelNetcodeLog, Log, All);
 DECLARE_LOG_CATEGORY_EXTERN(SpeedInputLog, Log, All);
 
+class USphereSubBody;
 class UBoxSubBody;
 class USpeedWheeledComponent;
 class ASpeedCar;
@@ -521,6 +522,18 @@ public:
 	float WheelSphereRestAcceleration = 0.0f;
 	bool WheelsLetSpheresThrough() const override;
 	float GetWheelSphereRestAcceleration() const override;
+	// The body is about to answer a sphere its wheels let through: their suspension brakes the car first, over one step.
+	// See p.IAmSpeed.WheelSphere.PushBeforeImpact.
+	struct FWheelPushAhead
+	{
+		FVector Velocity = FVector::ZeroVector, AngularVelocity = FVector::ZeroVector;
+		// From the car to the sphere.
+		FVector Away = FVector::ZeroVector, Point = FVector::ZeroVector;
+	};
+	// OutAhead: what the car was given and must give back after the response.
+	void PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, FWheelPushAhead& OutAhead);
+	// Never so much that the car closes in on the sphere again.
+	void GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met);
     void ConfigureRocketSimGroundHandlingDefaults();
     // Derived gameplay owners expose their recorded raw boost request and actual fuel.
     virtual bool HasBoostThrottleForRocketSimGroundHandling() const { return false; }

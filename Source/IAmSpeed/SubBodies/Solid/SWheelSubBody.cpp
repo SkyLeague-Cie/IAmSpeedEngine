@@ -844,6 +844,41 @@ void USWheelSubBody::ObserveSphereAtImpact(const USphereSubBody& Sphere, float D
         SphereAtImpact = Seen;
 }
 
+bool USWheelSubBody::TryComputePushOffSphere(const USphereSubBody& Sphere, float Delta, FVector& OutForce, FVector& OutPoint)
+{
+    SHitResult Reached;
+    if (!LetsSpheresThrough() || !PWheel || !PSuspension || !WheelComponent
+        || (IsOnGround() && CurrentHit.SubBody.Get() != &Sphere) || !ProbeSuspensionOnSpheres(Reached, Delta, &Sphere))
+        return false;
+
+    const FTransform ChassisTM(ParentComponent->GetPhysRotation(), ParentComponent->GetPhysLocation());
+    const FVector Anchor = ChassisTM.TransformPosition(GetLocalOffset() + PSuspension->Setup().MaxLength * FVector::UpVector);
+    const float Length = FVector::DotProduct(Anchor - Reached.Location, ChassisTM.GetUnitAxis(EAxis::Z));
+    const float Displacement = QuantizeSuspensionDisplacement(PSuspension->Setup().MaxLength
+        - FMath::Max(0.0f, Length - PSuspension->Setup().RaycastSafetyMargin));
+    const float LastDisplacement = QuantizeSuspensionDisplacement(SpringDisplacement());
+    const float NormalVelocity = FVector::DotProduct(ParentComponent->GetPhysVelocityAtPoint(Reached.ImpactPoint), Reached.ImpactNormal);
+
+    // The car's own law reads the contact of the wheel: show it this one while it computes.
+    const bool bWasInContact = PWheel->InContact();
+    float Force = 0.0f;
+    {
+        TGuardValue<SHitResult> Shown(CurrentHit, Reached);
+        PWheel->SetOnGround(true);
+        if (!WheelComponent->TryComputeWheelSuspensionForceOverride(*this, LastDisplacement, Displacement, NormalVelocity, Force))
+        {
+            Force = ComputeQuantizedSuspensionForce(*PSuspension, LastDisplacement, Displacement, NormalVelocity, true,
+                bUseIncreasingDisplacementAsCompression, SuspensionStiffnessForceScale, SuspensionStiffnessReferenceDisplacement,
+                SuspensionPreRestCompressionDampingScale, bClampNegativeSuspensionDisplacement, bDisableSuspensionBumpStopForce);
+        }
+        PWheel->SetOnGround(bWasInContact);
+    }
+    Force = QuantizeSuspensionForce(FMath::Max(0.0f, Force));
+    OutForce = Force * Reached.ImpactNormal;
+    OutPoint = Reached.ImpactPoint;
+    return Force > 0.0f;
+}
+
 bool USWheelSubBody::RecallSphereAtImpact(SHitResult& OutHit) const
 {
     if (!SphereAtImpact.IsSet() || SphereAtImpact->LocalFrame != ParentComponent->NumFrame()
