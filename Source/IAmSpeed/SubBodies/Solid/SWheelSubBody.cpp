@@ -875,14 +875,20 @@ bool USWheelSubBody::TryComputePushOffSphere(const USphereSubBody& Sphere, float
     const float Length = FVector::DotProduct(Anchor - Reached.Location, ChassisTM.GetUnitAxis(EAxis::Z));
     const float Displacement = QuantizeSuspensionDisplacement(PSuspension->Setup().MaxLength
         - FMath::Max(0.0f, Length - PSuspension->Setup().RaycastSafetyMargin));
-    const float LastDisplacement = QuantizeSuspensionDisplacement(SpringDisplacement());
-    const float NormalVelocity = FVector::DotProduct(ParentComponent->GetPhysVelocityAtPoint(Reached.ImpactPoint), Reached.ImpactNormal);
+    const float Force = ComputePushAgainst(Reached, QuantizeSuspensionDisplacement(SpringDisplacement()), Displacement);
+    OutForce = Force * Reached.ImpactNormal;
+    OutPoint = Reached.ImpactPoint;
+    return Force > 0.0f;
+}
 
+float USWheelSubBody::ComputePushAgainst(const SHitResult& Contact, float LastDisplacement, float Displacement)
+{
+    const float NormalVelocity = FVector::DotProduct(ParentComponent->GetPhysVelocityAtPoint(Contact.ImpactPoint), Contact.ImpactNormal);
     // The car's own law reads the contact of the wheel: show it this one while it computes.
     const bool bWasInContact = PWheel->InContact();
     float Force = 0.0f;
     {
-        TGuardValue<SHitResult> Shown(CurrentHit, Reached);
+        TGuardValue<SHitResult> Shown(CurrentHit, Contact);
         PWheel->SetOnGround(true);
         if (!WheelComponent->TryComputeWheelSuspensionForceOverride(*this, LastDisplacement, Displacement, NormalVelocity, Force))
         {
@@ -892,10 +898,16 @@ bool USWheelSubBody::TryComputePushOffSphere(const USphereSubBody& Sphere, float
         }
         PWheel->SetOnGround(bWasInContact);
     }
-    Force = QuantizeSuspensionForce(FMath::Max(0.0f, Force));
-    OutForce = Force * Reached.ImpactNormal;
-    OutPoint = Reached.ImpactPoint;
-    return Force > 0.0f;
+    return QuantizeSuspensionForce(FMath::Max(0.0f, Force));
+}
+
+bool USWheelSubBody::RenewPushOnSphere()
+{
+    if (!RestsOnSphereItLetsThrough() || !ParentComponent || !PWheel || !PSuspension || !WheelComponent) return false;
+    const SHitResult Contact = CurrentHit;
+    const float Push = ComputePushAgainst(Contact, DisplacementBeforeForce, QuantizeSuspensionDisplacement(SpringDisplacement()));
+    SuspensionForce = QuantizeSuspensionForce(Push * (PushOnSphere.IsSet() ? float(PushOnSphere->Steps) : 1.0f));
+    return true;
 }
 
 double USWheelSubBody::FirstPushSteps(double Depth, double Travel)
@@ -1139,6 +1151,7 @@ void USWheelSubBody::UpdateSuspension(const float& delta)
 
         // update suspension state
         const float LastDisplacement = QuantizeSuspensionDisplacement(SpringDisplacement());
+        DisplacementBeforeForce = LastDisplacement;
         float NewDesiredLength = ProjectedCompression + Radius();
         SetQuantizedSuspensionLength(*PSuspension, NewDesiredLength, Radius());
         const float SuspensionDelta = QuantizeSuspensionDelta(delta);

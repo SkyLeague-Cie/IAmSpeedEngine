@@ -443,6 +443,9 @@ protected:
 	// Call after a sudden change of the body's speed within a step: the lateral tire forces of this step answer the new speed.
 	// Does nothing when this step has not applied any.
 	void RenewRocketSimGroundLateralFriction();
+	/** Same for the wheels on a sphere they let through: their push of this step answers the new velocity, along the normal of the contact.
+	 *  Call before the tires are renewed. Does nothing when no such wheel pushed in this step. */
+	void RenewPushOffSpheres();
 	/** Same, once the suspension and what the car adds to it are known: the tires read the speed that this support gives in the step. */
 	void RenewRocketSimGroundLateralFrictionAfterSupport(float Delta);
     void ApplyRocketSimGroundDriveAcceleration();

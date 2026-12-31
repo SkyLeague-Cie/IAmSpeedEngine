@@ -3872,6 +3872,23 @@ void USpeedWheeledComponent::HandleSuspension(const float& delta)
 
 }
 
+void USpeedWheeledComponent::RenewPushOffSpheres()
+{
+	if (!PushOffSpheres.IsSet()) return;
+	// The wheels take back what they gave, then all of them read the same velocity.
+	const FVector Others = GetPhysAcceleration() - PushOffSpheres->Acceleration;
+	const FVector OthersTurn = GetPhysAngularAcceleration() - PushOffSpheres->SpinAcceleration;
+	SetPhysAcceleration(Others);
+	SetPhysAngularAcceleration(OthersTurn);
+	for (const auto& Wheel : WheelSubBodies)
+	{
+		if (!Wheel || !Wheel->RenewPushOnSphere() || TryApplyWheelSuspensionForce(*Wheel, Wheel->GetSuspensionForce())) continue;
+		AddPhysForceAtPoint(Wheel->GetSuspensionForce() * Wheel->GetHitContactNormal().GetSafeNormal(), Wheel->GetSuspensionForceApplicationPoint());
+	}
+	PushOffSpheres->Acceleration = GetPhysAcceleration() - Others;
+	PushOffSpheres->SpinAcceleration = GetPhysAngularAcceleration() - OthersTurn;
+}
+
 void USpeedWheeledComponent::HandleAngularDamping(const float& delta)
 {
 	const auto AngularVelocityToDampen = GetPhysAngularVelocity() - WheeledPhysicsState.AllowedAngularVelocity;

@@ -41,7 +41,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWheelSuspensionHitProducerTest,
 bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
 {
     // Real primitive producers, but no world queries, BeginPlay, network,
-    // UpdateSuspension force integration or cue rendering. The physics scene only holds the ground of the last check.
+    // integration of the suspension force or cue rendering. The physics scene only holds the ground of the last check.
     const auto Options = UWorld::InitializationValues().AllowAudioPlayback(false)
         .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false)
         .ShouldSimulatePhysics(false);
@@ -357,11 +357,38 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
         }
     }
     Wheel->ForgetPushOnSphere();
+    // The velocity changes at once after the suspension of the step: the push becomes the one the car would have got with it.
+    const float Compression = SuspensionSetup.CompressionDamping;
+    SuspensionSetup.CompressionDamping = 0.4f;
+    const auto PushAfter = [&](float Before, float Now, float SpringBefore)
+    {
+        SuspensionSim.SetLastDisplacement(SpringBefore);
+        Wheel->ResetForFrame(Delta);
+        Wheel->SweepSuspension(Delta);
+        Movement->SetPhysCOMVelocity(FVector(0.0f, 0.0f, Before));
+        Wheel->UpdateSuspension(Delta);
+        if (Now != Before)
+        {
+            const float Spring = Wheel->SpringDisplacement();
+            Movement->SetPhysCOMVelocity(FVector(0.0f, 0.0f, Now));
+            TestTrue(TEXT("A wheel on a sphere it lets through pushes again"), Wheel->RenewPushOnSphere());
+            TestEqual(TEXT("Its spring does not move"), Wheel->SpringDisplacement(), Spring);
+        }
+        return Wheel->GetSuspensionForce();
+    };
+    for (const float SpringBefore : {-6.0f, -2.0f}) // the spring closes or opens in this step, with another damping
+    {
+        for (const float Now : {-480.0f, -60.0f, 0.0f, 300.0f})
+            TestEqual(TEXT("As if the car had this velocity from the start"), PushAfter(-200.0f, Now, SpringBefore), PushAfter(Now, Now, SpringBefore));
+        TestTrue(TEXT("Faster into the sphere, harder"), PushAfter(-200.0f, -480.0f, SpringBefore) > PushAfter(-200.0f, -60.0f, SpringBefore));
+    }
+    SuspensionSetup.CompressionDamping = Compression;
     SuspensionSim.SetLastDisplacement(0.0f);
     PoseAt(Passing, -40.0f);
     Wheel->ResetForFrame(Delta);
     Wheel->SweepSuspension(Delta);
     TestFalse(TEXT("The sphere is gone"), Wheel->IsOnGround());
+    TestFalse(TEXT("Then there is no push to renew"), Wheel->RenewPushOnSphere());
     PoseAt(Passing, -4.0f);
     TestTrue(TEXT("And the wheel is as before"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
     Movement->bWheelsLetSpheresThrough = false;

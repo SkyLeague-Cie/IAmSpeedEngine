@@ -140,6 +140,9 @@ public:
     // which every suspension force reads, it only uses what a rewind restores: nothing of its own is kept from the step before.
     void MeasurePushOnSphere(float Delta);
     void ForgetPushOnSphere();
+    // The force of this step once more, at the velocity the car has now: for a wheel on a sphere it lets through, when something
+    // changed that velocity at once. The spring does not move. False, and nothing changes, for any other wheel.
+    bool RenewPushOnSphere();
     void SetOnGround(const bool& on_ground);
     void SetIsJumping(const uint8 NbFrames);
     uint8 IsJumping() const;
@@ -304,6 +307,8 @@ private:
     // From the bottom of the wheel at full spring length up to the contact, along the suspension, in cm.
     double DepthInSphere(const SHitResult& Reached) const;
     double FirstPushStepsOn(const SHitResult& Reached, const USphereSubBody& Sphere, float Delta) const;
+    // What the law of the car gives this wheel against that contact, at the velocity the car has now. It only pushes.
+    float ComputePushAgainst(const SHitResult& Contact, float LastDisplacement, float Displacement);
     // Beyond: how much further than the wheel the search goes, in cm.
     bool ProbeSuspensionOnSpheres(SHitResult& OutHit, float Delta, const USphereSubBody* Only = nullptr, double Beyond = 0.0) const;
     bool RecallSphereAtImpact(SHitResult& OutHit) const;
@@ -361,6 +366,7 @@ protected:
 
     // --- State variables ---
     float SuspensionForce = 0.0; // suspension force to apply this frame
+    float DisplacementBeforeForce = 0.0f; // of the spring, before the step that gave this force
     uint8 bIsJumping = 0; // 0 = not jumping else countdown of frames before wheel is in max drop position
     bool bJumpUnilateralSupport = false;
     uint8 ConsecutiveGroundFrames = 0; // saturated to 31 for compact gameplay replication

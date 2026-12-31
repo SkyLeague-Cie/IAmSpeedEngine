@@ -173,6 +173,17 @@ bool FIAmSpeedStepArcsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("its spin is the one of a step in one piece"), Car->GetPhysAngularVelocity().Equals(End, 1.e-5));
 		TestTrue(TEXT("and it turned at that rate for the whole step"), Car->GetKinematicState().Rotation.AngularDistance(FQuat(FVector::ForwardVector, End.X * Step)) < 1.e-4);
 	}
+	// When these wheels push again at a new velocity, what the others gave the car stays. No wheel is left here to push.
+	Place(Start, Forward, Weight + OffSphere, Turning);
+	Car->PushOffSpheres.Emplace();
+	Car->PushOffSpheres->Acceleration = OffSphere;
+	Car->PushOffSpheres->SpinAcceleration = .5 * Turning;
+	Car->RenewPushOffSpheres();
+	TestTrue(TEXT("only the former push is taken back"), Car->GetPhysAcceleration().Equals(Weight, 1.e-9) && Car->GetPhysAngularAcceleration().Equals(.5 * Turning, 1.e-12));
+	TestTrue(TEXT("and the step knows the new one"), Car->PushOffSpheres.IsSet() && Car->PushOffSpheres->Acceleration.IsZero() && Car->PushOffSpheres->SpinAcceleration.IsZero());
+	Car->PushOffSpheres.Reset();
+	Car->RenewPushOffSpheres();
+	TestTrue(TEXT("without such a push nothing changes"), Car->GetPhysAcceleration().Equals(Weight, 1.e-9));
 	// At the speed limit, which refuses this push: the car moves by it in this step, but no further than at the velocity before the limit.
 	const double Limit = Car->GetPhysMaxSpeed();
 	const FVector Refused(2000, 0, 0);
