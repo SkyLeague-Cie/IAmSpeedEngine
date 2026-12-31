@@ -3889,7 +3889,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                     {
                         if (Wheel) Wheel->ObserveSphereAtImpact(*Sphere, Dt);
                     }
-                    Wheeled->PushOffSphereBeforeImpact(*Sphere, Hit.Hit.ImpactPoint, Hit.Hit.ImpactNormal, Dt, TimePassed, PushAhead);
+                    Wheeled->PushOffSphereBeforeImpact(*Sphere, Hit.Hit.ImpactPoint, Hit.Hit.ImpactNormal, Dt, PushAhead);
                     BrakedCar = Wheeled;
                     BrakedBySphere = Met[Side]->GetParentComponent();
                 }
