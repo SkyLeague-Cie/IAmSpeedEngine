@@ -36,6 +36,16 @@ struct FStepArcs
 	{
 		return FStepArcs(Applied, Share * (2. * Requested - Applied), StepSeconds);
 	}
+
+	/** The first part in the solver's clock, so that both parts add up to the step without any rounding. */
+	static float FirstSeconds(const float StepSeconds) { return StepSeconds - float((1. - FirstPart) * StepSeconds); }
+	/** What the part adds to Plain. */
+	FVector ExtraAcceleration(const bool bFirstPart) const { return (bFirstPart ? First : Second) - Plain; }
+	/** What the parts add, at this time, to the velocity that Plain alone gives. Nothing at either end of the step. */
+	FVector ExtraVelocity(const bool bFirstPart, const double TimeInStep, const double StepSeconds) const
+	{
+		return ExtraAcceleration(bFirstPart) * (bFirstPart ? TimeInStep : TimeInStep - StepSeconds);
+	}
 };
 
 /** True when vehicles advance this way. See p.IAmSpeed.Body.AdvanceAtEndOfStepVelocity. */

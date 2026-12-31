@@ -103,7 +103,7 @@ bool FIAmSpeedSmallRotationIntegrationTest::RunTest(const FString& Parameters)
 			const Speed::FStepArcs Arcs = Speed::FStepArcs::Advance(Requested, Applied, 1., Step);
 			Speed::FKinematicState Moving = Opening;
 			Moving.Acceleration = Arcs.First;
-			const float Part = float(Speed::FStepArcs::FirstPart) * Step;
+			const float Part = Speed::FStepArcs::FirstSeconds(Step);
 			Moving = Moving.Integrate(.4f * Part).Integrate(.6f * Part); // an impact time cuts the first part
 			TestTrue(TEXT("the velocity where the parts meet passes the plain one by the bulge"),
 				Moving.Velocity.Equals(Opening.Velocity + Speed::FStepArcs::FirstPart * Applied + Arcs.Bulge, 1.e-3));

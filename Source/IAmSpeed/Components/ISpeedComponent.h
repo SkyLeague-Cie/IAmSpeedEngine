@@ -92,7 +92,8 @@ namespace Speed { struct FNativeBallMechanicalWitnessForTesting; }
 #if !UE_BUILD_SHIPPING
 /**
  * Angular inputs at the endpoints of an actual selected, contact-free canonical
- * advance. This witness cannot schedule, split, or change an advance.
+ * advance, in one piece or in the two parts of a step (Speed::FStepArcs).
+ * This witness cannot schedule, split, or change an advance.
  */
 struct FContactFreeAngularAdvanceForTesting
 {

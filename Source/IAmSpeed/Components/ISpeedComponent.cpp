@@ -658,9 +658,18 @@ void ISpeedComponent::IntegrateKinematics(const float& SubDelta)
             if (Input.ConsumptionFrame == RequestedAngularAdvanceFrameForTesting
                 && Input.SourceSequence == NumFrame() && Input.StreamEpoch.Value != 0u)
             {
-                ContactFreeAngularAdvanceForTesting.Emplace(FContactFreeAngularAdvanceForTesting{
+                FContactFreeAngularAdvanceForTesting Observed{
                     Input.ConsumptionFrame, Actor, Input.StreamEpoch.Value, Input.SourceSequence,
-                    TransportDelta, Begin.Rotation, End.Rotation, Begin.AngularVelocity});
+                    TransportDelta, Begin.Rotation, End.Rotation, Begin.AngularVelocity};
+                // The second part of a step goes on from the first one. Otherwise its own duration shows that it is not a whole step.
+                if (const auto& Part = ContactFreeAngularAdvanceForTesting; Part.IsSet() && Part->Canonical == Observed.Canonical
+                    && Part->Sequence == Observed.Sequence && Part->After == Observed.Before
+                    && IsOnlySpinRounding(Part->AngularVelocity - Observed.AngularVelocity, Observed.AngularVelocity))
+                {
+                    Observed.Before = Part->Before;
+                    Observed.Seconds += Part->Seconds;
+                }
+                ContactFreeAngularAdvanceForTesting = Observed;
             }
         }
     }

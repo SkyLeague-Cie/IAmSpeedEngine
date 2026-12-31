@@ -1,0 +1,134 @@
+#if WITH_DEV_AUTOMATION_TESTS
+#include "SpeedWheeledComponent.h"
+#include "IAmSpeed/SubBodies/Solid/BoxSubBody.h"
+#include "IAmSpeed/World/Collision/BoxRestingSupport.h"
+#include "Misc/AutomationTest.h"
+#include "UObject/StrongObjectPtr.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedStepArcsTest,
+	"IAmSpeed.PhysicalLaws.Integration.StepInTwoParts",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIAmSpeedStepArcsTest::RunTest(const FString& Parameters)
+{
+	constexpr float Step = 1.f / 120.f;
+	const float FirstPart = Speed::FStepArcs::FirstSeconds(Step);
+	TestTrue(TEXT("the two parts add up to the step"), FirstPart + (Step - FirstPart) == Step
+		&& double(FirstPart) + double(Step - FirstPart) == double(Step));
+	TestTrue(TEXT("the first part keeps its share"), FMath::IsNearlyEqual(double(FirstPart), Speed::FStepArcs::FirstPart * Step, 1.e-9));
+
+	Speed::Analytic::FAnalyticWorldData Data;
+	Speed::Analytic::FBoundedPlane Plane;
+	Plane.SourceId = 1; Plane.SurfaceId = 2; Plane.FeatureId = 3; Plane.PrimitiveId = 4;
+	Plane.HalfExtents = FVector2d(1000, 1000);
+	Plane.BlockingChannels = MAX_uint64;
+	Plane.bAuthorityEligible = true;
+	Data.Planes.Add(Plane);
+	if (!TestTrue(TEXT("floor"), Data.FinalizeAndValidate())) return false;
+	Speed::FAnalyticStaticCollisionWorld Floor(Data);
+
+	TStrongObjectPtr<USpeedWheeledComponent> Car(NewObject<USpeedWheeledComponent>());
+	TStrongObjectPtr<UBoxSubBody> Box(NewObject<UBoxSubBody>());
+	Car->SubBodies = { Box.Get() };
+	Car->GravityZ = -650.f;
+	Box->Initialize(Car.Get());
+	Box->SetBoxExtent(FVector(60, 40, 20));
+	Car->SetIsFrozen(false);
+	const auto Place = [&](const FVector& Location, const FVector& Velocity, const FVector& Acceleration, const FVector& Turning = FVector::ZeroVector)
+	{
+		SKinematic State;
+		State.Location = Location;
+		State.Velocity = Velocity;
+		State.Acceleration = Acceleration;
+		State.AngularAcceleration = Turning;
+		Car->EndStepArcs();
+		Car->SetKinematicState(State);
+		Car->UpdateSubBodiesKinematics();
+	};
+	const auto Advance = [&](const float Seconds)
+	{
+		Car->SetKinematicState(Car->GetKinematicState().Integrate(Seconds));
+		Car->UpdateSubBodiesKinematics();
+	};
+
+	// A box that lies on the floor and slides, pushed forward. Its support cancels one constant push, so the step keeps one.
+	const FVector Pushed(900, 0, -650);
+	Car->SetStaticCollisionWorldForFrame(&Floor, Step);
+	for (const double Rising : { 0., -1.e-15, 1.e-15, 1., 5. }) // to the last bit, and still pressed down at the end of the step
+	{
+		Place(FVector(0, 0, 20), FVector(1500, 0, Rising), Pushed);
+		TestFalse(TEXT("no impact showed this contact to the box"), Box->HasPersistentGroundContact());
+		TestFalse(TEXT("a sliding box keeps one acceleration"), Car->BeginStepArcs(Step, true));
+		TestTrue(TEXT("nothing moved"), Car->GetPhysAcceleration() == Pushed && Car->GetPhysAngularAcceleration().IsZero());
+	}
+	double Previous = 0.;
+	for (double Rising = 5.; Rising <= 12.; Rising += .05)
+	{
+		Place(FVector(0, 0, 20), FVector(1500, 0, Rising), Pushed);
+		Car->BeginStepArcs(Step, true);
+		const double Share = Car->VelocityArcs.Bulge.Size() / (Pushed.Size() * Step);
+		TestTrue(TEXT("a box that leaves the floor a little faster takes part a little more"), Share >= Previous - 1.e-9 && Share <= Previous + .02);
+		Previous = Share;
+	}
+	TestTrue(TEXT("a box that really leaves the floor takes part fully"), FMath::IsNearlyEqual(Previous, 1., 1.e-6));
+	Place(FVector(0, 0, 20.01), FVector(1500, 0, 0), Pushed);
+	TestTrue(TEXT("so does a box just above it"), Car->BeginStepArcs(Step, true));
+	Car->SetStaticCollisionWorldForFrame(nullptr);
+	Place(FVector(0, 0, 20), FVector(1500, 0, 0), Pushed);
+	TestTrue(TEXT("this test sees a support that is not found"), Car->BeginStepArcs(Step, true));
+
+	// In the air: whenever another body meets it, the car shows the velocities and the push that a step in one piece has there.
+	const FVector Forward(500, 20, -30), Turning(3, -5, 2), Kick(-40, 6, 25), Spun(.2, -.1, .4);
+	for (const double At : { 0., .05, .15, .2, .4, .7, 1. })
+	{
+		Place(FVector(0, 0, 400), Forward, Pushed, Turning);
+		const SKinematic Opening = Car->GetKinematicState(), Alone = Opening.Integrate(float(At * Step));
+		if (!TestTrue(TEXT("a car in the air takes part"), Car->BeginStepArcs(Step, true))) return false;
+		const bool bFirst = At <= .2;
+		if (bFirst) Advance(FMath::Min(float(At * Step), FirstPart));
+		else
+		{
+			Advance(FirstPart);
+			Car->TurnStepArcs(Step);
+			Advance(float(At * Step) - FirstPart);
+		}
+		const SKinematic Inside = Car->GetKinematicState();
+		if (At == .2) TestTrue(TEXT("this test sees what the parts add"), !Inside.Velocity.Equals(Alone.Velocity, 5.) && !Inside.AngularVelocity.Equals(Alone.AngularVelocity, .03));
+		const auto Aside = Car->PutStepArcsAside(bFirst, At * Step, Step);
+		TestTrue(TEXT("the other body reads the plain velocity"), Car->GetPhysCOMVelocity().Equals(Alone.Velocity, 1.e-3));
+		TestTrue(TEXT("and the plain angular velocity"), Car->GetPhysAngularVelocity().Equals(Alone.AngularVelocity, 1.e-6));
+		TestTrue(TEXT("and the push of the step"), Car->GetPhysAcceleration().Equals(Pushed, 1.e-6) && Car->GetPhysAngularAcceleration().Equals(Turning, 1.e-8));
+		Car->PutStepArcsBack(Aside);
+		TestTrue(TEXT("without a response nothing changes"), Car->GetPhysCOMVelocity().Equals(Inside.Velocity, 1.e-9)
+			&& Car->GetPhysAngularVelocity().Equals(Inside.AngularVelocity, 1.e-12) && Car->GetPhysAcceleration() == Inside.Acceleration
+			&& Car->GetPhysAngularAcceleration() == Inside.AngularAcceleration);
+
+		// A response in between: the car ends the step with its own velocity plus what the response gave.
+		const auto Struck = Car->PutStepArcsAside(bFirst, At * Step, Step);
+		Car->SetPhysCOMVelocity(Car->GetPhysCOMVelocity() + Kick);
+		Car->SetPhysAngularVelocity(Car->GetPhysAngularVelocity() + Spun);
+		Car->PutStepArcsBack(Struck);
+		if (bFirst)
+		{
+			Advance(FirstPart - FMath::Min(float(At * Step), FirstPart));
+			Car->TurnStepArcs(Step);
+			Advance(Step - FirstPart);
+		}
+		else Advance(Step - float(At * Step));
+		Car->EndStepArcs();
+		const SKinematic Whole = Opening.Integrate(Step);
+		TestTrue(TEXT("the response is all that changed the end of the step"), Car->GetPhysCOMVelocity().Equals(Whole.Velocity + Kick, 1.e-3)
+			&& Car->GetPhysAngularVelocity().Equals(Whole.AngularVelocity + Spun, 1.e-6));
+
+		// A response that puts the push into the velocity clears it, and it stays cleared.
+		Place(FVector(0, 0, 400), Forward, Pushed, Turning);
+		Car->BeginStepArcs(Step, true);
+		const auto Cleared = Car->PutStepArcsAside(true, 0., Step);
+		Car->SetPhysAcceleration(FVector::ZeroVector);
+		Car->PutStepArcsBack(Cleared);
+		TestTrue(TEXT("a cleared push does not come back"), Car->GetPhysAcceleration().IsZero() && !Car->GetPhysAngularAcceleration().IsZero());
+	}
+	Car->EndStepArcs();
+	return !HasAnyErrors();
+}
+#endif

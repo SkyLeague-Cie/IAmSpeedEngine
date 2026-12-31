@@ -3143,9 +3143,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
         for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
         {
             USpeedWheeledComponent* Car = Comp ? Comp->AsWheeledPhysicsComponent() : nullptr;
-            if (!Car) continue;
-            Car->BeginStepArcs(Dt, Rule == 2);
-            CarsOnArcs.Add(Car);
+            if (Car && Car->BeginStepArcs(Dt, Rule == 2)) CarsOnArcs.Add(Car);
         }
     }
     Speed::FrameParallel::FJoinedActorKinematics1213 JoinedActors1213;
@@ -3390,7 +3388,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 #endif
     bool bLastRefusedHadBody = false;
     TWeakObjectPtr<const UObject> LastRefusedBody, LastRefusedOther;
-    const float FirstPart = float(Speed::FStepArcs::FirstPart) * Dt;
+    const float FirstPart = Speed::FStepArcs::FirstSeconds(Dt);
     bool bFirstPart = !CarsOnArcs.IsEmpty();
     const auto TurnArcs = [&]()
     {
@@ -3769,9 +3767,12 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
         PhysicalStep.FinishOrdinaryWorldSelection(MakeArrayView(EarliestHits),EarliestTOI,SubDelta,Remaining,TimePassed,Dt);
         const float TimeBeforeIntegration = TimePassed;
 #if !UE_BUILD_SHIPPING
+        // A whole step without a contact, or one whole part of it.
+        const bool bSecondPart = !bFirstPart && !CarsOnArcs.IsEmpty();
+        const float WholePart = bFirstPart ? FirstPart : bSecondPart ? Dt - FirstPart : Dt;
         bObserveSelectedWholeAdvance = FCanonicalFrameContext::PhysicsFramesPerSecond == 120u
-            && Iter == 1 && !bWillResolve && TimePassed == 0.f
-            && Remaining == Dt && SubDelta == Dt && SubDelta > 0.f;
+            && Iter == (bSecondPart ? 2 : 1) && !bWillResolve && TimePassed == (bSecondPart ? FirstPart : 0.f)
+            && Remaining == WholePart && SubDelta == WholePart && SubDelta > 0.f;
 #endif
 		IntegrateAll(SubDelta,true,MakeArrayView(EarliestHits),Remaining);
 #if !UE_BUILD_SHIPPING
@@ -3860,6 +3861,17 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             auto MatrixResolution042 = Speed::CollisionMatrix042::FObserver::Before(
                 Frame, TimePassed, *Resolver, Hit.Hit);
 #endif
+            // Two bodies that meet read the velocities and the forces of the step, not what a step in two parts adds within it.
+            TArray<TPair<USpeedWheeledComponent*, USpeedWheeledComponent::FStepArcsAside>, TInlineAllocator<2>> ArcsAside;
+            if (RollingBodyA && RollingBodyB && RollingBodyA->GetParentComponent() != RollingBodyB->GetParentComponent())
+            {
+                for (USpeedWheeledComponent* Car : CarsOnArcs)
+                {
+                    const ISpeedComponent* Body = Car;
+                    if (Body == RollingBodyA->GetParentComponent() || Body == RollingBodyB->GetParentComponent())
+                        ArcsAside.Emplace(Car, Car->PutStepArcsAside(bFirstPart, TimePassed, Dt));
+                }
+            }
             USpeedWheeledComponent* BrakedCar = nullptr;
             ISpeedComponent* BrakedBySphere = nullptr;
             USpeedWheeledComponent::FWheelPushAhead PushAhead;
@@ -3963,6 +3975,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 #endif
             }
             if (BrakedCar && BrakedBySphere) BrakedCar->GiveBackPushAhead(PushAhead, *BrakedBySphere);
+            for (const auto& Aside : ArcsAside) Aside.Key->PutStepArcsBack(Aside.Value);
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
             Speed::CollisionMatrix042::FObserver::After(MatrixResolution042);
 #endif
