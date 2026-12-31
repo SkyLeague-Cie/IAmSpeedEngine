@@ -135,6 +135,17 @@ bool FIAmSpeedPlanarSqueezeTest::RunTest(const FString& Parameters)
 			Previous = D;
 		}
 	}
+	// Value 2 of WallSqueeze: the share of this answer beside the spin that the box can still give itself.
+	TestEqual(TEXT("whole with no spin of its own"), Speed::Squeeze::ShareBesideOwnTurn(0), 1.);
+	TestEqual(TEXT("whole with 10 rad/s"), Speed::Squeeze::ShareBesideOwnTurn(10), 1.);
+	TestEqual(TEXT("half with 25 rad/s"), Speed::Squeeze::ShareBesideOwnTurn(25), .5, 1.e-12);
+	TestEqual(TEXT("nothing with 40 rad/s"), Speed::Squeeze::ShareBesideOwnTurn(40), 0.);
+	TestEqual(TEXT("nothing with more"), Speed::Squeeze::ShareBesideOwnTurn(60), 0.);
+	for (double Turn = .5; Turn <= 60; Turn += .5)
+	{
+		const double Step = Speed::Squeeze::ShareBesideOwnTurn(Turn - .5) - Speed::Squeeze::ShareBesideOwnTurn(Turn);
+		TestTrue(TEXT("the share only goes down, by at most 5.1 percent for each rad/s"), Step >= 0 && Step <= .0255);
+	}
 	auto Bad = MakeHit(FQuat::Identity, FVector(500, 0, 0));
 	Bad.InvMass = 0;
 	TestFalse(TEXT("a box without mass is refused"), Speed::SolvePlanarSqueeze(Bad).bSolved);
