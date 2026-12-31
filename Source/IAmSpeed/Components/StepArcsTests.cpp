@@ -234,8 +234,10 @@ bool FIAmSpeedSphereStepArcsTest::RunTest(const FString& Parameters)
 	Sphere->SetFutureHit(Touch);
 	Sphere->AcceptHit();
 	Place(FVector(300, 0, 0));
-	TestFalse(TEXT("a sphere that touched something keeps one acceleration"), Ball->BeginSphereStepArcs(Step));
-	TestTrue(TEXT("and its force"), Ball->GetPhysAcceleration().Equals(Fall, 1.e-9));
+	TestTrue(TEXT("a replay without the last contact makes the same choice"), Sphere->HasHit() && Ball->BeginSphereStepArcs(Step));
+	Ball->EndSphereStepArcs();
+	Ball->SetPhysAcceleration(FVector::ZeroVector);
+	TestFalse(TEXT("a sphere without acceleration keeps one part"), Ball->BeginSphereStepArcs(Step));
 	return !HasAnyErrors();
 }
 #endif

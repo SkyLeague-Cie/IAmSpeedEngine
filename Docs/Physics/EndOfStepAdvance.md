@@ -2,14 +2,14 @@
 
 `p.IAmSpeed.Body.AdvanceAtEndOfStepVelocity`, off by default. It must match on every
 simulating peer. 1 and 2 move vehicles only, 3 also moves
-spheres in the air; other bodies keep 0.
+spheres; other bodies keep 0.
 
 | Value | Movement in one step |
 | --- | --- |
 | 0 (default) | The mean of the velocities at the start and at the end of the step. This is the exact path under a constant force. |
 | 1 | The velocity that the forces of the step give at its end, before the speed limit. A vehicle at its limit that still accelerates moves a little further than the limit allows, and keeps the limited velocity for the next step. |
 | 2 | The same, and the vehicle turns at the angular velocity of the end of the step. |
-| 3 | The same as 2, and a body made of spheres that touches nothing moves the same way. |
+| 3 | The same as 2, and a body made of spheres moves the same way until it touches something. |
 
 Some engines add the forces to the velocity first and move the body with the result. 1 and 2
 reproduce where such an engine puts the body.
@@ -51,8 +51,9 @@ With 1 and 2 a sphere keeps 0. In free flight a vehicle then moves away from a s
 This adds up to about a centimetre in a third of a second at 120 steps a second, enough for the
 wheels of a vehicle to miss a sphere, or to touch it for one step instead of two. 3 removes this drift.
 
-A sphere that a contact stopped in the step before keeps one acceleration. A sphere that meets
-something leaves the two parts before the contact is answered: the response and the rest of the
+The choice reads only the state of the step, not the contact of the step before, which a replay
+after a network correction does not have. A support has already taken its share out of the
+acceleration, so a sphere that rests has nothing to share out. A sphere that meets something leaves the two parts before the contact is answered: the response and the rest of the
 step have the plain velocity and the plain acceleration. It then ends the step at most half of
 (gravity x step squared) away from where the end velocity would have carried it.
 

@@ -95,7 +95,7 @@ public:
 	virtual float GetPhysMaxSpeed() const;
 	virtual float GetPhysMaxAngularSpeed() const;
 	USpeedMovementComponent* AsMovementComponent() override { return this; }
-	/** Moves this step at the velocity of its end, for a body made of spheres that touched nothing in the step before.
+	/** Moves this step at the velocity of its end, for a body made of spheres.
 	 * Once the forces and the limits of the step are known. False when the step keeps its single acceleration. See Speed::FStepArcs. */
 	bool BeginSphereStepArcs(float StepSeconds);
 	/** Where the first part of the step ends. */

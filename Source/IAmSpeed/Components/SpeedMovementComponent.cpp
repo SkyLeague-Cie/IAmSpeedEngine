@@ -234,10 +234,12 @@ bool USpeedMovementComponent::BeginSphereStepArcs(const float StepSeconds)
 	if (IsFrozen() || IsPhysicsSleeping() || IsPrescribedMotion() || SolidSubBodies.IsEmpty()) return false;
 	for (const USolidSubBody* Body : SolidSubBodies)
 	{
-		// A support cancels one constant acceleration: a sphere that rests or rolls keeps it.
-		if (!Cast<USphereSubBody>(Body) || Body->HasHit() || Body->HasToApplyRestForce()) return false;
+		// Decided from the state of this step alone: the contact of the step before is not restored for a replay.
+		// A support has already taken its share out of the acceleration, and a contact leaves the parts.
+		if (!Cast<USphereSubBody>(Body)) return false;
 	}
 	const FVector Applied = GetPhysAcceleration() * StepSeconds;
+	if (Applied.IsZero()) return false;
 	SphereArcs = Speed::FStepArcs::Advance(Applied, Applied, 1.0, StepSeconds);
 	SetPhysAcceleration(SphereArcs.First);
 	return true;

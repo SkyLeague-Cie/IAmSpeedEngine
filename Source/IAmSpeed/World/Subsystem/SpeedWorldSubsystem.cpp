@@ -328,7 +328,7 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedAdvanceAtEndOfStepVelocity(
 	0,
 	TEXT("How far a vehicle moves in a step. 0: at the mean of its velocities at the start and at the end of the step. ")
 	TEXT("1: at the velocity the forces give it at the end of the step, before the speed limit. 2: the same, and it turns at the angular velocity of the end of the step. ")
-	TEXT("3: as 2, and a sphere that touches nothing moves the same way, so that a vehicle and a sphere in the air keep their distance. ")
+	TEXT("3: as 2, and a sphere moves the same way until it touches something, so that a vehicle and a sphere in the air keep their distance. ")
 	TEXT("A vehicle pressed on something by its box keeps 0. Must match on every simulating peer."),
 	ECVF_Default);
 
