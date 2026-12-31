@@ -30,16 +30,24 @@ carried it, with the same end velocity as with 0.
   place where the parts meet is one more place where the solver cuts the step.
 - Within the step the velocity can pass its end value by a fifth of the change that the
   forces gave. The speed limit applies to the end value.
+- Two bodies that meet within the step read the velocity and the push that a step in one part
+  has at that time. What the parts add is set aside for the contact, then given back.
 
-A vehicle whose box rests on something that does not move takes part only as far as its forces
-lift it off: not at all when they press it down, fully from its own weight upward. A vehicle
-that comes to rest in the first part keeps the plain acceleration for the rest.
+A vehicle whose box rests on something that does not move takes part only as far as its speed
+and its forces take it off: not at all while the step ends pressed down, fully from the push of
+its own weight upward. This includes a face that lies on the floor without any impact, which
+the exact support law holds. A step that no vehicle takes part in is the same as with 0, to the
+last bit. A vehicle that comes to rest in the first part keeps the plain acceleration for the rest.
 
 ## Not covered
 
-- An impact followed by the rest of the step gets the acceleration of that part, not of the
+- An impact with the static world gets the velocity and the acceleration of its part, not of the
   step. Contact rules that compare a speed with the push of the step see a push six times
   larger in the first part, and a quarter of it, reversed, in the rest.
+- A vehicle that lands in the first part keeps the velocity that this part added along the
+  surface, and is pressed on it by up to one more push of the step. That happens once per landing.
+- A sphere keeps 0. In free flight a vehicle therefore moves away from a sphere by half of
+  (gravity x step squared) in each step, compared with an engine that moves both the other way.
 - With 2, the spin where the parts meet stays within the angular speed limit, so a body
   near that limit turns a little less.
 - The prepared interval route ignores the setting.

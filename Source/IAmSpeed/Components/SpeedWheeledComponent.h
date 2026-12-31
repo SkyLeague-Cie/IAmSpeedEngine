@@ -162,12 +162,21 @@ public:
 	virtual const SKinematic& GetKinematicStateForFrame(const unsigned int& NumFrame) const;
 	virtual float GetPhysMaxSpeed() const;
 	virtual float GetPhysMaxAngularSpeed() const;
-	/** Moves this step at the velocity of its end. Once the forces and the limits of the step are known. See Speed::FStepArcs. */
-	void BeginStepArcs(float StepSeconds, bool bTurnToo);
+	/** Moves this step at the velocity of its end. Once the forces and the limits of the step are known. See Speed::FStepArcs.
+	 * False when the step keeps its single acceleration. */
+	bool BeginStepArcs(float StepSeconds, bool bTurnToo);
 	/** Where the first part of the step ends. */
 	void TurnStepArcs(float StepSeconds);
 	/** Before anything reads the state of the finished step. */
 	void EndStepArcs();
+	/** This car with and without what the two parts add within the step. */
+	struct FStepArcsAside
+	{
+		SKinematic With, Without;
+	};
+	/** While another body answers a contact with this car: it must read the motion that the forces gave, not how the step is cut. */
+	FStepArcsAside PutStepArcsAside(bool bFirstPart, double TimeInStep, double StepSeconds);
+	void PutStepArcsBack(const FStepArcsAside& Aside);
 
 	// overload this function for the component to perform any necessary updates after the physics state has been updated by the physics engine (e.g apply network corrections, quantize the physics state to reduce network bandwidth, etc.)
 	virtual void PostPhysicsUpdatePrv(const float& delta);
@@ -1048,6 +1057,7 @@ private:
 	friend class FIAmSpeedCameraInputBoundaryTest;
 	friend class FGenericCameraInputLifecycleTest;
 	friend class FIAmSpeedWheeledInertiaCovarianceTest;
+	friend class FIAmSpeedStepArcsTest;
 #endif
 	std::atomic<bool> bTestInputOverrideEnabled{false};
 	int TurnStartFrame = INDEX_NONE;
