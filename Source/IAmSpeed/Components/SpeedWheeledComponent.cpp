@@ -3607,9 +3607,9 @@ static TAutoConsoleVariable<float> CVarIAmSpeedWheelSphereRestAcceleration(
 
 static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSpherePushBeforeImpact(
 	TEXT("p.IAmSpeed.WheelSphere.PushBeforeImpact"), 0,
-	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. 1: the wheels brake the car over one step first, so the body meets the sphere more slowly. 2: the same, but a wheel that already stood on the sphere when the step began only completes the push of that step."));
+	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. 1: the wheels brake the car over one step first, so the body meets the sphere more slowly. 2: the same, but a wheel that already stood on the sphere when the step began only completes the push of that step. 3: like 1 for the contact, then the car gives that push back, so the wheels never push it twice."));
 
-void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, float TimeInStep)
+void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, float TimeInStep, FWheelPushAhead& OutAhead)
 {
 	const int32 Rule = CVarIAmSpeedWheelSpherePushBeforeImpact.GetValueOnAnyThread();
 	if (Rule == 0 || Delta <= 0.0f || !WheelsLetSpheresThrough()) return;
@@ -3638,11 +3638,25 @@ void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sph
 		Forces.Add(Force * (bStoodOnIt ? Left : 1.0));
 		Points.Add(At);
 	}
+	const FVector Velocity = GetPhysCOMVelocity(), AngularVelocity = GetPhysAngularVelocity();
 	for (int32 Index = 0; Index < Forces.Num(); ++Index)
 	{
 		AddPhysImpulseAtPoint(Forces[Index] * (Share * Delta), Points[Index]);
 	}
 	if (Forces.Num() > 0) UpdateSubBodiesKinematics();
+	if (Rule == 3 && Forces.Num() > 0)
+		OutAhead = { GetPhysCOMVelocity() - Velocity, GetPhysAngularVelocity() - AngularVelocity, Away, Point };
+}
+
+void USpeedWheeledComponent::GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met)
+{
+	if (Ahead.Velocity.IsZero() && Ahead.AngularVelocity.IsZero()) return;
+	const double Leaving = FVector::DotProduct(Met.GetPhysVelocityAtPoint(Ahead.Point) - GetPhysVelocityAtPoint(Ahead.Point), Ahead.Away);
+	const double Closing = -FVector::DotProduct(Ahead.Velocity + FVector::CrossProduct(Ahead.AngularVelocity, Ahead.Point - GetPhysCOM()), Ahead.Away);
+	const double Part = Closing <= 0.0 ? 1.0 : FMath::Clamp(Leaving / Closing, 0.0, 1.0);
+	SetPhysCOMVelocity(GetPhysCOMVelocity() - Part * Ahead.Velocity);
+	SetPhysAngularVelocity(GetPhysAngularVelocity() - Part * Ahead.AngularVelocity);
+	UpdateSubBodiesKinematics();
 }
 
 bool USpeedWheeledComponent::WheelsLetSpheresThrough() const
