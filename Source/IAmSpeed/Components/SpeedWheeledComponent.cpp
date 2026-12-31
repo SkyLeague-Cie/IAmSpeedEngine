@@ -3634,14 +3634,14 @@ void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sph
 		Forces.Add(Force * (bStoodOnIt ? Left : 1.0));
 		Points.Add(At);
 	}
-	const FVector Velocity = GetPhysCOMVelocity(), AngularVelocity = GetPhysAngularVelocity();
+	const FVector VelocityBefore = GetPhysCOMVelocity(), AngularVelocityBefore = GetPhysAngularVelocity();
 	for (int32 Index = 0; Index < Forces.Num(); ++Index)
 	{
 		AddPhysImpulseAtPoint(Forces[Index] * (Share * Delta), Points[Index]);
 	}
 	if (Forces.Num() > 0) UpdateSubBodiesKinematics();
 	if (Rule == 3 && Forces.Num() > 0)
-		OutAhead = { GetPhysCOMVelocity() - Velocity, GetPhysAngularVelocity() - AngularVelocity, Away, Point };
+		OutAhead = { GetPhysCOMVelocity() - VelocityBefore, GetPhysAngularVelocity() - AngularVelocityBefore, Away, Point };
 }
 
 void USpeedWheeledComponent::GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met)
