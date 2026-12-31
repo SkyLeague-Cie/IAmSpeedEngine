@@ -8,6 +8,8 @@ namespace Speed {
  * No corner is chosen, so a small change of attitude gives a small change of speed.
  * Friction follows the slip of each corner. It is whole along Up. Along the other line of the face it grows with the slide of the whole box
  * before the hit: there the box turns left or right for a tiny change of attitude, and a whole friction would follow that choice.
+ * A corner that already slides fast when the box arrives, as on a glancing hit or with a high spin, keeps instead the direction of
+ * that first slip: the friction may stop it along that line, but does not turn with it. SlipLine sets how fast.
  * Each part of the squeeze is solved implicitly for six speeds: into the face, along its two lines, and the spin.
  * A box that comes at an angle can touch with one corner, leave, then touch with the next one. The squeeze goes on between the two,
  * and its push fades with the time since the first touch: a corner that comes later counts less and less, never yes or no.
@@ -25,6 +27,7 @@ struct FPlanarSqueezeInput {
  double Friction=0;                  // coefficient along Up
  double Seconds=0;                   // half period of the spring of one corner
  double SlideFade=0;                 // across Up, half of the friction acts when the slide is this share of the speed into the face
+ double SlipLine=0;                  // half of the friction keeps the direction of a corner's slip before the hit, when that slip is this many times the speed into the face, 0: none
  double SpinLimit=0;                 // rad/s: the part above it fades with time SpinSeconds, 0: no limit
  double SpinSeconds=0;
 };
@@ -37,7 +40,7 @@ namespace Squeeze {
 constexpr double PartSeconds=1./2000.;
 constexpr double FullPushSeconds=.03,NoPushSeconds=.09; // after the first touch: the push is whole, then it fades to nothing
 constexpr int32 MaxParts=180;        // NoPushSeconds
-constexpr double SlowestHit=100.;    // cm/s: SlideFade never counts a slower hit than this
+constexpr double SlowestHit=100.;    // cm/s: SlideFade and SlipLine never count a slower hit than this
 constexpr double SlipSpeed=5.;       // cm/s: friction grows in proportion below about this slip, so it never flips
 /** Speed kept by a damped spring that can push but never pull. */
 inline double Kept(const double Z){
@@ -62,8 +65,8 @@ inline FPlanarSqueeze SolvePlanarSqueeze(const FPlanarSqueezeInput& In)
 {
  FPlanarSqueeze Out;
  const auto Finite=[](const double X){return FMath::IsFinite(X);};
- if(!Finite(In.InvMass)||!Finite(In.FaceOffset)||!Finite(In.Seconds)||!Finite(In.Friction)||!Finite(In.SlideFade)||!Finite(In.SpinLimit)||!Finite(In.SpinSeconds)||
-  In.InvMass<=0||In.Seconds<1e-3||In.Friction<0||In.SlideFade<0||In.SpinLimit<0||(In.SpinLimit>0&&In.SpinSeconds<=0)||
+ if(!Finite(In.InvMass)||!Finite(In.FaceOffset)||!Finite(In.Seconds)||!Finite(In.Friction)||!Finite(In.SlideFade)||!Finite(In.SlipLine)||!Finite(In.SpinLimit)||!Finite(In.SpinSeconds)||
+  In.InvMass<=0||In.Seconds<1e-3||In.Friction<0||In.SlideFade<0||In.SlipLine<0||In.SpinLimit<0||(In.SpinLimit>0&&In.SpinSeconds<=0)||
   !(In.Bounce>0&&In.Bounce<1)||!(In.FaceBounce>0&&In.FaceBounce<1)||
   In.V.ContainsNaN()||In.W.ContainsNaN()||In.N.ContainsNaN()||In.Up.ContainsNaN()||FMath::Abs(In.N.SizeSquared()-1.)>1e-9||
   FMath::Abs(In.Up.SizeSquared()-1.)>1e-9||FMath::Abs(FVector::DotProduct(In.N,In.Up))>1e-9)return Out;
@@ -79,6 +82,18 @@ inline FPlanarSqueeze SolvePlanarSqueeze(const FPlanarSqueezeInput& In)
  const FVector Into=-In.N,Across=FVector::CrossProduct(In.N,In.Up);
  // Share of the friction across Up: no slope at zero, so a slide that hardly exists changes nothing.
  const double Slide=FVector::DotProduct(In.V,Across),Half=In.SlideFade*FMath::Max(FVector::DotProduct(In.V,Into),Squeeze::SlowestHit);
+ // The slip of each corner before the hit: its direction, and the share of the friction that keeps it.
+ double LineUp[8],LineAcross[8],LineShare[8];
+ for(int32 I=0;I<8;++I)
+ {
+  const FVector U=In.V+FVector::CrossProduct(In.W,In.Corners[I]);
+  const double SlipUp=FVector::DotProduct(U,In.Up),SlipAcross=FVector::DotProduct(U,Across),Slip=FMath::Sqrt(SlipUp*SlipUp+SlipAcross*SlipAcross);
+  const double HalfSlip=In.SlipLine*FMath::Max(FVector::DotProduct(U,Into),Squeeze::SlowestHit);
+  LineUp[I]=Slip>1e-9?SlipUp/Slip:1.;LineAcross[I]=Slip>1e-9?SlipAcross/Slip:0.;
+  // Fourth power: a nearly frontal hit, whose corners slide at a third of its speed into the face, keeps less than one percent of it.
+  const double A=Slip*Slip*Slip*Slip,B=HalfSlip*HalfSlip*HalfSlip*HalfSlip;
+  LineShare[I]=B>0?A/(A+B):0.;
+ }
  const double AcrossShare=Half>0?Slide*Slide/(Slide*Slide+Half*Half):1.;
  const double Z1=Squeeze::Damping(In.Bounce),Z2=Squeeze::Damping(In.FaceBounce),Rate=UE_DOUBLE_PI/In.Seconds;
  constexpr double H=Squeeze::PartSeconds;
@@ -88,9 +103,9 @@ inline FPlanarSqueeze SolvePlanarSqueeze(const FPlanarSqueezeInput& In)
  for(int32 Part=0;Part<Squeeze::MaxParts;++Part)
  {
   const double Late=FMath::Clamp(((Part+.5)*H-Squeeze::FullPushSeconds)/(Squeeze::NoPushSeconds-Squeeze::FullPushSeconds),0.,1.),Push=1.-Late*Late*(3.-2.*Late);
-  struct FRow{double J[6],G[2][6],C,F0,F;};
+  struct FRow{double J[6],G[2][6],T[6],C,F0,F;int32 Corner;};
   FRow Rows[8];double Depth[8];int32 Count=0;double Total=0,Deepest=0;FVector Arms[8];
-  for(const FVector& Corner:In.Corners){const FVector R=Q.RotateVector(Corner);const double P=Moved+FVector::DotProduct(R,Into)+In.FaceOffset;if(P>0){Arms[Count]=R;Depth[Count++]=P;Total+=P;Deepest=FMath::Max(Deepest,P);}}
+  for(int32 Corner=0;Corner<8;++Corner){const FVector R=Q.RotateVector(In.Corners[Corner]);const double P=Moved+FVector::DotProduct(R,Into)+In.FaceOffset;if(P>0){Rows[Count].Corner=Corner;Arms[Count]=R;Depth[Count++]=P;Total+=P;Deepest=FMath::Max(Deepest,P);}}
   if(Count>0)
   {
    bTouched=true;Out.Seconds=(Part+1)*H;
@@ -104,6 +119,7 @@ inline FPlanarSqueeze SolvePlanarSqueeze(const FPlanarSqueezeInput& In)
     FRow& R=Rows[I];const FVector JW=FVector::CrossProduct(Arms[I],Into),L=Q.UnrotateVector(JW);
     const auto Line=[&](double Out6[6],const int32 Axis,const FVector& Turn){for(int32 K=0;K<3;++K){Out6[K]=K==Axis?1.:0.;Out6[3+K]=Turn[K];}};
     Line(R.J,0,JW);Line(R.G[0],1,FVector::CrossProduct(Arms[I],In.Up));Line(R.G[1],2,FVector::CrossProduct(Arms[I],Across));
+    for(int32 K=0;K<6;++K)R.T[K]=LineUp[R.Corner]*R.G[0][K]+LineAcross[R.Corner]*R.G[1][K];
     const double M=Push/(1.+FVector::DotProduct(L,FVector(InvI0.TransformVector(L))));
     R.C=M*(2.*Z*Rate+H*Rate*Rate);R.F0=M*Rate*Rate*Depth[I];R.F=FMath::Max(0.,R.F0+2.*M*Z*Rate*Dot6(R.J,U0));bActive[I]=true;
    }
@@ -118,9 +134,11 @@ inline FPlanarSqueeze SolvePlanarSqueeze(const FPlanarSqueezeInput& In)
     for(int32 I=0;I<Count;++I)if(bActive[I])
     {
      // Two coefficients: Friction along Up, AcrossShare times that across it. The push of friction stays within that ellipse.
-     const FRow& R=Rows[I];const double SlipUp=Dot6(R.G[0],U0),SlipAcross=AcrossShare*Dot6(R.G[1],U0);
-     const double Drag=In.Friction*R.F/FMath::Sqrt(SlipUp*SlipUp+SlipAcross*SlipAcross+Squeeze::SlipSpeed*Squeeze::SlipSpeed),DragAcross=Drag*AcrossShare*AcrossShare;
-     for(int32 K=0;K<6;++K){X[K]-=H*R.F0*R.J[K];for(int32 L=0;L<6;++L)A[K][L]+=H*(R.C*R.J[K]*R.J[L]+Drag*R.G[0][K]*R.G[0][L]+DragAcross*R.G[1][K]*R.G[1][L]);}
+     // The rest acts along the slip of this corner before the hit.
+     const FRow& R=Rows[I];const double SlipUp=Dot6(R.G[0],U0),SlipAcross=AcrossShare*Dot6(R.G[1],U0),SlipLine=Dot6(R.T,U0),OnLine=LineShare[R.Corner];
+     const double DragLine=OnLine*In.Friction*R.F/FMath::Sqrt(SlipLine*SlipLine+Squeeze::SlipSpeed*Squeeze::SlipSpeed);
+     const double Drag=(1.-OnLine)*In.Friction*R.F/FMath::Sqrt(SlipUp*SlipUp+SlipAcross*SlipAcross+Squeeze::SlipSpeed*Squeeze::SlipSpeed),DragAcross=Drag*AcrossShare*AcrossShare;
+     for(int32 K=0;K<6;++K){X[K]-=H*R.F0*R.J[K];for(int32 L=0;L<6;++L)A[K][L]+=H*(R.C*R.J[K]*R.J[L]+Drag*R.G[0][K]*R.G[0][L]+DragAcross*R.G[1][K]*R.G[1][L]+DragLine*R.T[K]*R.T[L]);}
     }
     if(!Squeeze::Solve6(A,X))return Out;
     bool bPulls=false;

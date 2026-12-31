@@ -6491,6 +6491,10 @@ static TAutoConsoleVariable<float> CVarIAmSpeedBoxWallSqueezeSlideFade(
     TEXT("p.IAmSpeed.Box.WallSqueezeSlideFade"), 0.4f,
     TEXT("During WallSqueeze, friction is whole up and down the wall. Sideways, half of it acts when the box slides at this share of its speed into the wall. Must match on every simulating peer."),
     ECVF_Default);
+static TAutoConsoleVariable<float> CVarIAmSpeedBoxWallSqueezeSlipLine(
+    TEXT("p.IAmSpeed.Box.WallSqueezeSlipLine"), 1.f,
+    TEXT("During WallSqueeze, a corner that already slides fast keeps the friction along that first slip, as on a glancing hit or with a high spin. Half of it does when the slip is this many times the speed into the wall. 0: friction always follows the slip of the moment. Must match on every simulating peer."),
+    ECVF_Default);
 
 void UBoxSubBody::MeasureFlatWall(const Speed::IStaticCollisionWorld& World, const FVector& OnFace, const FVector& N, const double MaxReach,
     double& OutToOpening, double& OutToRise) const
@@ -6603,6 +6607,7 @@ bool UBoxSubBody::TryResolveWallSqueeze(const float& Delta, const float& SimTime
     Input.Friction = GetStaticWorldContactFriction(World, N);
     Input.Seconds = FMath::Clamp(double(CVarIAmSpeedBoxWallSqueezeTime.GetValueOnAnyThread()), 0.004, 0.03);
     Input.SlideFade = FMath::Max(0., double(CVarIAmSpeedBoxWallSqueezeSlideFade.GetValueOnAnyThread()));
+    Input.SlipLine = FMath::Max(0., double(CVarIAmSpeedBoxWallSqueezeSlipLine.GetValueOnAnyThread()));
     Input.SpinLimit = FMath::Max(0., double(ParentComponent->GetPhysKeptAngularSpeed()));
     Input.SpinSeconds = 1. / 120.; // the limit acts once per step of 1/120 s: a property of the answer, not of the step in use
     const Speed::FPlanarSqueeze Answer = Speed::SolvePlanarSqueeze(Input);
