@@ -906,6 +906,7 @@ bool USWheelSubBody::RenewPushOnSphere()
     if (!RestsOnSphereItLetsThrough() || !ParentComponent || !PWheel || !PSuspension || !WheelComponent) return false;
     const SHitResult Contact = CurrentHit;
     const float Push = ComputePushAgainst(Contact, DisplacementBeforeForce, QuantizeSuspensionDisplacement(SpringDisplacement()));
+    // The length of a first push stays: it counts the time spent in the sphere before this step, at the velocity of that time.
     SuspensionForce = QuantizeSuspensionForce(Push * (PushOnSphere.IsSet() ? float(PushOnSphere->Steps) : 1.0f));
     return true;
 }
@@ -1191,7 +1192,8 @@ void USWheelSubBody::UpdateSuspension(const float& delta)
 			-0.999f, 0.0f);
 		const float CeilingFadeAlpha = FMath::GetMappedRangeValueClamped(
 			FVector2D(-1.0f, CeilingFadeStart), FVector2D(0.0f, 1.0f), Dot);
-		const float SuspensionScale = WheelComponent && WheelComponent->KeepsSuspensionForceOnCeiling()
+		// A sphere right above an overturned vehicle is no ceiling: the wheels that let it through push as they do on any side of it.
+		const float SuspensionScale = RestsOnSphereItLetsThrough() || (WheelComponent && WheelComponent->KeepsSuspensionForceOnCeiling())
 			? 1.0f : FMath::SmoothStep(0.0f, 1.0f, CeilingFadeAlpha);
 
         // apply suspension scale

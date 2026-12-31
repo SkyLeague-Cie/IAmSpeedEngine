@@ -446,6 +446,8 @@ protected:
 	/** Same for the wheels on a sphere they let through: their push of this step answers the new velocity, along the normal of the contact.
 	 *  Call before the tires are renewed. Does nothing when no such wheel pushed in this step. */
 	void RenewPushOffSpheres();
+	/** To call when the push of these wheels is taken back in the step that gave it, as by a jump: it then moves nothing. */
+	void ForgetPushOffSpheres() { PushOffSpheres.Reset(); }
 	/** Same, once the suspension and what the car adds to it are known: the tires read the speed that this support gives in the step. */
 	void RenewRocketSimGroundLateralFrictionAfterSupport(float Delta);
     void ApplyRocketSimGroundDriveAcceleration();

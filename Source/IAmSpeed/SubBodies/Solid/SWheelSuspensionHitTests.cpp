@@ -382,6 +382,29 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
             TestEqual(TEXT("As if the car had this velocity from the start"), PushAfter(-200.0f, Now, SpringBefore), PushAfter(Now, Now, SpringBefore));
         TestTrue(TEXT("Faster into the sphere, harder"), PushAfter(-200.0f, -480.0f, SpringBefore) > PushAfter(-200.0f, -60.0f, SpringBefore));
     }
+    // Counted by time, a first push keeps its length: it tells how long the wheel was in the sphere before this step.
+    const float Whole = PushAfter(-200.0f, -480.0f, -10.0f);
+    SuspensionSim.SetLastDisplacement(-10.0f);
+    Wheel->SetConsecutiveGroundFrames(1);
+    Movement->SetPhysCOMVelocity(FVector(0.0f, 0.0f, -200.0f));
+    Wheel->MeasurePushOnSphere(Delta);
+    const double FirstSteps = StepsAt(0.0);
+    Wheel->UpdateSuspension(Delta);
+    Movement->SetPhysCOMVelocity(FVector(0.0f, 0.0f, -480.0f));
+    TestTrue(TEXT("A first push is renewed too"), Wheel->RenewPushOnSphere() && FirstSteps > 1.05);
+    TestEqual(TEXT("With its length"), Wheel->GetSuspensionForce(), float(FirstSteps) * Whole, 1.0f); // forces are whole numbers
+    Wheel->ForgetPushOnSphere();
+    // Overturned, with the sphere right above: the wheel pushes as much as with the sphere right below. This is no ceiling.
+    const float Upright = PushAfter(-200.0f, -200.0f, -6.0f);
+    Movement->SetPhysRotation(FQuat(FVector::ForwardVector, UE_DOUBLE_PI));
+    Movement->SetPhysLocation(FVector::ZeroVector);
+    PoseAt(Passing, 8.0f);
+    const float Overturned = PushAfter(200.0f, 200.0f, -6.0f);
+    TestTrue(TEXT("Overturned, the wheel reaches the sphere"), Wheel->RestsOnSphereItLetsThrough());
+    TestTrue(TEXT("Upright, it pushes"), Upright > 50.0f);
+    TestEqual(TEXT("Overturned, as much"), Overturned, Upright, 1.0f);
+    Movement->SetPhysRotation(FQuat::Identity);
+    Movement->SetPhysLocation(FVector::ZeroVector);
     SuspensionSetup.CompressionDamping = Compression;
     SuspensionSim.SetLastDisplacement(0.0f);
     PoseAt(Passing, -40.0f);

@@ -181,7 +181,9 @@ bool FIAmSpeedStepArcsTest::RunTest(const FString& Parameters)
 	Car->RenewPushOffSpheres();
 	TestTrue(TEXT("only the former push is taken back"), Car->GetPhysAcceleration().Equals(Weight, 1.e-9) && Car->GetPhysAngularAcceleration().Equals(.5 * Turning, 1.e-12));
 	TestTrue(TEXT("and the step knows the new one"), Car->PushOffSpheres.IsSet() && Car->PushOffSpheres->Acceleration.IsZero() && Car->PushOffSpheres->SpinAcceleration.IsZero());
-	Car->PushOffSpheres.Reset();
+	Car->PushOffSpheres->Acceleration = OffSphere;
+	Car->ForgetPushOffSpheres();
+	TestFalse(TEXT("a push taken back in its own step moves nothing"), Car->BeginStepArcs(Step, true, true));
 	Car->RenewPushOffSpheres();
 	TestTrue(TEXT("without such a push nothing changes"), Car->GetPhysAcceleration().Equals(Weight, 1.e-9));
 	// At the speed limit, which refuses this push: the car moves by it in this step, but no further than at the velocity before the limit.
