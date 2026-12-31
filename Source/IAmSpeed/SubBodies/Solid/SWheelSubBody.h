@@ -132,6 +132,9 @@ public:
     // Time this wheel was in the sphere before its first push, or until now when it has not pushed yet, never more than one step.
     // The suspension only sees a sphere at the end of a step, so what it misses depends on when the sphere arrives.
     double MissedTimeInSphere(const USphereSubBody& Sphere, float Delta) const;
+    // Time a wheel has been in a sphere, from its depth in cm and the closing speed in cm/s. Continuous in both, never more than one step.
+    static double TimeSinceArrival(double Depth, double Closing, double Delta);
+    void ForgetPushedSphere();
     void SetOnGround(const bool& on_ground);
     void SetIsJumping(const uint8 NbFrames);
     uint8 IsJumping() const;
@@ -288,8 +291,9 @@ private:
     // Sphere this wheel pushes, and the time it was in it before the first push.
     TWeakObjectPtr<const USphereSubBody> PushedSphere;
     double MissedSphereTime = 0.0;
+    uint32 PushedSphereFrame = 0;
     void CountPushOnSphere(float Delta);
-    double TimeInSphere(const SHitResult& Reached, const USphereSubBody& Sphere) const;
+    double TimeInSphere(const SHitResult& Reached, const USphereSubBody& Sphere, float Delta) const;
     bool ProbeSuspensionOnSpheres(SHitResult& OutHit, float Delta, const USphereSubBody* Only = nullptr) const;
     bool RecallSphereAtImpact(SHitResult& OutHit) const;
 

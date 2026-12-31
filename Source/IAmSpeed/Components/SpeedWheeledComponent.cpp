@@ -3991,6 +3991,7 @@ void USpeedWheeledComponent::ResetWheelTransientStateForCurrentPose(
 			: W->SpringDisplacement();
 		W->SetLastDisplacement(CurrentDisplacement);
 		W->SetAngularVelocity(0.0f);
+		W->ForgetPushedSphere();
 		WheeledPhysicsState.SuspensionLastDisplacement[W->Idx()] = CurrentDisplacement;
 	}
 }

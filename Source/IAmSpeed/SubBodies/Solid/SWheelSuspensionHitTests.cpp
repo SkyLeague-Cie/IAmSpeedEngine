@@ -286,9 +286,19 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("A wheel that reaches the sphere pushes the car"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
     TestTrue(TEXT("Away from the sphere, where the wheel reaches it"), Push.Z > 0.0 && At.Equals(FVector(0.0f, 0.0f, -2.0f), 0.05f));
     TestFalse(TEXT("The wheel itself is unchanged"), Wheel->IsOnGround());
-    // How long it has been in the sphere, with no push yet: depth over closing speed, never more than one step.
-    const double Missed = Wheel->MissedTimeInSphere(*Passing, Delta);
-    TestTrue(TEXT("A wheel in the sphere has missed some time"), Missed > 0.0 && Missed <= Delta);
+    // How long it has been in the sphere, with no push yet: 10 cm deep at 500 cm/s is more than one step, at 2,000 cm/s it is 5 ms.
+    auto* OtherMovement = NewObject<USpeedWheeledComponent>(Other);
+    Passing->Initialize(OtherMovement);
+    TestEqual(TEXT("Never more than one step"), Wheel->MissedTimeInSphere(*Passing, Delta), double(Delta), 1.e-6);
+    Movement->SetPhysCOMVelocity(FVector(0.0f, 0.0f, -2000.0f));
+    TestEqual(TEXT("Depth over closing speed"), Wheel->MissedTimeInSphere(*Passing, Delta), 0.005, 1.e-5);
+    // Nothing jumps where the closing speed changes sign, nor where the wheel just touches.
+    const auto Since = [Delta](double Depth, double Closing) { return USWheelSubBody::TimeSinceArrival(Depth, Closing, Delta) / Delta; };
+    TestEqual(TEXT("Half a step"), Since(1.0, 240.0), 0.5, 1.e-5);
+    TestEqual(TEXT("Closing slowly"), Since(1.0, 0.01), 1.0, 1.e-9);
+    TestEqual(TEXT("Leaving slowly"), Since(1.0, -0.01), 1.0, 1.e-9);
+    TestTrue(TEXT("Just touching"), Since(0.001, 0.01) < 0.01 && Since(0.001, -0.01) < 0.01);
+    TestEqual(TEXT("Not in the sphere"), Since(0.0, 240.0), 0.0);
     Movement->bWheelsLetSpheresThrough = false;
     TestFalse(TEXT("A solid wheel does not"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At));
     Movement->bWheelsLetSpheresThrough = true;
