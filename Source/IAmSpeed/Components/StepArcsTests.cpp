@@ -196,6 +196,25 @@ bool FIAmSpeedStepArcsTest::RunTest(const FString& Parameters)
 	Car->PushOffSpheres->Acceleration = Weight;
 	TestFalse(TEXT("a sphere that presses a car on the floor does not move it"), Car->BeginStepArcs(Step, true, true));
 	Car->SetStaticCollisionWorldForFrame(nullptr);
+	// A support that all the forces of the car leave, while the sphere alone presses the car against it.
+	const FVector Arm = Impact.ContactPoint - FVector(0, 0, 20.01), Presses(0, 0, -300), Tips(0, 2, 0);
+	Previous = 0.;
+	for (double Lift = 0.; Lift <= 2400.; Lift += 10.)
+	{
+		Place(FVector(0, 0, 20.01), FVector(1500, 0, 0), FVector(0, 0, Lift), Tips);
+		Car->RegisterPhysicalConstraint(Impact);
+		Car->PushOffSpheres.Emplace();
+		Car->PushOffSpheres->Acceleration = Presses;
+		Car->PushOffSpheres->SpinAcceleration = Tips;
+		const bool bTakesPart = Car->BeginStepArcs(Step, true, true);
+		Car->ClearPhysicalConstraints();
+		const double AtSupport = (Car->GetPhysAcceleration() + FVector::CrossProduct(Car->GetPhysAngularAcceleration(), Arm)).Z;
+		TestTrue(TEXT("the first part never sends the car back to its support"), !bTakesPart || AtSupport >= -1.e-6);
+		const double Share = bTakesPart ? Car->VelocityArcs.Bulge.Size() / (Presses.Size() * Step) : 0.;
+		TestTrue(TEXT("a car that leaves it faster takes part a little more"), Share >= Previous - 1.e-9 && Share <= Previous + .01);
+		Previous = Share;
+	}
+	TestTrue(TEXT("and fully in the end"), FMath::IsNearlyEqual(Previous, 1., 1.e-6));
 	Car->EndStepArcs();
 	return !HasAnyErrors();
 }

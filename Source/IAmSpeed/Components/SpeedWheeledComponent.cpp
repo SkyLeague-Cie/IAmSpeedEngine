@@ -1302,28 +1302,36 @@ bool USpeedWheeledComponent::BeginStepArcs(const float StepSeconds, const bool b
 	PushOffSpheres.Reset();
 	if (IsFrozen() || IsPhysicsSleeping() || IsPrescribedMotion() || (bOnlyPushOffSpheres && !OffSpheres.IsSet())) return false;
 	const FVector Acceleration = GetPhysAcceleration(), SpinAcceleration = GetPhysAngularAcceleration();
+	// Without angular acceleration, a car on three wheels or more already turns at the rate of the end of the step.
+	const bool bTurns = bTurnToo && !(bOnlyPushOffSpheres && SpinAcceleration.IsZero());
 	// The support of a box that rests on something cancels one constant acceleration. Such a car takes part only as far as
 	// its forces take it off: not at all when they press it down, fully from the push of its own weight upward. The speed at which
 	// it leaves counts too for a face that lies there. After an impact it does not: a car that drags its nose on the floor under a
 	// strong turn bounces at each step, and would come back to the floor within the same step.
-	double Leaving = TNumericLimits<double>::Max();
+	double Leaving = TNumericLimits<double>::Max(), Most = 1.0;
 	bool bTouchesOnlySpheres = true;
 	ForEachStaticBoxSupport([&](const FVector& Point, const FVector& Normal, const bool bLies)
 	{
 		bTouchesOnlySpheres = false;
 		const FVector Arm = Point - GetPhysCOM();
 		const double Rising = !bLies ? 0.0 : FVector::DotProduct(GetPhysCOMVelocity() + FVector::CrossProduct(GetPhysAngularVelocity(), Arm), Normal);
-		Leaving = FMath::Min(Leaving, FMath::Max(0.0, Rising) / StepSeconds
-			+ FVector::DotProduct(Acceleration + FVector::CrossProduct(SpinAcceleration, Arm), Normal));
+		const double Off = FMath::Max(0.0, Rising) / StepSeconds
+			+ FVector::DotProduct(Acceleration + FVector::CrossProduct(SpinAcceleration, Arm), Normal);
+		Leaving = FMath::Min(Leaving, Off);
+		if (!bOnlyPushOffSpheres) return;
+		// Spheres alone may press the car against a support that all its forces together leave. The first part counts their push
+		// several times over, so it takes no more of it than what keeps the car from coming back to that support.
+		const FVector EarlyTurn = bTurns ? OffSpheres->SpinAcceleration : FVector::ZeroVector;
+		const double Pressing = -FVector::DotProduct(OffSpheres->Acceleration + FVector::CrossProduct(EarlyTurn, Arm), Normal);
+		if (Pressing > 0.0) Most = FMath::Min(Most, Speed::FStepArcs::FirstPart * FMath::Max(0.0, Off) / Pressing);
 	});
-	const double Share = FMath::Clamp(Leaving / FMath::Max(1.0, FMath::Abs(double(GravityZ))), 0.0, 1.0);
+	const double Share = FMath::Min(Most, FMath::Clamp(Leaving / FMath::Max(1.0, FMath::Abs(double(GravityZ))), 0.0, 1.0));
 	if (Share <= 0.0) return false;
 	const FVector Applied = Acceleration * StepSeconds;
 	VelocityArcs = bOnlyPushOffSpheres ? Speed::FStepArcs(Applied, (Share * StepSeconds) * OffSpheres->Acceleration, StepSeconds)
 		: Speed::FStepArcs::Advance(Applied + OverLimit, Applied, Share, StepSeconds);
 	SetPhysAcceleration(VelocityArcs.First);
-	// Without angular acceleration, a car on three wheels or more already turns at the rate of the end of the step.
-	if (!bTurnToo || (bOnlyPushOffSpheres && SpinAcceleration.IsZero())) return true;
+	if (!bTurns) return true;
 	const FVector SpinChange = SpinAcceleration * StepSeconds;
 	FVector EarlyChange = SpinChange;
 	if (bOnlyPushOffSpheres)
