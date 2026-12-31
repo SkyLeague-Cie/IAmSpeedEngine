@@ -398,4 +398,92 @@ bool FIAmSpeedPlanarSlidingReactionTest::RunTest(const FString& Parameters)
 	}
 	return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedPlanarFrictionAgainstSlipTest,
+	"IAmSpeed.PhysicalLaws.NormalResponse.FrictionAgainstSlip",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIAmSpeedPlanarFrictionAgainstSlipTest::RunTest(const FString& Parameters)
+{
+	// A long box that slides on a wall with one front corner: a push there also turns the box, so the
+	// push that would stop the corner leans away from the slip.
+	const FVector N(0, 0, 1), COM(0, 0, 40);
+	const FVector Corners[] = { FVector(60, 40, 0), FVector(60, -40, 0), FVector(-60, 40, 0), FVector(-60, -40, 0) };
+	FMatrix InvI = FMatrix::Identity;
+	InvI.M[0][0] = 1. / 900; InvI.M[1][1] = 1. / 1900; InvI.M[2][2] = 1. / 2300;
+	const double InvMass = 1, Friction = .3, Bounce = .3, Tiny = 1.e-9;
+	const auto Solve = [&](const int32 Count, const FVector& V, const FVector& W, const bool bAgainst)
+	{
+		return Speed::SolvePlanarCoulombImpulse(MakeArrayView(Corners, Count), N, COM, V, W, InvMass, InvI, Bounce, Friction, bAgainst);
+	};
+	const auto Slip = [&](const int32 Corner, const FVector& V, const FVector& W)
+	{
+		const FVector At = V + FVector::CrossProduct(W, Corners[Corner] - COM);
+		return At - FVector::DotProduct(At, N) * N;
+	};
+	const auto Lean = [](const FVector& Push, const FVector& Along)
+	{
+		return FVector::CrossProduct(Push, Along).Size() / (Push.Size() * Along.Size());
+	};
+
+	{
+		const FVector V(1700, -150, -120), W(.4, -.3, .5);
+		const auto Former = Solve(1, V, W, false), Now = Solve(1, V, W, true);
+		if (!TestTrue(TEXT("both rules answer a glancing hit"), Former.bSolved && Now.bSolved)) return false;
+		const FVector First = Slip(0, V, W);
+		TestTrue(TEXT("a fast corner keeps the direction of its first slip"), Lean(Now.TangentImpulses[0], First) < 1.e-3);
+		TestTrue(TEXT("and is pushed back, never on"), FVector::DotProduct(Now.TangentImpulses[0], First) < 0);
+		TestTrue(TEXT("the whole friction acts"), FMath::Abs(Now.TangentImpulses[0].Size() - Friction * Now.Impulses[0]) < 1.e-6 * Now.Impulses[0]);
+		TestTrue(TEXT("the former rule leans away from the slip"), Lean(Former.TangentImpulses[0], First) > .05);
+	}
+	{
+		// Slower than the hit: the push opposes what is left of the slip.
+		const FVector V(12, -9, -120), W = FVector::ZeroVector;
+		const auto R = Speed::SolvePlanarCoulombImpulse(MakeArrayView(Corners, 1), N, COM, V, W, InvMass, InvI, Bounce, .02, true);
+		if (!TestTrue(TEXT("a slow slip is answered"), R.bSolved)) return false;
+		const FVector Left = Slip(0, V + R.DeltaVelocity, W + R.DeltaAngularVelocity);
+		TestTrue(TEXT("a slow corner is pushed against the slip that is left"), Left.Size() > .1 &&
+			Lean(R.TangentImpulses[0], Left) < 1.e-3 && FVector::DotProduct(R.TangentImpulses[0], Left) < 0);
+	}
+	{
+		const FVector V(2, 1, -100), W = FVector::ZeroVector;
+		const auto Former = Speed::SolvePlanarCoulombImpulse(MakeArrayView(Corners, 1), N, COM, V, W, InvMass, InvI, 0, 5, false);
+		const auto Now = Speed::SolvePlanarCoulombImpulse(MakeArrayView(Corners, 1), N, COM, V, W, InvMass, InvI, 0, 5, true);
+		TestTrue(TEXT("a corner that friction can stop is stopped by both rules, with the same push"), Former.bSolved && Now.bSolved &&
+			(Former.TangentImpulses[0] - Now.TangentImpulses[0]).Size() < 1.e-7 * Former.TangentImpulses[0].Size());
+	}
+	const auto Energy = [&](const FVector& V, const FVector& W)
+	{
+		return V.SizeSquared() / InvMass + W.X * W.X / InvI.M[0][0] + W.Y * W.Y / InvI.M[1][1] + W.Z * W.Z / InvI.M[2][2];
+	};
+	bool bSolved = true, bWithinLimit = true, bNoEnergy = true;
+	int32 Answered = 0, FormerAnswered = 0;
+	double LargestJump = 0;
+	for (const int32 Count : { 1, 2, 4 })
+	for (const double Across : { -400., -30., 0., 30., 400. })
+	for (const double Hit : { -8., -120., -700. })
+	{
+		FVector Last = FVector::ZeroVector;
+		for (int32 Step = 0; Step <= 200; ++Step)
+		{
+			// The slide goes through every speed, from faster than the hit to nothing and back.
+			const FVector V(10. * (Step - 100), Across, Hit), W(.2, -.4, .3);
+			const auto R = Solve(Count, V, W, true);
+			bSolved &= R.bSolved || Count > 1;
+			Answered += R.bSolved ? 1 : 0;
+			FormerAnswered += Solve(Count, V, W, false).bSolved ? 1 : 0;
+			if (!R.bSolved) continue;
+			for (int32 I = 0; I < Count; ++I)
+				bWithinLimit &= R.TangentImpulses[I].Size() <= Friction * R.Impulses[I] * (1 + 1.e-6) + Tiny;
+			bNoEnergy &= Energy(V + R.DeltaVelocity, W + R.DeltaAngularVelocity) <= Energy(V, W) * (1 + 1.e-9);
+			if (Step > 0 && Count == 1) LargestJump = FMath::Max(LargestJump, (R.DeltaVelocity - Last).Size());
+			Last = R.DeltaVelocity;
+		}
+	}
+	TestTrue(TEXT("every slide of one corner is answered"), bSolved);
+	TestTrue(*FString::Printf(TEXT("the rule settles at least as often as the former one (%d, %d)"), Answered, FormerAnswered), Answered >= FormerAnswered);
+	TestTrue(TEXT("no corner takes more than its friction"), bWithinLimit);
+	TestTrue(TEXT("a contact never adds energy"), bNoEnergy);
+	TestTrue(*FString::Printf(TEXT("10 cm/s more slide never change one corner's answer by more than 12 cm/s (%.3f)"), LargestJump), LargestJump < 12);
+	return true;
+}
 #endif

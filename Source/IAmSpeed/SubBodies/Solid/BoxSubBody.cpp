@@ -194,6 +194,12 @@ static TAutoConsoleVariable<float> CVarIAmSpeedBoxImpactPushAheadFull(
     TEXT("Closing speed of the impact, in cm/s, from which ImpactPushAhead counts in full. Not above ImpactPushAheadFromSpeed (default): it counts at every speed. Must match on every simulating peer."),
     ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedBoxFrictionAgainstSlip(
+    TEXT("p.IAmSpeed.Box.FrictionAgainstSlip"), 0,
+    TEXT("1: on a flat face, the friction of a corner that slides fast acts along the slip it had before the contact; a slower corner opposes the slip that is left. ")
+    TEXT("0 (default): the push that would stop the corner, cut to its limit, which leans away from the slip. Must match on every simulating peer."),
+    ECVF_Default);
+static bool FrictionAgainstSlip() { return CVarIAmSpeedBoxFrictionAgainstSlip.GetValueOnAnyThread() != 0; }
 static TAutoConsoleVariable<int32> CVarIAmSpeedBoxFloorFrictionOnImpact(
     TEXT("p.IAmSpeed.Box.FloorFrictionOnImpact"), 0,
     TEXT("1: a box whose floor friction waits for a lasting contact also has it on the first contact with a flat floor. ")
@@ -4580,7 +4586,7 @@ void UBoxSubBody::ResolveDirectGroundSupport(const float& Dt, const SHitResult& 
                     MakeArrayView(SinglePoint, 1), N, COM,
                     ParentComponent->GetPhysCOMVelocity(),
                     ParentComponent->GetPhysAngularVelocity(),
-                    double(InvMass), InvI, double(Rest), double(mu));
+                    double(InvMass), InvI, double(Rest), double(mu), FrictionAgainstSlip());
                 if (Coupled.bSolved)
                 {
                     // Use the returned contact impulses themselves, rather
@@ -6086,7 +6092,7 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
         FVector ActualPoints[4];int32 ActualCount=0;
         for(int32 I=0;I<Count;++I)if(ContactGaps2996[I]==0)ActualPoints[ActualCount++]=Points[I];
         if(ActualCount>0 && ActualCount<Count){
-            const auto Actual=Speed::SolvePlanarCoulombImpulse(MakeArrayView(ActualPoints,ActualCount),N,State.Location,State.Velocity,State.AngularVelocity,InvMass,InvI,ImpactRestitution,GetStaticWorldContactFriction(World,N));
+            const auto Actual=Speed::SolvePlanarCoulombImpulse(MakeArrayView(ActualPoints,ActualCount),N,State.Location,State.Velocity,State.AngularVelocity,InvMass,InvI,ImpactRestitution,GetStaticWorldContactFriction(World,N),FrictionAgainstSlip());
             if(Actual.bSolved && (State.Velocity+Actual.DeltaVelocity).SizeSquared()<=FMath::Square(double(ParentComponent->GetPhysMaxSpeed())) && (State.AngularVelocity+Actual.DeltaAngularVelocity).SizeSquared()<=FMath::Square(double(ParentComponent->GetPhysMaxAngularSpeed()))){
                 Count=ActualCount;for(int32 I=0;I<Count;++I){Points[I]=ActualPoints[I];ContactGaps2996[I]=0;}ResponseTime2996=0;
             }
@@ -6180,7 +6186,7 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
             if (!bRestedTogether)
             {
                 Bounded2996 = Speed::SolveBoundedPlanarContact(MakeArrayView(RestPoints, RestCount), MakeArrayView(RestGaps, RestCount), N,
-                    State.Location, PushedVelocity, PushedSpin, InvMass, InvI, 0, Friction, MaxSpeed, MaxSpin, RestOfStep, true);
+                    State.Location, PushedVelocity, PushedSpin, InvMass, InvI, 0, Friction, MaxSpeed, MaxSpin, RestOfStep, true, {}, 0, FrictionAgainstSlip());
                 bRestedTogether = Bounded2996.Contact.bSolved;
             }
         }
@@ -6200,7 +6206,7 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
     if(bRestedTogether){
     }else if(Coupled2996){
         Bounded2996=Speed::SolveBoundedPlanarContact(MakeArrayView(Points,Count),MakeArrayView(ContactGaps2996,Count),N,State.Location,State.Velocity,State.AngularVelocity,InvMass,InvI,ImpactRestitution,GetStaticWorldContactFriction(World,N),ParentComponent->GetPhysMaxSpeed(),ParentComponent->GetPhysMaxAngularSpeed(),ResponseTime2996,false,
-            bCornersTogether ? MakeArrayView(CornerTargets,Count) : TConstArrayView<double>());
+            bCornersTogether ? MakeArrayView(CornerTargets,Count) : TConstArrayView<double>(), 0, FrictionAgainstSlip());
         Response=Bounded2996.Contact;
         FVector VelocityAhead, SpinAhead;
         double ImpactClosing = 0; // of the corners that touch now
@@ -6220,7 +6226,7 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
             constexpr double NoLimit = 1e9; // the owner limits its own speeds afterwards
             const auto Ahead = Speed::SolveBoundedPlanarContact(MakeArrayView(Points, Count), MakeArrayView(ContactGaps2996, Count), N,
                 State.Location, VelocityAhead, SpinAhead, InvMass, InvI, ImpactRestitution, GetStaticWorldContactFriction(World, N),
-                NoLimit, NoLimit, ResponseTime2996, false, MakeArrayView(TargetsAhead, Count));
+                NoLimit, NoLimit, ResponseTime2996, false, MakeArrayView(TargetsAhead, Count), 0, FrictionAgainstSlip());
             if (Ahead.Contact.bSolved)
             {
                 NeedlessPush += Response.DeltaVelocity - Ahead.Contact.DeltaVelocity;
@@ -6229,7 +6235,7 @@ bool UBoxSubBody::TryResolveExactPlanarImpact(bool bNotifyImpact)
         }
         if(!Response.bSolved)UE_LOG(BoxSubBodyLog,Warning,TEXT("[CoupledContact2996Rejected] frame=%u count=%d responseTime=%.17g"),ParentComponent->NumFrame(),Count,ResponseTime2996);
     }else{
-        Response=Speed::SolvePlanarCoulombImpulse(MakeArrayView(Points,Count),N,State.Location,State.Velocity,State.AngularVelocity,InvMass,InvI,ImpactRestitution,GetStaticWorldContactFriction(World,N));
+        Response=Speed::SolvePlanarCoulombImpulse(MakeArrayView(Points,Count),N,State.Location,State.Velocity,State.AngularVelocity,InvMass,InvI,ImpactRestitution,GetStaticWorldContactFriction(World,N),FrictionAgainstSlip());
     }
 #if !UE_BUILD_SHIPPING
     if (CVarIAmSpeedAutoRecoverContactDebug.GetValueOnAnyThread() != 0)
@@ -6393,7 +6399,7 @@ bool UBoxSubBody::SolveCurvedContact(const FVector& Touch, const FVector& N, con
     const auto Answer = Speed::SolveBoundedPlanarContact(MakeArrayView(Points, Count), MakeArrayView(Gaps, Count), N,
         State.Location, State.Velocity, State.AngularVelocity, 1. / ParentComponent->GetPhysMass(), RotateLocalInverseInertia(BoxQ),
         Bounce, GetStaticWorldContactFriction(World, N), NoLimit, NoLimit, Horizon, false, MakeArrayView(Targets, Count),
-        FMath::Max(0., double(CVarIAmSpeedBoxCurveAnswerTolerance.GetValueOnAnyThread())));
+        FMath::Max(0., double(CVarIAmSpeedBoxCurveAnswerTolerance.GetValueOnAnyThread())), FrictionAgainstSlip());
 #if !UE_BUILD_SHIPPING
     if (CVarIAmSpeedAutoRecoverContactDebug.GetValueOnAnyThread() != 0)
         UE_LOG(BoxSubBodyLog, Display, TEXT("[CurvedImpact] kind=%s p=%s com=%s q=%s corner=%d frame=%u solved=%d count=%d nearest=%.9g closing=%.9g bounce=%.9g toi=%.9g n=%s v=%s w=%s dv=%s dw=%s"),

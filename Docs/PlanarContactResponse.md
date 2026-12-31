@@ -106,3 +106,13 @@ without modifying assertions. Its recorded error count, not process exit alone,
 decides success. Editor startup failure Box3026 and harness compilation failure
 Box3028 remain preserved. This is focused private native validation, not full CI
 or a common publication.
+
+## Direction of friction
+
+The iteration cuts the push that would stop a corner to its Coulomb limit. That push leans away from the slip,
+because a push at a corner also turns the box. With `p.IAmSpeed.Box.FrictionAgainstSlip=1` (default 0), a corner
+that already slides faster than it hits keeps the direction of the slip it had before the contact, and a slower
+one opposes the slip that is left. The two shares change with the fourth power of the slip, so neighbouring hits
+stay close. The amount of friction does not change. Each corner is solved exactly, see `PlanarFriction.h`; test
+`IAmSpeed.PhysicalLaws.NormalResponse.FrictionAgainstSlip`. The sticking support that works on accelerations is
+not concerned.

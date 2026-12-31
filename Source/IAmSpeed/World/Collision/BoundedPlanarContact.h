@@ -1,5 +1,6 @@
 #pragma once
 #include "PlanarContactImpulse.h"
+#include "PlanarFriction.h"
 
 namespace Speed {
 /** Static planar contact with accumulated Coulomb impulses AND speed-limit
@@ -16,6 +17,7 @@ namespace Speed {
  * AcceptedError (cm/s, 0: none): with two corners almost at the same distance the
  * iteration settles very slowly. The last turn is then a valid answer if it changed
  * the speeds, and misses the contact conditions, by no more than this.
+ * bFrictionAgainstSlip: as in SolvePlanarCoulombImpulse.
  */
 struct FBoundedPlanarContact {
  FPlanarNormalImpulse Contact;
@@ -46,7 +48,7 @@ inline FBoundedPlanarContact SolveBoundedPlanarContact(
  TConstArrayView<FVector> Points,TConstArrayView<double> Gaps,const FVector& N,
  const FVector& COM,const FVector& V0,const FVector& W0,double InvMass,
  const FMatrix& InvI,double Restitution,double Friction,double LinearCap,double AngularCap,
- double ComplianceSeconds,bool bSignedGaps=false,TConstArrayView<double> PointTargets={},double AcceptedError=0)
+ double ComplianceSeconds,bool bSignedGaps=false,TConstArrayView<double> PointTargets={},double AcceptedError=0,bool bFrictionAgainstSlip=false)
 {
  FBoundedPlanarContact Out;const int Count=Points.Num();
  if(Count<1||Count>4||Gaps.Num()!=Count||!FMath::IsFinite(InvMass)||!FMath::IsFinite(LinearCap)||!FMath::IsFinite(AngularCap)||!FMath::IsFinite(ComplianceSeconds)||!FMath::IsFinite(Restitution)||!FMath::IsFinite(Friction)||InvMass<=0||LinearCap<=0||AngularCap<=0||ComplianceSeconds<0||Restitution<0||Restitution>1||Friction<0||V0.ContainsNaN()||W0.ContainsNaN()||N.ContainsNaN()||COM.ContainsNaN()||FMath::Abs(N.SizeSquared()-1)>1e-10)return Out;
@@ -70,7 +72,7 @@ inline FBoundedPlanarContact SolveBoundedPlanarContact(
    FVector ExactPoints[4];int Map[4],Num=0;
    for(int I=0;I<Count;++I)if(Pass==0 || Gaps[I]<=0){Map[Num]=I;ExactPoints[Num++]=Points[I];}
    if(Num==0)continue;
-   const auto Exact=SolvePlanarCoulombImpulse(MakeArrayView(ExactPoints,Num),N,COM,V0,W0,InvMass,InvI,Restitution,Friction);
+   const auto Exact=SolvePlanarCoulombImpulse(MakeArrayView(ExactPoints,Num),N,COM,V0,W0,InvMass,InvI,Restitution,Friction,bFrictionAgainstSlip);
    if(!Exact.bSolved)continue;
    const FVector EV=V0+Exact.DeltaVelocity,EW=W0+Exact.DeltaAngularVelocity;
    if(EV.SizeSquared()>LinearCap*LinearCap || EW.SizeSquared()>AngularCap*AngularCap)continue;
@@ -89,9 +91,11 @@ inline FBoundedPlanarContact SolveBoundedPlanarContact(
  FVector V=V0,W=W0,CapV=FVector::ZeroVector,CapW=FVector::ZeroVector;
  const double Tol=2e-11*FMath::Max(1.,V0.Size()+W0.Size()*R[0].Size());
  constexpr int Turns=512;
+ PlanarFriction::FPoint Rubbing[4];
+ if(bFrictionAgainstSlip)for(int I=0;I<Count;++I){const FVector Slip=V0+FVector::CrossProduct(W0,R[I]);Rubbing[I].Begin(K00[I],K01[I],K11[I],FVector::DotProduct(Slip,U),FVector::DotProduct(Slip,T),-FVector::DotProduct(Slip,N));}
  for(int Iter=0;Iter<Turns;++Iter){const FVector OldV=V,OldW=W;
   for(int I=0;I<Count;++I){double VN=FVector::DotProduct(V+FVector::CrossProduct(W,R[I]),N);double Next=FMath::Max(0.,FMath::Max(JN[I]+(Target[I]-VN-CFM[I]*JN[I])/(KN[I]+CFM[I]),JN[I]+(Floor[I]-VN)/KN[I]));double D=Next-JN[I];JN[I]=Next;V+=N*(InvMass*D);W+=AN[I]*D;}
-  for(int I=0;I<Count;++I){FVector VP=V+FVector::CrossProduct(W,R[I]);double A=FVector::DotProduct(VP,U),B=FVector::DotProduct(VP,T);FVector Next=JT[I]-U*((K11[I]*A-K01[I]*B)/Det[I])-T*((K00[I]*B-K01[I]*A)/Det[I]);double Max=Friction*JN[I],Size=Next.Size();if(Size>Max)Next*=Max/Size;FVector D=Next-JT[I];JT[I]=Next;V+=D*InvMass;W+=InvI.TransformVector(FVector::CrossProduct(R[I],D));}
+  for(int I=0;I<Count;++I){FVector VP=V+FVector::CrossProduct(W,R[I]);double A=FVector::DotProduct(VP,U),B=FVector::DotProduct(VP,T);FVector Next=JT[I]-U*((K11[I]*A-K01[I]*B)/Det[I])-T*((K00[I]*B-K01[I]*A)/Det[I]);double Max=Friction*JN[I];if(bFrictionAgainstSlip){double DU,DT;Rubbing[I].Turn(A,B,Max,DU,DT);Next=Rubbing[I].PushU()*U+Rubbing[I].PushT()*T;}else{const double Size=Next.Size();if(Size>Max)Next*=Max/Size;}FVector D=Next-JT[I];JT[I]=Next;V+=D*InvMass;W+=InvI.TransformVector(FVector::CrossProduct(R[I],D));}
   const FVector FreeV=V-CapV;V=FreeV.GetClampedToMaxSize(LinearCap);CapV=V-FreeV;
   const FVector FreeW=W-CapW;if(!BoundedContact::ProjectAngular(FreeW,InvI,AngularCap,W))return Out;CapW=W-FreeW;
   const double Change=FMath::Max((V-OldV).Size(),(W-OldW).Size()*FMath::Max(1.,R[0].Size()));

@@ -1,4 +1,5 @@
 #include "PlanarContactImpulse.h"
+#include "PlanarFriction.h"
 #include <cfloat>
 
 namespace Speed
@@ -279,7 +280,7 @@ FPlanarNormalImpulse SolvePlanarSlidingReaction(
 FPlanarNormalImpulse SolvePlanarCoulombImpulse(
 	TConstArrayView<FVector> Points, const FVector& Normal,
 	const FVector& COM, const FVector& Velocity, const FVector& AngularVelocity,
-	double InverseMass, const FMatrix& WorldInverseInertia, double Restitution, double Friction)
+	double InverseMass, const FMatrix& WorldInverseInertia, double Restitution, double Friction, bool bFrictionAgainstSlip)
 {
 	FPlanarNormalImpulse Result;
 	const int32 Count = Points.Num();
@@ -331,6 +332,7 @@ FPlanarNormalImpulse SolvePlanarCoulombImpulse(
 	Normal.FindBestAxisVectors(U, V);
 	FVector R[4], TangentImpulses[4] = {};
 	double K00[4], K01[4], K11[4], Determinant[4], BounceBias[4];
+	PlanarFriction::FPoint Rubbing[4];
 	for (int32 I = 0; I < Count; ++I)
 	{
 		R[I] = Points[I] - COM;
@@ -340,6 +342,11 @@ FPlanarNormalImpulse SolvePlanarCoulombImpulse(
 		K11[I] = InverseMass + FVector::DotProduct(RV, WorldInverseInertia.TransformVector(RV));
 		Determinant[I] = K00[I] * K11[I] - K01[I] * K01[I];
 		if (Determinant[I] <= 0 || !FMath::IsFinite(Determinant[I])) return Result;
+		if (bFrictionAgainstSlip)
+		{
+			const FVector Slip = Velocity + FVector::CrossProduct(AngularVelocity, R[I]);
+			Rubbing[I].Begin(K00[I], K01[I], K11[I], FVector::DotProduct(Slip, U), FVector::DotProduct(Slip, V), -FVector::DotProduct(Slip, Normal));
+		}
 		BounceBias[I] = Restitution * FMath::Min(0.0,
 			FVector::DotProduct(Velocity + FVector::CrossProduct(AngularVelocity, R[I]), Normal));
 	}
@@ -368,8 +375,17 @@ FPlanarNormalImpulse SolvePlanarCoulombImpulse(
 				U * ((K11[I] * VU - K01[I] * VV) / Determinant[I]) -
 				V * ((K00[I] * VV - K01[I] * VU) / Determinant[I]);
 			const double Limit = Friction * Result.Impulses[I];
-			const double Magnitude = NewImpulse.Size();
-			if (Magnitude > Limit) NewImpulse *= Limit / Magnitude;
+			if (bFrictionAgainstSlip)
+			{
+				double ChangeU, ChangeV;
+				Rubbing[I].Turn(VU, VV, Limit, ChangeU, ChangeV);
+				NewImpulse = Rubbing[I].PushU() * U + Rubbing[I].PushT() * V;
+			}
+			else
+			{
+				const double Magnitude = NewImpulse.Size();
+				if (Magnitude > Limit) NewImpulse *= Limit / Magnitude;
+			}
 			const FVector Change = NewImpulse - TangentImpulses[I];
 			TangentImpulses[I] = NewImpulse;
 			Linear += Change * InverseMass;
