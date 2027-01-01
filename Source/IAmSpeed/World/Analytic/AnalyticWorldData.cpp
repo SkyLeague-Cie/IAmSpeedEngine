@@ -22396,6 +22396,8 @@ uint64 FAnalyticWorldData::StableHash() const
 		HashValue(Hash, Plane.bQueryCollisionEnabled);
 		HashValue(Hash, Plane.bRequiresCompactOptIn);
 		HashValue(Hash, Plane.bAuthorityEligible);
+		// Hash the marker only when present: every older world keeps its hash.
+		if (Plane.bSolidFace) HashValue(Hash, StableStringId(TEXT("SolidFace")));
 	}
 	const int32 ExtrudedPatchCount = ExtrudedQuinticPatches.Num();
 	HashValue(Hash, ExtrudedPatchCount);

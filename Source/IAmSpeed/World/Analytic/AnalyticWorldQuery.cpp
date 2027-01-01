@@ -2051,6 +2051,106 @@ bool FWorldQueryService::TrySweepRoundPlane(
 	return true;
 }
 
+bool FWorldQueryService::TrySweepSolidFaceBorder(const FWorldQuery& Query,
+	const FBoundedPlane& Plane, const int32 EdgeIndex, FWorldHit& OutHit)
+{
+	if (Query.Shape != EQueryShape::Sphere || !(Query.Radius > 0.0)) return false;
+	const auto Corner = [&Plane](const int32 Index)
+	{
+		const FVector2d Local = !Plane.DomainVertices.IsEmpty() ? Plane.DomainVertices[Index] :
+			FVector2d((Index == 0 || Index == 3) ? -Plane.HalfExtents.X : Plane.HalfExtents.X,
+				Index < 2 ? -Plane.HalfExtents.Y : Plane.HalfExtents.Y);
+		return Plane.Origin + Local.X * Plane.AxisU + Local.Y * Plane.AxisV;
+	};
+	const int32 Count = Plane.DomainVertices.IsEmpty() ? 4 : Plane.DomainVertices.Num();
+	const FVector3d A = Corner(EdgeIndex), B = Corner((EdgeIndex + 1) % Count);
+	const double Length = (B - A).Length();
+	if (Length <= UE_DOUBLE_SMALL_NUMBER) return false;
+	const FVector3d Along = (B - A) / Length;
+	const FVector3d Motion = Query.End - Query.Start;
+	const double Radius = Query.Radius;
+	const auto ClosestPoint = [&](const FVector3d& Center)
+	{
+		return A + FMath::Clamp(FVector3d::DotProduct(Center - A, Along), 0.0, Length) * Along;
+	};
+
+	double Time = 0.0;
+	const double StartDistance = (Query.Start - ClosestPoint(Query.Start)).Length();
+	if (StartDistance > Radius)
+	{
+		// First time the centre reaches distance Radius from the segment: either
+		// from its side, between both ends, or from one of its two ends.
+		double First = 2.0;
+		const auto Reach = [&](const FVector3d& From, const FVector3d& Step, const bool bSide)
+		{
+			const double Closing = -FVector3d::DotProduct(From, Step);
+			const double StepSquared = Step.SquaredLength();
+			if (Closing <= 0.0 || StepSquared <= 0.0) return;
+			const double Gap = From.Length();
+			const double Excess = (Gap - Radius) * (Gap + Radius);
+			const double Discriminant = Closing * Closing - StepSquared * Excess;
+			if (Excess < 0.0 || Discriminant < 0.0) return;
+			const double Candidate = Excess / (Closing + FMath::Sqrt(Discriminant));
+			if (!(Candidate <= 1.0) || Candidate >= First) return;
+			if (bSide)
+			{
+				const double Position = FVector3d::DotProduct(
+					Query.Start + Candidate * Motion - A, Along);
+				if (Position < 0.0 || Position > Length) return;
+			}
+			First = Candidate;
+		};
+		const FVector3d FromA = Query.Start - A;
+		Reach(FromA - FVector3d::DotProduct(FromA, Along) * Along,
+			Motion - FVector3d::DotProduct(Motion, Along) * Along, true);
+		Reach(FromA, Motion, false);
+		Reach(Query.Start - B, Motion, false);
+		if (First > 1.0) return false;
+		Time = First;
+	}
+
+	const FVector3d Center = FMath::Lerp(Query.Start, Query.End, Time);
+	const FVector3d Point = ClosestPoint(Center);
+	const double Distance = (Center - Point).Length();
+	if (Distance <= UE_DOUBLE_SMALL_NUMBER) return false;
+	const FVector3d Normal = (Center - Point) / Distance;
+	// A centre behind this face is either inside the solid or on the side of a
+	// neighbouring face, whose own copy of the edge answers for it.
+	if (FVector3d::DotProduct(Normal, Plane.Normal) < 0.0) return false;
+
+	double Depth = Time == 0.0 ? FMath::Max(0.0, Radius - Distance) : 0.0;
+	FVector3d QueryPoint = Center - Radius * Normal;
+	if (Depth > 0.0 && Depth <= FMath::Max(0.0, Query.InitialOverlapTolerance))
+	{
+		// Same rule as the other round contacts: a thin initial overlap blocks
+		// only a sphere that still moves towards the surface.
+		if (-FVector3d::DotProduct(Motion, Normal) <= Query.DomainTolerance) return false;
+		Depth = 0.0;
+		QueryPoint = Point;
+	}
+
+	OutHit = FWorldHit();
+	OutHit.bHit = true;
+	OutHit.bStartPenetrating = Depth > 0.0;
+	OutHit.PenetrationDepth = Depth;
+	OutHit.Time = Time;
+	OutHit.Location = Center;
+	OutHit.Point = Point;
+	OutHit.QueryPoint = QueryPoint;
+	OutHit.Normal = Normal;
+	OutHit.bSurfaceNormalMayVary = true;
+	OutHit.QueryFeatureKind = EContactFeatureKind::Vertex;
+	const double Position = FVector3d::DotProduct(Point - A, Along);
+	OutHit.SurfaceFeatureKind = Position > 0.0 && Position < Length ?
+		EContactFeatureKind::Edge : EContactFeatureKind::Vertex;
+	OutHit.SourceId = Plane.SourceId;
+	OutHit.SurfaceId = Plane.SurfaceId;
+	OutHit.FeatureId = Plane.FeatureId;
+	OutHit.PrimitiveId = Plane.PrimitiveId;
+	OutHit.MaterialId = Plane.MaterialId;
+	return true;
+}
+
 double FWorldQueryService::DistanceToCoplanarSemanticUnionBoundary(
 	const FAnalyticWorldData& UnionWorld, const FWorldQuery& Query,
 	const FBoundedPlane& SeedPlane, const FVector3d& Point)
@@ -4759,6 +4859,7 @@ bool FWorldQueryService::IsSameQuery(
 		A.bAllowEstablishedFaceContactAtBoundary ==
 			B.bAllowEstablishedFaceContactAtBoundary &&
 		A.bUseFiniteContactDomain == B.bUseFiniteContactDomain &&
+		A.bSolidEdges == B.bSolidEdges &&
 		A.bObjectQuery == B.bObjectQuery &&
 		A.bApplyCollisionFilter == B.bApplyCollisionFilter &&
 		A.bAuthorityOnly == B.bAuthorityOnly &&
@@ -5062,6 +5163,59 @@ FWorldHit FWorldQueryService::SweepDetailed(
 			continue;
 		}
 		ConsiderProviderHit(Candidate);
+	}
+	if (Query.bSolidEdges && Query.Shape == EQueryShape::Sphere)
+	{
+		// A restriction to one source or surface must not hide the face that
+		// really carries the sphere beside the restricted one.
+		FWorldQuery AnyFaceQuery = Query;
+		AnyFaceQuery.RequiredSourceId = AnyFaceQuery.RequiredSurfaceId = 0;
+		const auto& Nearby = PlaneProviderIndex->FindCandidates(QueryBounds, PlaneScratch);
+		const auto CanCollide = [&](const FBoundedPlane& Plane, const FWorldQuery& Filter)
+		{
+			return !Plane.bRequiresCompactOptIn &&
+				(!Query.bAuthorityOnly || Plane.bAuthorityEligible) &&
+				(!Query.bExcludeAuthorityEligible || !Plane.bAuthorityEligible) &&
+				PlanePassesFilter(Filter, Plane);
+		};
+		// An edge is not touched when it lies on or behind a face that is nearer to
+		// the centre. This one test removes the joints between flush solids, which
+		// must stay as smooth as a single face, the hollow edges, and the overlap of
+		// a resting sphere. A floor does not hide an upright edge: that edge stands
+		// in front of it, not behind.
+		constexpr double FlushToleranceCm = 0.1;
+		const auto IsFaceNearer = [&](const FWorldHit& Edge)
+		{
+			const double EdgeDistance = (Edge.Location - Edge.Point).Length();
+			for (const int32 Index : Nearby)
+			{
+				const FBoundedPlane& Face = World.Planes[Index];
+				if (!CanCollide(Face, AnyFaceQuery)) continue;
+				const double Distance = Face.SignedDistance(Edge.Location);
+				if (Distance < 0.0 || Distance > EdgeDistance + 1.0e-9 ||
+					Face.SignedDistance(Edge.Point) > FlushToleranceCm ||
+					!Face.ContainsProjectedPoint(Edge.Location - Distance * Face.Normal,
+						Query.DomainTolerance)) continue;
+				// The edges of a solid face are tested too, so it always answers.
+				// Any other face must really be hit before it replaces an edge.
+				FWorldHit Unused;
+				if (Face.bSolidFace || TrySweepRoundPlane(AnyFaceQuery, Face, Unused, &World)) return true;
+			}
+			return false;
+		};
+		for (const int32 PlaneIndex : Nearby)
+		{
+			const FBoundedPlane& Plane = World.Planes[PlaneIndex];
+			if (!Plane.bSolidFace || !CanCollide(Plane, Query) ||
+				(Plane.Bounds.IsValid && !Plane.Bounds.Intersect(QueryBounds))) continue;
+			const int32 EdgeCount = Plane.DomainVertices.IsEmpty() ? 4 : Plane.DomainVertices.Num();
+			for (int32 Edge = 0; Edge < EdgeCount; ++Edge)
+			{
+				FWorldHit Candidate;
+				if (TrySweepSolidFaceBorder(Query, Plane, Edge, Candidate) && !IsFaceNearer(Candidate))
+					ConsiderProviderHit(Candidate);
+			}
+		}
 	}
 #if !UE_BUILD_SHIPPING
 	const double PlaneSeconds = bPhaseTimingEnabled

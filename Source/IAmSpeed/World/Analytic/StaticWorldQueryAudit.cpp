@@ -960,7 +960,8 @@ bool FStaticWorldQueryAudit::TryCompactAuthoritySingle(
 	const uint64 RequiredCanonicalGroupId,
 	const FVector& ReferenceNormal,
 	const float MinimumReferenceNormalDot,
-	const bool bAllowEstablishedFaceContactAtBoundary,const FTorusSweepTrajectory* TorusTrajectory)
+	const bool bAllowEstablishedFaceContactAtBoundary,const FTorusSweepTrajectory* TorusTrajectory,
+	const bool bSolidEdges)
 {
 	const double AuthorityStartSeconds = FPlatformTime::Seconds();
 	ON_SCOPE_EXIT
@@ -1006,6 +1007,7 @@ bool FStaticWorldQueryAudit::TryCompactAuthoritySingle(
 	Query.bAllowEstablishedFaceContactAtBoundary =
 		bAllowEstablishedFaceContactAtBoundary;
     Query.bExcludeTori=TorusTrajectory!=nullptr;
+	Query.bSolidEdges = bSolidEdges && bStrict;
 	Query.bAuthorityOnly = true;
 	Query.bIncludeCompactPatches = true;
 	// Hybrid retains the certified indexed-face safety net.  Strict authority
@@ -1098,7 +1100,8 @@ bool FStaticWorldQueryAudit::TryCompactAuthorityMulti(
 	const FCollisionShape& Shape, const uint64 ObjectTypes,
 	TArray<FHitResult>& OutHits,
 	FWorldHit* OutAnalyticHit,
-	const PreparedExecution::FNativeSphereProjectionScope* Projection)
+	const PreparedExecution::FNativeSphereProjectionScope* Projection,
+	const bool bSolidEdges)
 {
 	if (OutAnalyticHit)
 	{
@@ -1136,6 +1139,7 @@ bool FStaticWorldQueryAudit::TryCompactAuthorityMulti(
 	FWorldQuery Query = MakeQuery(
 		Start, End, Rotation, Shape, 0, ObjectTypes, true);
 	const bool bSweepFilter = Projection && Projection->ApplySweepFilter(Query);
+	Query.bSolidEdges = bSolidEdges && bStrict;
 	Query.bAuthorityOnly = true;
 	Query.bIncludeCompactPatches = true;
 	Query.bIncludeTriangles = !bStrict;

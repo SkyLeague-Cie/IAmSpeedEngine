@@ -526,12 +526,14 @@ bool ISolidSweeper::InternalSweep(UWorld* World, const FVector& Start, const FVe
 	Speed::Analytic::FWorldHit AnalyticHit;
 	const uint8 AuthorityTraceChannel = static_cast<uint8>(GetCollisionChannel());
 	const auto& AuthorityResponse = GetResponseParams();
+	const USphereSubBody* SolidSphere = Cast<USphereSubBody>(Solid);
 	const bool bUsedAnalyticAuthority =
 		Speed::Analytic::FStaticWorldQueryAudit::TryCompactAuthoritySingle(
 		World,
 		Start, End, KS.Rotation, QueryShape,
 		AuthorityTraceChannel, AuthorityResponse, Hit, bHit,
-		&AnalyticHit,0,0,0,FVector::ZeroVector,-1.f,false,bTorusTrajectory ? &Trajectory : nullptr);
+		&AnalyticHit,0,0,0,FVector::ZeroVector,-1.f,false,bTorusTrajectory ? &Trajectory : nullptr,
+		SolidSphere && SolidSphere->UsesSolidEdges());
 	if (!bUsedAnalyticAuthority)
 	{
 		const FCollisionQueryParams Params = BuildTraceParams();

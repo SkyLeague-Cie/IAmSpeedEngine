@@ -235,6 +235,13 @@ namespace
 	TAutoConsoleVariable<int32> CVarIAmSpeedSphereWorldProjection(
 		TEXT("p.IAmSpeed.Collision.SphereWorldProjection"), 1,
 		TEXT("Enforces positional sphere/world-static non-penetration."));
+	TAutoConsoleVariable<int32> CVarIAmSpeedSphereSolidEdges(
+		TEXT("p.IAmSpeed.Collision.SphereSolidEdges"), 0,
+		TEXT("1: a main sphere also touches the edges and corners of static faces marked as a solid. ")
+		TEXT("0: it touches only their flat part, and sinks in when it arrives in front of an edge. ")
+		TEXT("Acts only with the strict SurfaceAnalytic backend (p.IAmSpeed.StaticCollision.Backend 2); the hybrid backend ignores it. ")
+		TEXT("Must match on every simulating peer."),
+		ECVF_Default);
 	TAutoConsoleVariable<int32> CVarIAmSpeedSphereCurvedProjectionKeepsVelocity(
 		TEXT("p.IAmSpeed.Collision.SphereCurvedProjectionKeepsVelocity"), 1,
 		TEXT("1: on a curved static surface, the sphere projection corrects only the position. ")
@@ -501,6 +508,12 @@ bool USphereSubBody::IsSphereBoxProjectionEnabled()
 bool USphereSubBody::IsWorldStaticProjectionEnabled()
 {
 	return CVarIAmSpeedSphereWorldProjection.GetValueOnAnyThread() != 0;
+}
+
+bool USphereSubBody::UsesSolidEdges() const
+{
+	return CVarIAmSpeedSphereSolidEdges.GetValueOnAnyThread() != 0 &&
+		IsMainSubBody() && !IsA<USWheelSubBody>();
 }
 
 void USphereSubBody::PostPhysicsUpdate()
@@ -1511,7 +1524,7 @@ bool USphereSubBody::ProjectOutOfWorldStatic()
 			Center, Center, FQuat::Identity,
 			ProjectionShape,
 			1ull << static_cast<uint8>(ECC_WorldStatic), Hits,
-			&AnalyticHit, &Projection))
+			&AnalyticHit, &Projection, UsesSolidEdges()))
 		{
 			Speed::Analytic::FStaticWorldQueryAudit::RecordLegacySweep();
 			GetWorld()->SweepMultiByObjectType(Hits, Center, Center,
@@ -1654,7 +1667,8 @@ bool USphereSubBody::ProjectOutOfWorldStatic()
 			GetWorld(),
 			Center, Center, FQuat::Identity,
 			FCollisionShape::MakeSphere(GetRadius()),
-			1ull << static_cast<uint8>(ECC_WorldStatic), ResidualHits))
+			1ull << static_cast<uint8>(ECC_WorldStatic), ResidualHits,
+			nullptr, nullptr, UsesSolidEdges()))
 		{
 			Speed::Analytic::FStaticWorldQueryAudit::RecordLegacySweep();
 			GetWorld()->SweepMultiByObjectType(ResidualHits, Center, Center,

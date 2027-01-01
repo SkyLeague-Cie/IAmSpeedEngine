@@ -160,6 +160,8 @@ public:
 		const FVector& ContactNormal,
 		const SKinematic& SphereState,
 		const SKinematic& BoxState) const;
+    /** Main spheres only; a wheel keeps its own rules. See p.IAmSpeed.Collision.SphereSolidEdges. */
+    bool UsesSolidEdges() const;
 protected:
     // Called before any virtual inspection getter; exact subclasses must close their private owner links.
     virtual bool HasWorldStaticGTInspectionOwner(const ISpeedComponent& Owner) const;

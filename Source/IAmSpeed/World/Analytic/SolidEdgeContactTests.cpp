@@ -1,0 +1,288 @@
+#if WITH_DEV_AUTOMATION_TESTS
+#include "AnalyticWorldQuery.h"
+#include "IAmSpeed/World/Collision/StaticCollisionWorld.h"
+#include "Algo/Reverse.h"
+#include "HAL/PlatformTime.h"
+#include "Math/RandomStream.h"
+#include "Misc/AutomationTest.h"
+
+// A sphere against the edges and corners of solids made of flat faces.
+namespace SolidEdgeContactTests
+{
+using namespace Speed::Analytic;
+constexpr double Radius = 90.0;
+
+void AddFace(FAnalyticWorldData& World, uint64 Source, const TArray<FVector3d>& Corners, const FVector3d& Inside)
+{
+	FBoundedPlane Face;
+	FVector3d Centre = FVector3d::ZeroVector;
+	for (const auto& Corner : Corners) Centre += Corner;
+	Centre /= Corners.Num();
+	Face.AxisU = (Corners[1] - Corners[0]).GetSafeNormal();
+	Face.Normal = FVector3d::CrossProduct(Corners[1] - Corners[0], Corners[2] - Corners[0]).GetSafeNormal();
+	if (FVector3d::DotProduct(Face.Normal, Centre - Inside) < 0.0) Face.Normal = -Face.Normal;
+	Face.AxisV = FVector3d::CrossProduct(Face.Normal, Face.AxisU);
+	Face.Origin = Centre;
+	double Area = 0.0;
+	for (const auto& Corner : Corners)
+	{
+		const FVector2d Local(FVector3d::DotProduct(Corner - Centre, Face.AxisU), FVector3d::DotProduct(Corner - Centre, Face.AxisV));
+		Face.DomainVertices.Add(Local);
+		Face.HalfExtents.X = FMath::Max(Face.HalfExtents.X, FMath::Abs(Local.X));
+		Face.HalfExtents.Y = FMath::Max(Face.HalfExtents.Y, FMath::Abs(Local.Y));
+	}
+	for (int32 I = 0; I < Face.DomainVertices.Num(); ++I)
+	{
+		const auto& A = Face.DomainVertices[I];
+		const auto& B = Face.DomainVertices[(I + 1) % Face.DomainVertices.Num()];
+		Area += A.X * B.Y - A.Y * B.X;
+	}
+	if (Area < 0.0) Algo::Reverse(Face.DomainVertices);
+	Face.SourceId = Source;
+	Face.SurfaceId = Face.FeatureId = Face.PrimitiveId = uint64(World.Planes.Num()) + 1;
+	Face.BlockingChannels = MAX_uint64;
+	Face.bAuthorityEligible = Face.bSolidFace = true;
+	World.Planes.Add(Face);
+}
+
+// An upright prism; Base turns around the vertical axis.
+void AddPrism(FAnalyticWorldData& World, uint64 Source, const TArray<FVector2d>& Base, double Bottom, double Top)
+{
+	FVector3d Inside = FVector3d::ZeroVector;
+	TArray<FVector3d> Low, High;
+	for (const auto& P : Base)
+	{
+		Low.Add(FVector3d(P.X, P.Y, Bottom));
+		High.Add(FVector3d(P.X, P.Y, Top));
+		Inside += FVector3d(P.X, P.Y, 0.5 * (Bottom + Top)) / double(Base.Num());
+	}
+	AddFace(World, Source, Low, Inside);
+	AddFace(World, Source, High, Inside);
+	for (int32 I = 0; I < Base.Num(); ++I)
+	{
+		const int32 J = (I + 1) % Base.Num();
+		AddFace(World, Source, {Low[I], Low[J], High[J], High[I]}, Inside);
+	}
+}
+
+void AddBox(FAnalyticWorldData& World, uint64 Source, const FVector3d& Low, const FVector3d& High)
+{
+	AddPrism(World, Source, {{Low.X, Low.Y}, {High.X, Low.Y}, {High.X, High.Y}, {Low.X, High.Y}}, Low.Z, High.Z);
+}
+
+TArray<FVector2d> Circle(int32 Count, double Size)
+{
+	TArray<FVector2d> Points;
+	for (int32 I = 0; I < Count; ++I)
+	{
+		const double Angle = 2.0 * UE_DOUBLE_PI * I / Count;
+		Points.Add(FVector2d(Size * FMath::Cos(Angle), Size * FMath::Sin(Angle)));
+	}
+	return Points;
+}
+
+// Distance from a point to an upright prism, measured without the query code. Negative inside.
+double DistanceToPrism(const TArray<FVector2d>& Base, double Bottom, double Top, const FVector3d& P)
+{
+	double Side = MAX_dbl;
+	bool bInside = true;
+	for (int32 I = 0; I < Base.Num(); ++I)
+	{
+		const FVector2d A = Base[I], E = Base[(I + 1) % Base.Num()] - A, D(P.X - A.X, P.Y - A.Y);
+		Side = FMath::Min(Side, (D - FMath::Clamp(FVector2d::DotProduct(D, E) / E.SquaredLength(), 0.0, 1.0) * E).Length());
+		bInside &= E.X * D.Y - E.Y * D.X >= 0.0;
+	}
+	if (bInside) Side = -Side;
+	const double Height = FMath::Max(Bottom - P.Z, P.Z - Top);
+	if (Side <= 0.0 || Height <= 0.0) return FMath::Max(Side, Height);
+	return FMath::Sqrt(Side * Side + Height * Height);
+}
+
+FWorldQuery Shot(const FVector3d& Start, const FVector3d& End)
+{
+	FWorldQuery Query;
+	Query.Shape = EQueryShape::Sphere;
+	Query.Radius = Radius;
+	Query.Start = Start;
+	Query.End = End;
+	Query.bAuthorityOnly = true;
+	Query.bSolidEdges = true;
+	return Query;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSpeedSolidEdgeContactTest, "IAmSpeed.Collision.SolidEdges",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSpeedSolidEdgeContactTest::RunTest(const FString&)
+{
+	using namespace SolidEdgeContactTests;
+	FRandomStream Random(20270101);
+	const auto Direction = [&Random]()
+	{
+		FVector3d D;
+		do D = FVector3d(Random.FRandRange(-1.f, 1.f), Random.FRandRange(-1.f, 1.f), Random.FRandRange(-1.f, 1.f));
+		while (D.Length() < 0.1 || D.Length() > 1.0);
+		return D.GetSafeNormal();
+	};
+
+	// 1. One solid, seen from everywhere: the sphere stops exactly when it reaches the solid.
+	struct FSolid { TArray<FVector2d> Base; double Bottom, Top; };
+	const FSolid Solids[] = {{Circle(64, 180.0), 0.0, 400.0}, {Circle(4, 250.0), 0.0, 300.0}, {Circle(3, 250.0), -50.0, 50.0}};
+	for (const FSolid& Solid : Solids)
+	{
+		FAnalyticWorldData Data;
+		AddPrism(Data, 1, Solid.Base, Solid.Bottom, Solid.Top);
+		FString Reason;
+		if (!TestTrue(TEXT("The solid is valid: ") + Reason, Data.FinalizeAndValidate(&Reason))) return false;
+		const Speed::FAnalyticStaticCollisionWorld World(Data);
+		const FVector3d Centre(0.0, 0.0, 0.5 * (Solid.Bottom + Solid.Top));
+		int32 EdgeHits = 0, MissedWithoutEdges = 0;
+		double WorstGap = 0.0, WorstNormal = 1.0;
+		bool bWrongAnswer = false;
+		for (int32 Index = 0; Index < 4000; ++Index)
+		{
+			// Half of the shots aim at the axis of the solid, as in the real defect.
+			const FVector3d Target = Centre + (Index % 2 ? FVector3d::ZeroVector : Random.FRandRange(0.f, 300.f) * Direction());
+			const FVector3d Start = Centre + 900.0 * Direction();
+			FWorldQuery Query = Shot(Start, Target);
+			const FWorldHit Hit = World.SweepSingle(Query);
+			// Distance to a convex solid along a line is convex: halve to its minimum, then to the contact.
+			const auto DistanceAt = [&](double T) { return DistanceToPrism(Solid.Base, Solid.Bottom, Solid.Top, FMath::Lerp(Start, Target, T)) - Radius; };
+			double Low = 0.0, High = 1.0;
+			for (int32 Pass = 0; Pass < 200; ++Pass)
+			{
+				const double A = Low + (High - Low) / 3.0, B = High - (High - Low) / 3.0;
+				(DistanceAt(A) < DistanceAt(B) ? High : Low) = DistanceAt(A) < DistanceAt(B) ? B : A;
+			}
+			const double Deepest = DistanceAt(Low);
+			if (FMath::Abs(Deepest) < 1.0e-3) continue; // a graze, decided by the last digits
+			if (Hit.bHit != (Deepest < 0.0))
+			{
+				bWrongAnswer = true;
+				AddError(FString::Printf(TEXT("Shot %d: hit=%d, deepest=%.6f"), Index, Hit.bHit ? 1 : 0, Deepest));
+				break;
+			}
+			if (!Hit.bHit) continue;
+			double Before = 0.0, After = Low;
+			for (int32 Pass = 0; Pass < 100; ++Pass)
+			{
+				const double Middle = 0.5 * (Before + After);
+				(DistanceAt(Middle) > 0.0 ? Before : After) = Middle;
+			}
+			WorstGap = FMath::Max(WorstGap, FMath::Abs(Hit.Time - After) * (Target - Start).Length() *
+				FMath::Abs(FVector3d::DotProduct((Target - Start).GetSafeNormal(), Hit.Normal)));
+			WorstNormal = FMath::Min(WorstNormal, FVector3d::DotProduct(Hit.Normal, (Hit.Location - Hit.Point).GetSafeNormal()));
+			EdgeHits += Hit.SurfaceFeatureKind != Speed::EContactFeatureKind::Face ? 1 : 0;
+			Query.bSolidEdges = false;
+			const FWorldHit Without = World.SweepSingle(Query);
+			MissedWithoutEdges += !Without.bHit || Without.Time > Hit.Time + 1.0e-9 ? 1 : 0;
+		}
+		AddInfo(FString::Printf(TEXT("[SolidEdges] sides=%d edge_hits=%d late_or_missed_without_edges=%d worst_gap=%.9f"),
+			Solid.Base.Num(), EdgeHits, MissedWithoutEdges, WorstGap));
+		TestFalse(TEXT("Every shot that reaches the solid is stopped"), bWrongAnswer);
+		TestTrue(TEXT("The contact is at the surface of the solid"), WorstGap < 1.0e-5);
+		TestTrue(TEXT("The normal points from the contact to the centre"), WorstNormal > 1.0 - 1.0e-9);
+		TestTrue(TEXT("The shots do meet edges"), EdgeHits > 100);
+		TestTrue(TEXT("Those edges are missed without the option"), MissedWithoutEdges > 100);
+	}
+
+	// 2. Flush tiles of several solids answer exactly as they do without the option.
+	{
+		FAnalyticWorldData Data;
+		uint64 Source = 0;
+		for (int32 X = -5; X < 5; ++X) for (int32 Y = -5; Y < 5; ++Y)
+			AddBox(Data, ++Source, FVector3d(100.0 * X, 100.0 * Y, -50.0), FVector3d(100.0 * X + 100.0, 100.0 * Y + 100.0, 0.0));
+		FString Reason;
+		if (!TestTrue(TEXT("The tiles are valid"), Data.FinalizeAndValidate(&Reason))) return false;
+		const Speed::FAnalyticStaticCollisionWorld World(Data);
+		int32 Different = 0, Contacts = 0;
+		for (int32 Index = 0; Index < 4000; ++Index)
+		{
+			// Resting heights from 0.2 cm inside to 0.2 cm above, rolling, falling or rising.
+			const FVector3d Start(Random.FRandRange(-350.f, 350.f), Random.FRandRange(-350.f, 350.f), Radius + Random.FRandRange(-.2f, .2f));
+			const FVector3d End = Start + FVector3d(Random.FRandRange(-30.f, 30.f), Random.FRandRange(-30.f, 30.f), Random.FRandRange(-5.f, 1.f));
+			for (const bool bOverlap : {false, true})
+			{
+				FWorldQuery Query = Shot(Start, bOverlap ? Start : End);
+				FWorldHit With, Without;
+				const auto Ask = [&](FWorldHit& Out) { if (bOverlap) World.TryFindDeepestOverlap(Query, Out); else Out = World.SweepSingle(Query); };
+				Ask(With);
+				Query.bSolidEdges = false;
+				Ask(Without);
+				Contacts += Without.bHit ? 1 : 0;
+				Different += With.bHit != Without.bHit || With.Time != Without.Time || With.Normal != Without.Normal ||
+					With.PenetrationDepth != Without.PenetrationDepth || With.PrimitiveId != Without.PrimitiveId ? 1 : 0;
+			}
+		}
+		TestTrue(TEXT("The sphere does touch the tiles"), Contacts > 2000);
+		TestEqual(TEXT("A joint between flush tiles changes nothing"), Different, 0);
+	}
+
+	// 3. A sphere that rests on a floor still meets the upright edge of a box that stands on it.
+	{
+		FAnalyticWorldData Data;
+		AddBox(Data, 1, FVector3d(-2000.0, -2000.0, -50.0), FVector3d(2000.0, 2000.0, 0.0));
+		AddPrism(Data, 2, Circle(4, 250.0), 0.0, 300.0); // its edge points to -X
+		FString Reason;
+		if (!TestTrue(TEXT("Floor and box are valid"), Data.FinalizeAndValidate(&Reason))) return false;
+		const Speed::FAnalyticStaticCollisionWorld World(Data);
+		for (const double Height : {Radius - 0.1, Radius, Radius + 0.1})
+		{
+			FWorldHit Hit;
+			TestTrue(TEXT("The overlap is asked"), World.TryFindDeepestOverlap(Shot(FVector3d(-250.0 - Radius + 1.0, 0.0, Height), FVector3d(-250.0 - Radius + 1.0, 0.0, Height)), Hit));
+			TestTrue(TEXT("The upright edge pushes the sphere back"), Hit.bHit && Hit.Normal.X < -0.999 && FMath::IsNearlyEqual(Hit.PenetrationDepth, 1.0, 1.0e-9));
+		}
+		const FWorldHit Fast = World.SweepSingle(Shot(FVector3d(-1900.0, 0.0, Radius + 0.1), FVector3d(1900.0, 0.0, Radius + 0.1)));
+		TestTrue(TEXT("One very long step is stopped by the edge in its axis"), Fast.bHit && FMath::IsNearlyEqual(Fast.Location.X, -250.0 - Radius, 1.0e-6));
+	}
+
+	// 4. The marker alone changes no answer, and a world without it keeps its hash.
+	{
+		FAnalyticWorldData Marked;
+		AddPrism(Marked, 1, Circle(4, 250.0), 0.0, 300.0);
+		FAnalyticWorldData Plain = Marked;
+		for (auto& Face : Plain.Planes) Face.bSolidFace = false;
+		if (!TestTrue(TEXT("Both worlds are valid"), Marked.FinalizeAndValidate() && Plain.FinalizeAndValidate())) return false;
+		TestNotEqual(TEXT("The marker is part of the identity of a world"), Marked.StableHash(), Plain.StableHash());
+		const Speed::FAnalyticStaticCollisionWorld MarkedWorld(Marked), PlainWorld(Plain);
+		FWorldQuery Query = Shot(FVector3d(-900.0, 0.0, 150.0), FVector3d(-200.0, 0.0, 150.0));
+		TestTrue(TEXT("With both, the edge stops the sphere"), MarkedWorld.SweepSingle(Query).bHit);
+		TestFalse(TEXT("Without the marker, nothing changes"), PlainWorld.SweepSingle(Query).bHit);
+		Query.bSolidEdges = false;
+		TestFalse(TEXT("Without the option, nothing changes"), MarkedWorld.SweepSingle(Query).bHit);
+	}
+
+	// 5. Cost of one question, printed for reading only: a pillar of 64 faces, then the same pillar among 400 flush tiles.
+	for (const bool bLoaded : {false, true})
+	{
+		FAnalyticWorldData Data;
+		uint64 Source = 1;
+		AddPrism(Data, Source, Circle(64, 180.0), 0.0, 400.0);
+		if (bLoaded) for (int32 X = -10; X < 10; ++X) for (int32 Y = -10; Y < 10; ++Y)
+			AddBox(Data, ++Source, FVector3d(100.0 * X, 100.0 * Y, -50.0), FVector3d(100.0 * X + 100.0, 100.0 * Y + 100.0, 0.0));
+		if (!TestTrue(TEXT("The timed world is valid"), Data.FinalizeAndValidate())) return false;
+		const Speed::FAnalyticStaticCollisionWorld World(Data);
+		constexpr int32 Count = 4000;
+		TArray<FWorldQuery> Queries;
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			const double Angle = Random.FRandRange(0.f, 6.28f);
+			const FVector3d Out(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
+			const FVector3d Start = (180.0 + Radius + Random.FRandRange(0.1f, 10.f)) * Out + FVector3d(0.0, 0.0, Radius + 0.1);
+			Queries.Add(Shot(Start, Start - 12.0 * Out - FVector3d(0.0, 0.0, 0.05)));
+		}
+		double Fastest[2] = {MAX_dbl, MAX_dbl};
+		int32 Hits = 0;
+		for (int32 Pass = 0; Pass < 10; ++Pass) for (int32 Option = 0; Option < 2; ++Option)
+		{
+			for (auto& Query : Queries) Query.bSolidEdges = Option != 0;
+			const double Begin = FPlatformTime::Seconds();
+			for (const auto& Query : Queries) Hits += World.SweepSingle(Query).bHit ? 1 : 0;
+			Fastest[Option] = FMath::Min(Fastest[Option], FPlatformTime::Seconds() - Begin);
+		}
+		AddInfo(FString::Printf(TEXT("[SolidEdgesCost] faces=%d microseconds_per_question without=%.3f with=%.3f hits=%d"),
+			Data.Planes.Num(), Fastest[0] * 1.0e6 / Count, Fastest[1] * 1.0e6 / Count, Hits));
+	}
+	return !HasAnyErrors();
+}
+#endif

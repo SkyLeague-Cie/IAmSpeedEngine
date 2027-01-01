@@ -95,7 +95,8 @@ public:
 		const FVector& ReferenceNormal = FVector::ZeroVector,
 		float MinimumReferenceNormalDot = -1.0f,
 		bool bAllowEstablishedFaceContactAtBoundary = false,
-        const FTorusSweepTrajectory* TorusTrajectory = nullptr);
+        const FTorusSweepTrajectory* TorusTrajectory = nullptr,
+		bool bSolidEdges = false);
 	/** Stationary object-overlap bridge. Strict mode returns at most the deepest
 	 * positive constraint, not all contacts; callers iterate and check residuals.
 	 * Hybrid keeps its existing replacement/fallback semantics. */
@@ -110,7 +111,8 @@ public:
 		const FVector& Start, const FVector& End, const FQuat& Rotation,
 		const FCollisionShape& Shape, uint64 ObjectTypes,
 		TArray<FHitResult>& OutHits, FWorldHit* OutAnalyticHit,
-		const PreparedExecution::FNativeSphereProjectionScope* Projection);
+		const PreparedExecution::FNativeSphereProjectionScope* Projection,
+		bool bSolidEdges = false);
 
 	static void BeginFrame(uint64 Frame, const FAnalyticWorldData* WorldData,
 		const USpeedWorldSubsystem* RuntimeBridge);

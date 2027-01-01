@@ -1207,6 +1207,9 @@ struct IAMSPEED_API FBoundedPlane
 	bool bQueryCollisionEnabled = true;
 	bool bRequiresCompactOptIn = false;
 	bool bAuthorityEligible = false;
+	// The face bounds a solid, its Normal points out of it, and its borders are
+	// real edges that a round body can touch. Read only when a query asks for it.
+	bool bSolidFace = false;
 
 	double SignedDistance(const FVector3d& Point) const;
 	FVector3d ClosestPoint(const FVector3d& Point) const;

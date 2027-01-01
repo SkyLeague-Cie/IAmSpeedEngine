@@ -64,6 +64,9 @@ struct IAMSPEED_API FWorldQuery
 	// and can defer unproved edge neighborhoods to Legacy. This changes coverage,
 	// never the finite domain or the SAT/contact-normal proof.
 	bool bUseFiniteContactDomain = false;
+	// A sphere also touches the edges and corners of faces marked bSolidFace.
+	// Without it, a sphere that arrives in front of an edge touches nothing.
+	bool bSolidEdges = false;
 	bool bObjectQuery = false;
 	bool bApplyCollisionFilter = false;
 	// Authority execution may consume only explicitly certified primitives.
@@ -307,6 +310,11 @@ private:
 	static bool TrySweepRoundPlane(
 		const FWorldQuery& Query, const FBoundedPlane& Plane,
 		FWorldHit& OutHit, const FAnalyticWorldData* PlaneUnionWorld = nullptr);
+	/** First contact of a sphere with the border of one solid face, corners included.
+	 * It knows nothing of the neighbouring faces; the caller drops a contact when
+	 * another face is nearer. A miss leaves OutHit untouched. */
+	static bool TrySweepSolidFaceBorder(const FWorldQuery& Query,
+		const FBoundedPlane& Plane, int32 EdgeIndex, FWorldHit& OutHit);
 	static double DistanceToCoplanarSemanticUnionBoundary(
 		const FAnalyticWorldData& UnionWorld, const FWorldQuery& Query,
 		const FBoundedPlane& SeedPlane, const FVector3d& Point);

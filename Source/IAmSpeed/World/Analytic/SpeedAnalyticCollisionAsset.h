@@ -227,6 +227,10 @@ struct IAMSPEED_API FSpeedAnalyticBoundedPlaneRecord
 
 	UPROPERTY(VisibleAnywhere, Category = "Analytic Collision")
 	bool bAuthorityEligible = false;
+
+	// See Speed::Analytic::FBoundedPlane::bSolidFace.
+	UPROPERTY(VisibleAnywhere, Category = "Analytic Collision")
+	bool bSolidFace = false;
 };
 
 USTRUCT()
