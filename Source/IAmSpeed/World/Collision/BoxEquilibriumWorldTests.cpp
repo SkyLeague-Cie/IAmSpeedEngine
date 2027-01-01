@@ -775,7 +775,9 @@ bool FIAmSpeedBoxEquilibriumWorldTest::RunTest(const FString& Parameters)
             Speed::Testing::SetCcdPoseAuditObserverForCurrentThread(&FReturnDispatchTrace::Observe,&Trace)))return false;
         bool ObserverInstalled=true;
         ON_SCOPE_EXIT { if(ObserverInstalled)Speed::Testing::ClearCcdPoseAuditObserverForCurrentThread(&FReturnDispatchTrace::Observe,&Trace); };
-        const FCanonicalFrameContext Context(0);Bridge->PrepareCanonicalFrame(Context);
+        // This chain of corners belongs to a step of 1/300 s. The friction of a sliding corner is only kept when its slip
+        // cannot turn back before the end of the whole step. At 1/120 s the box flies on without it and corner 7 comes third.
+        FCanonicalFrameContext Context(0);Context.PhysicalDeltaTime=1.f/300.f;Bridge->PrepareCanonicalFrame(Context);
         Bridge->Step(Context.PhysicalDeltaTime,Context.SimTime,0);
         const bool ObserverCleared=Speed::Testing::ClearCcdPoseAuditObserverForCurrentThread(&FReturnDispatchTrace::Observe,&Trace);ObserverInstalled=false;
         if(!TestTrue(TEXT("exact return dispatch observer closes"),ObserverCleared))return false;
@@ -1109,7 +1111,7 @@ bool FIAmSpeedBoxEquilibriumWorldTest::RunTest(const FString& Parameters)
 				Body.IsSpeedLimitPreservedByExactSupport(Dt));
 		}
 		Body.State = Supported;
-		Body.State.Location.X = 10100;
+		Body.State.Location.X = Plane.HalfExtents.X + 100;
 		TestFalse(TEXT("support outside the finite provider cannot bypass the speed cap"), Body.IsSpeedLimitPreservedByExactSupport(Dt));
 		Body.State = Supported; Body.State.Velocity.Z = 1;
 		TestFalse(TEXT("a separating impulse releases supported speed admission"), Body.IsSpeedLimitPreservedByExactSupport(Dt));
