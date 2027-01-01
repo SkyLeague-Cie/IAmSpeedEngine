@@ -33,6 +33,7 @@ struct FWheelMovementTestAccess : USpeedWheeledComponent
         using FGetter = TArray<SWheelGroundContact>& (USpeedWheeledComponent::*)();
         return static_cast<FGetter>(&FWheelMovementTestAccess::GetPendingWheelContacts);
     }
+    static auto Mass() { return &FWheelMovementTestAccess::PhysMass; }
 };
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWheelSuspensionHitProducerTest,
@@ -363,6 +364,28 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("It stays out"), Within(-1.0, 0.0), 0.0, 1.e-9);
     TestEqual(TEXT("A longer span before"), Within(40.0, 4.0, 1.25), 1.75, 1.e-9);
     TestEqual(TEXT("It left a whole step ago, seen from further"), Within(-4.0, -4.0, 1.25), 0.25, 1.e-9);
+    // With what a whole push takes from the wheel: it leaves as fast as it came, and gets one whole push at least, whenever it arrives.
+    for (const double Comes : {0.05, 0.3, 0.5, 0.6, 1.0, 2.5, 4.0})
+    {
+        for (const double Early : {0.02, 0.2, 0.45, 0.5, 0.55, 0.8, 1.0})
+        {
+            double Depth = -Comes * Early, PerStep = Comes, Pushes = 0.0;
+            for (int32 Step = 0; Step < 24; ++Step)
+            {
+                const double Given = USWheelSubBody::PushStepsAround(Depth, PerStep, 1.0);
+                Pushes += Given;
+                PerStep -= Given;
+                Depth += PerStep;
+            }
+            TestEqual(*FString::Printf(TEXT("Pushes of a wheel that comes at %.2f whole pushes, %.2f step before"), Comes, Early),
+                Pushes, FMath::Max(1.0, 2.0 * Comes), 1.e-6);
+        }
+    }
+    for (const double Depth : {-2.5, -1.0, 0.0, 1.0, 2.5, 40.0})
+    {
+        for (const double PerStep : {4.0, 0.0, -4.0})
+            TestEqual(TEXT("A push that moves nothing lasts the time in the sphere"), USWheelSubBody::PushStepsAround(Depth, PerStep, 0.0), Within(Depth, PerStep), 1.e-9);
+    }
     // The pushes that are each around their instant last together the time the wheel spends in the sphere, whenever it arrives and leaves.
     const auto Show = [&](double Depth, double PerStep)
     {
@@ -398,6 +421,16 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
         && Wheel->TryComputePushNearSphere(Nearby, At));
     TestTrue(TEXT("For a quarter of a step, at the bottom of the wheel"), Nearby.Equals(0.25 * Touching, 2.0) && At.Equals(FVector(0.0, 0.0, -12.0), 0.05));
     TestFalse(TEXT("It has no contact to renew"), Wheel->RenewPushOnSphere());
+    // All of it on a car so light that this push sends it back as fast in the quarter of a step that is left: 32 cm per step.
+    const float Mass = Movement->*FWheelMovementTestAccess::Mass();
+    for (const double Sent : {1.01, 0.99})
+    {
+        Movement->*FWheelMovementTestAccess::Mass() = float(Touching.Z * Delta * Delta / (Sent * 2.0 * Travel / 0.25));
+        Show(-1.0, Travel);
+        TestEqual(TEXT("One whole push when it sends the car back at once"),
+            Wheel->TryComputePushNearSphere(Nearby, At) && Nearby.Equals(Touching, 2.0), Sent > 1.0);
+    }
+    Movement->*FWheelMovementTestAccess::Mass() = Mass;
     Show(-2.5, Travel);
     TestFalse(TEXT("Not one that arrives later"), Wheel->PushesNearbySphere() || Wheel->TryComputePushNearSphere(Nearby, At));
     Show(-1.0, -Travel);

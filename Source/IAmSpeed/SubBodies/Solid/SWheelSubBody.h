@@ -139,9 +139,12 @@ public:
     static double FirstPushSteps(double Depth, double Travel);
     // How much of the span from Before to After around this instant a wheel spends in a sphere, all in steps, if neither changes speed.
     static double StepsInSphere(double Depth, double Travel, double Before = 0.5, double After = 0.5);
+    // How much of a whole push a wheel gives in the step centred on this instant, for it to leave the sphere as fast as it came, and to
+    // give one whole push at least, whenever it arrives inside a step. Taken: what a whole push takes from Travel in one step, in cm.
+    static double PushStepsAround(double Depth, double Travel, double Taken);
     // To call before the suspension is updated: a first push on a sphere then lasts FirstPushSteps in this step. Besides the contact,
     // which every suspension force reads, it only uses what a rewind restores: nothing of its own is kept from the step before.
-    // bAroundStep: every push, not only the first, lasts StepsInSphere, and nothing is read from the steps before. A wheel that leaves the
+    // bAroundStep: every push, not only the first, lasts PushStepsAround, and nothing is read from the steps before. A wheel that leaves the
     // sphere no longer pushes for a whole step. One that reaches it in less than half a step already pushes, and one that left it less
     // than half a step ago still does: see TryComputePushNearSphere.
     void MeasurePushOnSphere(float Delta, bool bAroundStep = false);
@@ -328,6 +331,10 @@ private:
     // StepsInSphere for that sphere as it moves now, from Before until half a step later. OutReached: where the wheel meets it, possibly
     // out of its reach.
     double ReadStepsInSphere(const USphereSubBody& Sphere, float Delta, double Before, SHitResult& OutReached) const;
+    // PushStepsAround for that sphere as it moves now. OutReached: as above.
+    double ReadPushStepsAround(const USphereSubBody& Sphere, float Delta, SHitResult& OutReached);
+    // What a force along this normal, at this point, changes in one step to the travel of the point along the normal, in cm.
+    double TravelTakenBy(double Force, const SHitResult& Contact, float Delta) const;
     // What the sphere covers in two steps along its movement seen from the wheel, in cm: further than the wheel, for a search that must
     // also find a sphere half a step away. Seen along the suspension, one that comes from the side is further away.
     double SearchBeyondWheel(const USphereSubBody& Sphere, float Delta) const;

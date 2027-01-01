@@ -966,6 +966,28 @@ double USWheelSubBody::StepsInSphere(double Depth, double Travel, double Before,
     return FMath::Clamp((Travel > 0.0 ? After : Before) + Depth / FMath::Abs(Travel), 0.0, Before + After);
 }
 
+double USWheelSubBody::PushStepsAround(double Depth, double Travel, double Taken)
+{
+    const double Steps = StepsInSphere(Depth, Travel), Before = Depth - 0.5 * Travel;
+    if (Taken <= 0.0) return Steps;
+    if (Before < 0.0)
+    {
+        // Out of the sphere when the step begins: it reaches it in this step, or not at all.
+        if (Steps <= 0.0) return 0.0;
+        // Steps of push that send it back at the speed at which it came. When they all fit in this step, one whole push.
+        const double Bounce = 2.0 * Travel / Taken;
+        if (Bounce <= Steps) return 1.0;
+        // The car moves by this push from the start of the step, before the wheel is in the sphere. So much of it that, with the
+        // pushes of the next steps, the wheel still leaves at the speed at which it came.
+        return 0.5 * (1.0 + Bounce - FMath::Sqrt(FMath::Max(0.0, FMath::Square(1.0 + Bounce) - 4.0 * Bounce * Steps)));
+    }
+    // In the sphere since before this step. Leaving: its speed when it comes out, its own push included.
+    const double Leaving = FMath::Sqrt(Travel * Travel + 2.0 * Taken * Before);
+    if (Travel + Leaving >= Taken) return 1.0;
+    // It comes out in this step. Slower than by half a whole push, the rest of one goes with it.
+    return (Travel < 0.0 ? 2.0 * Before / (Leaving - Travel) : (Travel + Leaving) / Taken) + FMath::Max(0.0, 1.0 - 2.0 * Leaving / Taken);
+}
+
 double USWheelSubBody::DepthInSphere(const SHitResult& Reached) const
 {
     const FTransform ChassisTM(ParentComponent->GetPhysRotation(), ParentComponent->GetPhysLocation());
@@ -995,6 +1017,26 @@ double USWheelSubBody::ReadStepsInSphere(const USphereSubBody& Sphere, float Del
     double Depth, Travel;
     return ProbeSuspensionOnSpheres(OutReached, Delta, &Sphere, SearchBeyondWheel(Sphere, Delta))
         && ReadDepthAndTravel(OutReached, Sphere, Delta, Depth, Travel) ? StepsInSphere(Depth, Travel, Before) : 0.0;
+}
+
+double USWheelSubBody::ReadPushStepsAround(const USphereSubBody& Sphere, float Delta, SHitResult& OutReached)
+{
+    double Depth, Travel;
+    if (!PWheel || !WheelComponent || !ProbeSuspensionOnSpheres(OutReached, Delta, &Sphere, SearchBeyondWheel(Sphere, Delta))
+        || !ReadDepthAndTravel(OutReached, Sphere, Delta, Depth, Travel))
+        return 0.0;
+    SHitResult Touched = OutReached;
+    MoveIntoReach(Touched);
+    return PushStepsAround(Depth, Travel, TravelTakenBy(ComputePushAt(Touched), Touched, Delta));
+}
+
+double USWheelSubBody::TravelTakenBy(double Force, const SHitResult& Contact, float Delta) const
+{
+    const double CarMass = ParentComponent->GetPhysMass();
+    const FVector Turn = FVector::CrossProduct(Contact.ImpactPoint - ParentComponent->GetPhysCOM(), Contact.ImpactNormal);
+    const double PerForce = (CarMass > 0.0 ? 1.0 / CarMass : 1.0)
+        + FVector::DotProduct(Turn, ParentComponent->ComputeWorldInvInertiaTensor().TransformVector(Turn));
+    return FMath::Max(0.0, Force * PerForce) * Delta * Delta;
 }
 
 bool USWheelSubBody::PushesNearbySphere() const
@@ -1031,7 +1073,7 @@ void USWheelSubBody::MeasurePushOnSphere(float Delta, bool bAroundStep)
             const USphereSubBody* Other = Candidate.Get();
             if (!Other || (Sphere && Other != Sphere)) continue;
             SHitResult Reached;
-            const double Steps = ReadStepsInSphere(*Other, Delta, 0.5, Reached);
+            const double Steps = ReadPushStepsAround(*Other, Delta, Reached);
             if (!Sphere && Steps <= (PushOnSphere.IsSet() ? PushOnSphere->Steps : 0.0)) continue;
             PushOnSphere.Emplace();
             PushOnSphere->Sphere = Other;
