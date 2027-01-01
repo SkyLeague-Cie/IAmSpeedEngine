@@ -1,5 +1,6 @@
 #include "FrameParallelTiming.h"
 #if !UE_BUILD_SHIPPING
+#include "CanonicalFrameContext.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTLS.h"
 #include "Misc/CommandLine.h"
@@ -111,8 +112,8 @@ void FCaseRecorder::Close(bool bCompleted,const TCHAR* Reason) noexcept
         {
             if(RawRowsWritten==1048576){++Dropped;bInvalid=true;continue;}
             ++RawRowsWritten;
-            UE_LOG(LogTemp,Display,TEXT("[IAmSpeedParallelFrameV1] Run=%s Driver=%llu Epoch=%llu Case=%d Frame=%llu Committed=%d Hz=300 QpcBegin=%llu QpcEnd=%llu QpcFrequency=%llu Requested=%d PolicyLanes=%d LogicalMax=%d NativeMax=%d FallbackMask=%u WorkKnown=%d FacetProviders=%llu ParallelFacetProviders=%llu EvaluatedFacets=%llu ParallelPrepareCalls=%llu ParallelQueryCalls=%llu ParallelCameraCalls=%llu FacetNativeMax=%d PrepareNativeMax=%d QueryNativeMax=%d CameraNativeMax=%d StateHash=%016llX InputHash=%016llX"),
-                *Run,Driver,Epoch,NativeCase,S.Frame,S.bCommitted?1:0,S.Begin,S.End,Frequency,
+            UE_LOG(LogTemp,Display,TEXT("[IAmSpeedParallelFrameV1] Run=%s Driver=%llu Epoch=%llu Case=%d Frame=%llu Committed=%d Hz=%u QpcBegin=%llu QpcEnd=%llu QpcFrequency=%llu Requested=%d PolicyLanes=%d LogicalMax=%d NativeMax=%d FallbackMask=%u WorkKnown=%d FacetProviders=%llu ParallelFacetProviders=%llu EvaluatedFacets=%llu ParallelPrepareCalls=%llu ParallelQueryCalls=%llu ParallelCameraCalls=%llu FacetNativeMax=%d PrepareNativeMax=%d QueryNativeMax=%d CameraNativeMax=%d StateHash=%016llX InputHash=%016llX"),
+                *Run,Driver,Epoch,NativeCase,S.Frame,S.bCommitted?1:0,FCanonicalFrameContext::PhysicsFramesPerSecond,S.Begin,S.End,Frequency,
                 S.Work.Requested,S.Work.PolicyLanes,S.Work.LogicalMax,S.Work.NativeMax,S.Work.FallbackMask,S.Work.bKnown?1:0,S.Work.FacetProviders,S.Work.ParallelFacetProviders,S.Work.EvaluatedFacets,S.Work.ParallelPrepareCalls,S.Work.ParallelQueryCalls,S.Work.ParallelCameraCalls,S.Work.FacetNativeMax,S.Work.PrepareNativeMax,S.Work.QueryNativeMax,S.Work.CameraNativeMax,S.StateHash,S.InputHash);
             if (bPhaseTiming)
             {
@@ -120,8 +121,8 @@ void FCaseRecorder::Close(bool bCompleted,const TCHAR* Reason) noexcept
                 for(uint64 Tick:S.Phases.Ticks)
                 {if(Tick>MAX_uint64-PhaseSum)Known=false;else PhaseSum+=Tick;}
                 Known=Known&&S.Phases.SeenMask==((1u<<FrameCostPhaseCount)-1u)&&PhaseSum==Duration;
-                UE_LOG(LogTemp,Display,TEXT("[IAmSpeedParallelPhaseFrameV1] Run=%s Driver=%llu Epoch=%llu Case=%d Frame=%llu ExecutionMode=%s Committed=%d Hz=300 QpcBegin=%llu QpcEnd=%llu QpcFrequency=%llu PhaseKnown=%d SeenMask=%u AdmissionTicks=%llu InputTicks=%llu PrepareTicks=%llu WorldStepTicks=%llu SnapshotTicks=%llu PresentationTicks=%llu PublishTicks=%llu PostCommitTicks=%llu FinalizeTicks=%llu PhaseSumTicks=%llu Scope=CompleteCanonicalFrameBody ExclusiveTopLevel=1 PacingExcluded=1 ObserverOverheadIncluded=1"),
-                    *Run,Driver,Epoch,NativeCase,S.Frame,bFast?TEXT("Fast"):TEXT("RealTime"),S.bCommitted?1:0,S.Begin,S.End,Frequency,Known?1:0,S.Phases.SeenMask,
+                UE_LOG(LogTemp,Display,TEXT("[IAmSpeedParallelPhaseFrameV1] Run=%s Driver=%llu Epoch=%llu Case=%d Frame=%llu ExecutionMode=%s Committed=%d Hz=%u QpcBegin=%llu QpcEnd=%llu QpcFrequency=%llu PhaseKnown=%d SeenMask=%u AdmissionTicks=%llu InputTicks=%llu PrepareTicks=%llu WorldStepTicks=%llu SnapshotTicks=%llu PresentationTicks=%llu PublishTicks=%llu PostCommitTicks=%llu FinalizeTicks=%llu PhaseSumTicks=%llu Scope=CompleteCanonicalFrameBody ExclusiveTopLevel=1 PacingExcluded=1 ObserverOverheadIncluded=1"),
+                    *Run,Driver,Epoch,NativeCase,S.Frame,bFast?TEXT("Fast"):TEXT("RealTime"),S.bCommitted?1:0,FCanonicalFrameContext::PhysicsFramesPerSecond,S.Begin,S.End,Frequency,Known?1:0,S.Phases.SeenMask,
                     S.Phases.Ticks[0],S.Phases.Ticks[1],S.Phases.Ticks[2],S.Phases.Ticks[3],S.Phases.Ticks[4],S.Phases.Ticks[5],S.Phases.Ticks[6],S.Phases.Ticks[7],S.Phases.Ticks[8],PhaseSum);
             }
         }
@@ -136,7 +137,7 @@ void FCaseRecorder::Close(bool bCompleted,const TCHAR* Reason) noexcept
 FFrameScope::FFrameScope(FCaseRecorder& Owner,uint64 Frame,float Delta) noexcept:Recorder(Owner)
 {
     bTracked=Recorder.IsActive();if(!bTracked)return;
-    Sample.Frame=Frame;Sample.bClockValid=Delta==1.0f/300.0f&&Counter(Sample.Begin);
+    Sample.Frame=Frame;Sample.bClockValid=Delta==FCanonicalFrameContext::CanonicalPhysicalDeltaTime&&Counter(Sample.Begin);
     Sample.Phases.bTracked=Recorder.IsPhaseTimingEnabled();
     Sample.Phases.bValid=Sample.bClockValid;
     Sample.Phases.SeenMask=Sample.Phases.bTracked?1u:0u;
