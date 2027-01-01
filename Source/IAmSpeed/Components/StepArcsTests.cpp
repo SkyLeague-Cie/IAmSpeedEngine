@@ -190,7 +190,9 @@ bool FIAmSpeedStepArcsTest::RunTest(const FString& Parameters)
 	Car->PushOffSpheres->Acceleration = OffSphere;
 	Car->PushOffSpheres->Near = .25 * OffSphere;
 	Car->PushOffSpheres->NearSpin = .5 * Turning;
+	TestTrue(TEXT("a car that sets its own turn can add the one of such a wheel"), Car->GetSpinAccelerationOffNearbySpheres() == .5 * Turning);
 	Car->ForgetPushOffSpheres();
+	TestTrue(TEXT("and nothing without it"), Car->GetSpinAccelerationOffNearbySpheres().IsZero());
 	TestTrue(TEXT("the push of a wheel near its sphere goes with it"), !Car->PushOffSpheres.IsSet()
 		&& Car->GetPhysAcceleration().Equals(Weight + .75 * OffSphere, 1.e-9) && Car->GetPhysAngularAcceleration().Equals(.5 * Turning, 1.e-12));
 	Place(Start, Forward, Weight, .5 * Turning);

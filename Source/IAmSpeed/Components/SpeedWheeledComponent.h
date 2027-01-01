@@ -452,6 +452,9 @@ protected:
 	/** To call when the push of these wheels is taken back in the step that gave it, as by a jump: it then moves nothing. The caller takes
 	 *  back what the wheels in contact gave. Wheels that pushed a sphere near them, without a contact, take their push back here. */
 	void ForgetPushOffSpheres();
+	/** What wheels near a sphere, without a contact, give to the turn of the car in this step. A car that sets its own turn when none of its
+	 *  wheels touches anything must add it. Zero without such a wheel. */
+	FVector GetSpinAccelerationOffNearbySpheres() const { return PushOffSpheres.IsSet() ? PushOffSpheres->NearSpin : FVector::ZeroVector; }
 	/** Same, once the suspension and what the car adds to it are known: the tires read the speed that this support gives in the step. */
 	void RenewRocketSimGroundLateralFrictionAfterSupport(float Delta);
     void ApplyRocketSimGroundDriveAcceleration();
@@ -575,11 +578,17 @@ public:
 		FVector Velocity = FVector::ZeroVector, AngularVelocity = FVector::ZeroVector;
 		// From the car to the sphere.
 		FVector Away = FVector::ZeroVector, Point = FVector::ZeroVector;
+		// With value 4 of that setting, how much RecountPushesAfterImpact does: nothing up to 100 cm/s, where the wheels decide whether the
+		// body meets the sphere at all, and everything from 400 cm/s.
+		double Recount = 0.0;
 	};
 	// TimePassed: since the start of the step. OutAhead: what the car was given and must give back after the response.
 	void PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, float TimePassed, FWheelPushAhead& OutAhead);
 	// Never so much that the car closes in on the sphere again.
 	void GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met);
+	// To call after it. The wheels pushed around their instant as if the sphere kept its speed: takes back what counted time that the
+	// sphere, sent away by the body, does not spend in them.
+	void RecountPushesAfterImpact(const FWheelPushAhead& Ahead, const USphereSubBody& Sphere, float Delta, float TimePassed);
 	// Part of the car's velocity that comes from this push while the contact is answered, zero otherwise. For a response that needs
 	// the velocity the car had before it.
 	const FVector& GetPushAheadVelocity() const { return PushAheadVelocity; }

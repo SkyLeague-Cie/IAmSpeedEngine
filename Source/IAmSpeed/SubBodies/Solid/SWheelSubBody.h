@@ -154,6 +154,20 @@ public:
     // That push, as a force over the whole step: the one of a wheel that just touches, at the velocity the car has now, times the part of
     // the step it lasts. False for any other wheel. Changes nothing in the wheel.
     bool TryComputePushNearSphere(FVector& OutForce, FVector& OutPoint);
+    // What the push of this step gives the car. The car tells it once it is applied, for TakeBackPushAfterImpact.
+    void KeepPushOnSphere(const FVector& Acceleration, const FVector& SpinAcceleration);
+    // A push around the step counts on a sphere that keeps its speed. A sphere that the body behind the wheel sends back spends less
+    // time in the wheel, or never reaches it. To call just before the body answers, then once it has answered.
+    void ObserveSphereBeforeImpact(const USphereSubBody& Sphere, float Delta);
+    // What to take back, times Share, for the time that the sphere does not spend in the wheel. OutVelocity and OutSpin: of what the push
+    // of this step gives the car. OutImpulse, at OutPoint: of what the push of the next step would give for such time. The sphere stays
+    // counted for what is left. False, and nothing changes, when the sphere was not seen before or does not leave.
+    bool TakeBackPushAfterImpact(const USphereSubBody& Sphere, float Delta, float TimePassed, double Share, FVector& OutVelocity, FVector& OutSpin,
+        FVector& OutImpulse, FVector& OutPoint);
+    // The same in steps. The body meets the sphere Passed after the start of the step, this deep in the wheel (negative: before the wheel
+    // reaches it), closing in by Closing per step before, leaving by Leaving per step after. OutNow: the part of the push of this step that
+    // counts time out of the wheel, 0 to 1. OutNext: for how many steps the push of the next step would.
+    static void StepsOutOfSphere(double Depth, double Closing, double Leaving, double Passed, double& OutNow, double& OutNext);
     // The force of this step once more, at the velocity the car has now: for a wheel on a sphere it lets through, when something
     // changed that velocity at once. The spring does not move. False, and nothing changes, for any other wheel.
     bool RenewPushOnSphere();
@@ -319,8 +333,16 @@ private:
         uint32 LocalFrame = 0;
         double Steps = 1.0;
         TOptional<SHitResult> Near; // for a wheel out of the sphere at this instant: where it meets it, moved into its reach
+        FVector Acceleration = FVector::ZeroVector, SpinAcceleration = FVector::ZeroVector; // see KeepPushOnSphere
     };
     TOptional<FPushOnSphere> PushOnSphere;
+    // See ObserveSphereBeforeImpact. It lives during one response only. Both in cm, the second per step, closing in.
+    struct FSphereBeforeImpact
+    {
+        SHitResult Contact;
+        double Depth = 0.0, Travel = 0.0;
+    };
+    TOptional<FSphereBeforeImpact> SphereBeforeImpact;
     // For how many steps the contact of this wheel pushes, when PushOnSphere is set: not at all if the sphere is only near.
     float LengthOfContactPush() const;
     // From the bottom of the wheel at full spring length up to the contact, along the suspension, in cm.

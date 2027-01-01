@@ -1059,6 +1059,66 @@ bool USWheelSubBody::TryComputePushNearSphere(FVector& OutForce, FVector& OutPoi
     return Force > 0.0f;
 }
 
+void USWheelSubBody::KeepPushOnSphere(const FVector& Acceleration, const FVector& SpinAcceleration)
+{
+    if (!PushOnSphere.IsSet()) return;
+    PushOnSphere->Acceleration = Acceleration;
+    PushOnSphere->SpinAcceleration = SpinAcceleration;
+}
+
+void USWheelSubBody::ObserveSphereBeforeImpact(const USphereSubBody& Sphere, float Delta)
+{
+    SphereBeforeImpact.Reset();
+    if (!LetsSpheresThrough() || !ParentComponent || !PWheel || !PSuspension || !WheelComponent
+        || (IsOnGround() && CurrentHit.SubBody.Get() != &Sphere))
+        return;
+    FSphereBeforeImpact Seen;
+    if (ProbeSuspensionOnSpheres(Seen.Contact, Delta, &Sphere, SearchBeyondWheel(Sphere, Delta))
+        && ReadDepthAndTravel(Seen.Contact, Sphere, Delta, Seen.Depth, Seen.Travel))
+        SphereBeforeImpact = Seen;
+}
+
+void USWheelSubBody::StepsOutOfSphere(double Depth, double Closing, double Leaving, double Passed, double& OutNow, double& OutNext)
+{
+    OutNow = OutNext = 0.0;
+    if (Closing <= 0.0 || Leaving <= 0.0) return;
+    // When the sphere reaches the wheel, and when it leaves it. The other way round, it never reaches it.
+    const double In = Passed - Depth / Closing, Out = Passed + Depth / Leaving;
+    // The push of this step counts from half a step before its start to half a step after, the one of the next step from there on.
+    const double From = FMath::Max(-0.5, In);
+    if (From < 0.5) OutNow = 1.0 - FMath::Clamp((FMath::Min(Out, 0.5) - From) / (0.5 - From), 0.0, 1.0);
+    OutNext = FMath::Max(0.0, FMath::Min(Out, 1.5) - 0.5 - FMath::Max(0.0, FMath::Min(Out, 1.5) - FMath::Max(0.5, In)));
+}
+
+bool USWheelSubBody::TakeBackPushAfterImpact(const USphereSubBody& Sphere, float Delta, float TimePassed, double Share, FVector& OutVelocity, FVector& OutSpin,
+    FVector& OutImpulse, FVector& OutPoint)
+{
+    const TOptional<FSphereBeforeImpact> Seen = SphereBeforeImpact;
+    SphereBeforeImpact.Reset();
+    double Depth, Travel, Now, Next;
+    if (!Seen.IsSet() || Delta <= 0.0f || !ReadDepthAndTravel(Seen->Contact, Sphere, Delta, Depth, Travel)) return false;
+    StepsOutOfSphere(Seen->Depth, Seen->Travel, -Travel, FMath::Clamp(double(TimePassed) / double(Delta), 0.0, 1.0), Now, Next);
+    OutVelocity = OutSpin = OutImpulse = FVector::ZeroVector;
+    const bool bPushed = PushOnSphere.IsSet() && PushOnSphere->Sphere.Get() == &Sphere && PushOnSphere->LocalFrame == ParentComponent->NumFrame();
+    if (!bPushed) Now = 0.0;
+    if (Now <= 0.0 && Next <= 0.0) return false;
+    if (Now > 0.0)
+    {
+        // Another impact in this step finds what is left.
+        const double Part = Share * Now;
+        OutVelocity = (Part * Delta) * PushOnSphere->Acceleration;
+        OutSpin = (Part * Delta) * PushOnSphere->SpinAcceleration;
+        PushOnSphere->Acceleration *= 1.0 - Part;
+        PushOnSphere->SpinAcceleration *= 1.0 - Part;
+        PushOnSphere->Steps *= 1.0 - Part;
+    }
+    SHitResult Touched = Seen->Contact;
+    MoveIntoReach(Touched);
+    OutPoint = Touched.ImpactPoint;
+    if (Next > 0.0) OutImpulse = (Share * Next * Delta * ComputePushAt(Touched)) * Touched.ImpactNormal;
+    return true;
+}
+
 void USWheelSubBody::MeasurePushOnSphere(float Delta, bool bAroundStep)
 {
     ForgetPushOnSphere();
@@ -1099,6 +1159,7 @@ void USWheelSubBody::MeasurePushOnSphere(float Delta, bool bAroundStep)
 void USWheelSubBody::ForgetPushOnSphere()
 {
     PushOnSphere.Reset();
+    SphereBeforeImpact.Reset();
 }
 
 bool USWheelSubBody::RecallSphereAtImpact(SHitResult& OutHit) const

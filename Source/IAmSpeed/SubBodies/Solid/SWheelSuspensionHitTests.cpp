@@ -435,6 +435,39 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Not one that arrives later"), Wheel->PushesNearbySphere() || Wheel->TryComputePushNearSphere(Nearby, At));
     Show(-1.0, -Travel);
     TestTrue(TEXT("One that has just left still counts"), Wheel->PushesNearbySphere());
+    // The body behind the wheel sends the sphere back inside a step. This step and the next one count on a sphere that keeps its speed;
+    // once the time out of the wheel is taken back, what is left is the time the sphere spends in it.
+    for (const double Reaches : {-1.5, -0.3, 0.0, 0.2, 0.45, 0.6, 0.9})
+    {
+        for (const double Meets : {0.05, 0.3, 0.5, 0.8, 1.0})
+        {
+            for (const double Leaving : {1.0, 3.0, 5.0})
+            {
+                const double Depth = Travel * (Meets - Reaches), Leaves = Meets + Depth / Leaving;
+                double Now = 0.0, Next = 0.0;
+                USWheelSubBody::StepsOutOfSphere(Depth, Travel, Leaving, Meets, Now, Next);
+                const double Counted = Within(-Travel * Reaches, Travel) * (1.0 - Now) + Within(Depth - Leaving * (1.0 - Meets), -Leaving) - Next;
+                TestEqual(*FString::Printf(TEXT("Reached at %.2f, sent back at %.2f by %.0f cm per step"), Reaches, Meets, Leaving), Counted,
+                    FMath::Max(0.0, FMath::Min(Leaves, 1.5) - FMath::Max(Reaches, -0.5)), 1.e-9);
+            }
+        }
+    }
+    const FVector Given(0.0, 30.0, 6000.0), Turned(12.0, 0.0, 0.0);
+    FVector OfVelocity, OfSpin, Impulse;
+    const auto SendBack = [&](double PerStep)
+    {
+        Show(-1.0, Travel);
+        Wheel->KeepPushOnSphere(Given, Turned);
+        Wheel->ObserveSphereBeforeImpact(*Passing, Delta);
+        Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, PerStep / Delta));
+        return Wheel->TakeBackPushAfterImpact(*Passing, Delta, 0.0f, 0.5, OfVelocity, OfSpin, Impulse, At);
+    };
+    TestFalse(TEXT("A sphere that the body does not send back stays counted"), SendBack(-1.0));
+    TestTrue(TEXT("One sent back before the wheel reaches it does not"), SendBack(3.0));
+    TestTrue(TEXT("Half of this push, as asked"), OfVelocity.Equals(0.5 * Delta * Given, 1.e-9) && OfSpin.Equals(0.5 * Delta * Turned, 1.e-9) && Impulse.IsZero());
+    TestFalse(TEXT("The same impact counts once"), Wheel->TakeBackPushAfterImpact(*Passing, Delta, 0.0f, 0.5, OfVelocity, OfSpin, Impulse, At));
+    Wheel->ObserveSphereBeforeImpact(*Passing, Delta);
+    TestFalse(TEXT("Nor does a sphere that already leaves"), Wheel->TakeBackPushAfterImpact(*Passing, Delta, 0.0f, 0.5, OfVelocity, OfSpin, Impulse, At));
     // In the sphere, the contact of the wheel pushes, and a shorter time when it is about to leave.
     Show(8.0, Travel);
     Wheel->UpdateSuspension(Delta);

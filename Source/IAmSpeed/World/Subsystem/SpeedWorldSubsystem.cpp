@@ -4060,6 +4060,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             }
             USpeedWheeledComponent* BrakedCar = nullptr;
             ISpeedComponent* BrakedBySphere = nullptr;
+            const USphereSubBody* BrakingSphere = nullptr;
             USpeedWheeledComponent::FWheelPushAhead PushAhead;
             // Wheels that let spheres through read this sphere now: the response sends it away before the end of the step.
             if (RollingBodyA && RollingBodyB)
@@ -4078,6 +4079,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                     Wheeled->PushOffSphereBeforeImpact(*Sphere, Hit.Hit.ImpactPoint, Hit.Hit.ImpactNormal, Dt, TimePassed, PushAhead);
                     BrakedCar = Wheeled;
                     BrakedBySphere = Met[Side]->GetParentComponent();
+                    BrakingSphere = Sphere;
                 }
             }
             ISpeedComponent* TurningCar = nullptr;
@@ -4160,7 +4162,11 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                     FVector::DotProduct(TurningCar->GetPhysVelocityAtPoint(Hit.Hit.ImpactPoint) - MetSphere->GetPhysVelocityAtPoint(Hit.Hit.ImpactPoint), Approach));
 #endif
             }
-            if (BrakedCar && BrakedBySphere) BrakedCar->GiveBackPushAhead(PushAhead, *BrakedBySphere);
+            if (BrakedCar && BrakedBySphere)
+            {
+                BrakedCar->GiveBackPushAhead(PushAhead, *BrakedBySphere);
+                BrakedCar->RecountPushesAfterImpact(PushAhead, *BrakingSphere, Dt, TimePassed);
+            }
             for (const auto& Aside : ArcsAside) Aside.Key->PutStepArcsBack(Aside.Value);
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
             Speed::CollisionMatrix042::FObserver::After(MatrixResolution042);
