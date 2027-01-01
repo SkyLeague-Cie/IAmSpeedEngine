@@ -25,6 +25,18 @@ double SlipFrictionShare(const FVector& NormalBoxToSphere, const FVector& BoxUp,
 // bKeepLeaving false: a ball that leaves the car has no gap, so it is not touched again while it is still inside.
 // BoxOwner: a velocity it has just received and that a once-per-step engine has not seen yet does not change the distance.
 IAMSPEED_API float ContactGapCm(const SSphere& Sphere, const SBox& Box, const ::ISpeedComponent* BoxOwner, bool bKeepLeaving = true);
+// A ball already inside the gap touches where it is. Measured again with the radius raised by that gap, its distance is zero up to the
+// rounding of a float, 4e-6 cm at the size of the ball, and the sign of a rounding says nothing: such a hit does not start inside the box.
+// A ball that really is inside the box has no gap, so it keeps its depth. Without a gap nothing changes.
+inline void TouchInsideGap(const float Gap, SHitResult& Hit)
+{
+    constexpr float RoundingCm = 1.e-4f;
+    if (Gap > 0.0f && Hit.bStartPenetrating && Hit.PenetrationDepth <= RoundingCm)
+    {
+        Hit.bStartPenetrating = false;
+        Hit.PenetrationDepth = 0.0f;
+    }
+}
 // p.IAmSpeed.Collision.CarBallContactStepMean: pose at which a ball-hitbox hit is solved, relative to the hitbox.
 struct FStepMeanHit
 {

@@ -72,10 +72,12 @@ bool IBoxSweeper::SweepVsSpheres(UWorld* World, SHitResult& OutHit, const float&
 
         SSphere OSphere = OtherSphere->MakeSphere(); // useless to pass TimePassed here since every SubBodies are updated to current TimePassed before sweeping
 
-        OSphere.Radius += Speed::CarBallContact::ContactGapCm(OSphere, ThisBox, GetSweptBoxOwner(), false);
+        const float Gap = Speed::CarBallContact::ContactGapCm(OSphere, ThisBox, GetSweptBoxOwner(), false);
+        OSphere.Radius += Gap;
 
         if (!ThisBox.TryIntersectNextFrame(OSphere, Delta, SpeedConstants::NbCCDSubsteps, Hit))
             continue;
+        Speed::CarBallContact::TouchInsideGap(Gap, Hit);
 
         if (Hit.TOI < BestTOI)
         {

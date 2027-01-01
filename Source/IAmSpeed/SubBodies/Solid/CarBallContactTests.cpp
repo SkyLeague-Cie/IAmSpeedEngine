@@ -47,4 +47,44 @@ bool FCarBallContactTurnAheadTest::RunTest(const FString&)
     TestTrue(TEXT("A small change of direction changes it a little"), Largest <= 2.0 * Added.Size() * FMath::DegreesToRadians(0.1) + 1e-9);
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCarBallContactInsideGapTest,"IAmSpeed.Collision.CarBallContact.InsideGap",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FCarBallContactInsideGapTest::RunTest(const FString&)
+{
+    using Speed::CarBallContact::TouchInsideGap;
+    constexpr float Radius = 91.25f;
+    FRandomStream Random(310127);
+    Speed::SBox Box(FVector(310.0, -120.0, 48.0), FVector(60.0, 42.0, 18.0), FRotator(12.0, 35.0, -8.0).Quaternion(),
+        FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector);
+    Box.bProductionNonpenetratingSphereContacts = true;
+    const auto HitAt = [&](const float Above, const bool bWithGap, SHitResult& Hit)
+    {
+        const FVector Local(Random.FRandRange(-50.f, 50.f), Random.FRandRange(-35.f, 35.f), Box.Max.Z + Radius + Above);
+        Speed::SSphere Ball(Box.WorldCenter + Box.Rot.RotateVector(Local), Radius, -200.0 * Box.Rot.GetAxisZ(), FVector::ZeroVector);
+        Ball.bProductionNonpenetratingBoxContacts = true;
+        // What ContactGapCm gives for a ball closer than the gap: its own distance. Nothing for a ball inside the box.
+        const float Gap = bWithGap ? FMath::Max(0.0f, Box.SphereOBBSeparation(Box.Rot, Box.WorldCenter, Ball.Center, Radius, nullptr, true)) : 0.0f;
+        Ball.Radius = Radius + Gap;
+        const bool bHit = Box.TryIntersectNextFrame(Ball, 1.0f / 120.0f, 8, Hit);
+        TouchInsideGap(Gap, Hit);
+        return bHit;
+    };
+    for (int32 Sample = 0; Sample < 2000; ++Sample)
+    {
+        SHitResult Hit;
+        if (!TestTrue(TEXT("A ball inside the gap touches"), HitAt(Random.FRandRange(0.01f, 1.9f), true, Hit)) ||
+            !TestTrue(TEXT("It touches at once"), Hit.TOI < 1.e-6f) ||
+            !TestFalse(TEXT("It never starts inside the box"), Hit.bStartPenetrating) ||
+            !TestTrue(TEXT("It has no depth"), Hit.PenetrationDepth <= 1.e-4f)) return false;
+    }
+    SHitResult Inside;
+    TestTrue(TEXT("A ball inside the box touches"), HitAt(-0.5f, true, Inside));
+    TestTrue(TEXT("A ball inside the box keeps its depth"), Inside.bStartPenetrating && FMath::IsNearlyEqual(Inside.PenetrationDepth, 0.5f, 1.e-3f));
+    SHitResult Rounding(true, FVector::ZeroVector, FVector::UpVector, 0.0f);
+    Rounding.bStartPenetrating = true;
+    Rounding.PenetrationDepth = 3.8e-6f;
+    TouchInsideGap(0.0f, Rounding);
+    TestTrue(TEXT("Without a gap nothing changes"), Rounding.bStartPenetrating && Rounding.PenetrationDepth == 3.8e-6f);
+    return true;
+}
 #endif
