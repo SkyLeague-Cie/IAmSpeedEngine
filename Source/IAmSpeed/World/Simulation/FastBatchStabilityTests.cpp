@@ -23,8 +23,8 @@ struct FLocalFastBatchFixtureAccess
     }
     static ESimulationWorkerResult Drive(ASpeedPhysicsSimulation& Driver, bool Batch)
     {
-        return Batch ? Driver.DriveSimulation(1.f / 300.f, 0.f)
-                     : Driver.DriveOwnedWorkerPulse(1.f / 300.f, 0.f);
+        return Batch ? Driver.DriveSimulation(FCanonicalFrameContext::CanonicalPhysicalDeltaTime, 0.f)
+                     : Driver.DriveOwnedWorkerPulse(FCanonicalFrameContext::CanonicalPhysicalDeltaTime, 0.f);
     }
     static uint64 Frame(const ASpeedPhysicsSimulation& Driver) { return Driver.CanonicalNumFrame; }
 };
@@ -169,19 +169,34 @@ bool RunBatchFixture(FAutomationTestBase& Test, bool Batch, bool Exhaust, FBatch
     const bool Finished = !Owner.IsRunning(); Owner.StopAndJoin();
     if (!Test.TestTrue(TEXT("bounded joined owner"), Finished && SawIdle && !Invalid)) return false;
     const int32 Count = Exhaust ? 16 : 90;
-    bool Valid = Control.Prepared.Num() == Count && Control.Committed.Num() == Count && Control.Values.Num() == Count
-        && Control.Deltas.Num() == Count && Driver->GetFrameHashes().Num() == Count
-        && Final == (Exhaust ? ESimulationWorkerResult::Failed : ESimulationWorkerResult::Complete)
-        && AdvancingCalls == (Batch ? 1u : uint32(Count)) && Control.Applied == (Exhaust ? 1u : 3u)
-        && !Driver->AllowsCameraPresentation();
-    for (int32 N = 0; N < Count && Valid; ++N)
+    // Each condition has its own check, so that a failure names its cause.
+    bool Counted = Test.TestEqual(TEXT("prepared frames"), Control.Prepared.Num(), Count);
+    Counted &= Test.TestEqual(TEXT("committed frames"), Control.Committed.Num(), Count);
+    Counted &= Test.TestEqual(TEXT("input values"), Control.Values.Num(), Count);
+    Counted &= Test.TestEqual(TEXT("recorded deltas"), Control.Deltas.Num(), Count);
+    Counted &= Test.TestEqual(TEXT("frame hashes"), Driver->GetFrameHashes().Num(), Count);
+    bool Valid = Test.TestEqual(TEXT("terminal result"), int32(Final),
+        int32(Exhaust ? ESimulationWorkerResult::Failed : ESimulationWorkerResult::Complete));
+    Valid &= Test.TestEqual(TEXT("advancing calls"), AdvancingCalls, Batch ? 1u : uint32(Count));
+    Valid &= Test.TestEqual(TEXT("applied inputs"), Control.Applied, Exhaust ? 1u : 3u);
+    Valid &= Test.TestFalse(TEXT("no camera presentation"), Driver->AllowsCameraPresentation());
+    if (!Counted) return false;
+    int32 WrongPrepared = INDEX_NONE, WrongCommitted = INDEX_NONE, WrongValue = INDEX_NONE, WrongDelta = INDEX_NONE;
+    const auto KeepFirst = [](int32& First, bool Right, int32 N) { if (!Right && First == INDEX_NONE) First = N; };
+    const float Delta = FCanonicalFrameContext::CanonicalPhysicalDeltaTime;
+    for (int32 N = 0; N < Count; ++N)
     {
-        const float Delta = 1.f / 300.f;
         const uint8 Expected = N < 17 ? 3 : (N < 47 ? 7 : 11);
-        Valid &= Control.Prepared[N] == uint64(N) && Control.Committed[N] == uint64(N)
-            && Control.Values[N] == Expected && FMemory::Memcmp(&Control.Deltas[N], &Delta, sizeof(float)) == 0;
+        KeepFirst(WrongPrepared, Control.Prepared[N] == uint64(N), N);
+        KeepFirst(WrongCommitted, Control.Committed[N] == uint64(N), N);
+        KeepFirst(WrongValue, Control.Values[N] == Expected, N);
+        KeepFirst(WrongDelta, FMemory::Memcmp(&Control.Deltas[N], &Delta, sizeof(float)) == 0, N);
     }
-    if (!Test.TestTrue(TEXT("all frames, inputs, exact delta and terminal policy retained"), Valid)) return false;
+    Valid &= Test.TestEqual(TEXT("first frame prepared out of order"), WrongPrepared, int32(INDEX_NONE));
+    Valid &= Test.TestEqual(TEXT("first frame committed out of order"), WrongCommitted, int32(INDEX_NONE));
+    Valid &= Test.TestEqual(TEXT("first frame with a wrong input"), WrongValue, int32(INDEX_NONE));
+    Valid &= Test.TestEqual(TEXT("first frame without the exact canonical delta"), WrongDelta, int32(INDEX_NONE));
+    if (!Valid) return false;
     Out.Hashes = Driver->GetFrameHashes(); Out.Frames = Control.Committed; Out.Values = Control.Values;
     return true;
 }

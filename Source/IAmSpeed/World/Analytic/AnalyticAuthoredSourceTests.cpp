@@ -222,27 +222,43 @@ bool FIAmSpeedAuthoredBindingTransactionTest::RunTest(const FString&)
 	if (!TestNotNull(TEXT("backend exists"), Backend)) return false;
 	const int32 Previous = Backend->GetInt(); Backend->Set(2, ECVF_SetByCode);
 	ON_SCOPE_EXIT { Backend->Set(Previous, ECVF_SetByCode); };
-	FAuthoredWorldFixture Fixture(TEXT("/Temp/AuthoredBindingTransaction"));
-	if (!TestTrue(TEXT("fixture ready"), Fixture.IsReady())) return false;
-	USpeedWorldSubsystem* Bridge = Fixture.World->GetSubsystem<USpeedWorldSubsystem>();
-	if (!TestNotNull(TEXT("bridge exists"), Bridge)) return false;
-	Bridge->OnWorldBeginPlay(*Fixture.World);
-	TestNotNull(TEXT("authored-only immutable world built"), Bridge->GetAnalyticWorldData());
-	TestTrue(TEXT("published source resolves actual primitive"), Bridge->FindAnalyticSourceComponent(17).Get() == Fixture.Contact);
-	// Binding succeeds first, then immutable payload validation fails. Nothing
-	// may publish even though there are no mesh components in this inventory.
-	Fixture.Asset->SourceHash = 0;
-	AddExpectedError(TEXT("[AnalyticAuthorityCoverageMissing]"), EAutomationExpectedErrorFlags::Contains, 1);
-	Bridge->OnWorldBeginPlay(*Fixture.World);
-	TestNull(TEXT("invalid zero-mesh bake cannot become an empty world"), Bridge->GetAnalyticWorldData());
-	TestNull(TEXT("failed build does not leak provisional source map"), Bridge->FindAnalyticSourceComponent(17).Get());
-	Fixture.Asset->SourceHash = 41;
-	auto* Duplicate = NewObject<USpeedAnalyticSourceComponent>(Fixture.Owner, TEXT("Duplicate"));
-	Fixture.Owner->AddInstanceComponent(Duplicate); Duplicate->RegisterComponent();
-	AddExpectedError(TEXT("[AnalyticSourceBinding] Ambiguous declarations"), EAutomationExpectedErrorFlags::Contains, 1);
-	Bridge->OnWorldBeginPlay(*Fixture.World);
-	TestNull(TEXT("multiple declarations on the same owner rejected"), Bridge->GetAnalyticWorldData());
-	TestNull(TEXT("ambiguous declaration publishes no mapping"), Bridge->FindAnalyticSourceComponent(17).Get());
+	// A world begins play once, so each case has its own world.
+	// The messages are plain text: as a regular expression, "[...]" is a set of letters.
+	{
+		FAuthoredWorldFixture Fixture(TEXT("/Temp/AuthoredBindingPublished"));
+		if (!TestTrue(TEXT("fixture ready"), Fixture.IsReady())) return false;
+		USpeedWorldSubsystem* Bridge = Fixture.World->GetSubsystem<USpeedWorldSubsystem>();
+		if (!TestNotNull(TEXT("bridge exists"), Bridge)) return false;
+		Bridge->OnWorldBeginPlay(*Fixture.World);
+		TestNotNull(TEXT("authored-only immutable world built"), Bridge->GetAnalyticWorldData());
+		TestTrue(TEXT("published source resolves actual primitive"), Bridge->FindAnalyticSourceComponent(17).Get() == Fixture.Contact);
+	}
+	{
+		// Binding succeeds first, then immutable payload validation fails. Nothing
+		// may publish even though there are no mesh components in this inventory.
+		FAuthoredWorldFixture Fixture(TEXT("/Temp/AuthoredBindingInvalid"));
+		if (!TestTrue(TEXT("fixture ready"), Fixture.IsReady())) return false;
+		USpeedWorldSubsystem* Bridge = Fixture.World->GetSubsystem<USpeedWorldSubsystem>();
+		if (!TestNotNull(TEXT("bridge exists"), Bridge)) return false;
+		Fixture.Asset->SourceHash = 0;
+		AddExpectedErrorPlain(TEXT("Detail=Generated analytical data has no source hash."), EAutomationExpectedErrorFlags::Contains, 1);
+		AddExpectedErrorPlain(TEXT("[AnalyticAuthorityCoverageMissing]"), EAutomationExpectedErrorFlags::Contains, 1);
+		Bridge->OnWorldBeginPlay(*Fixture.World);
+		TestNull(TEXT("invalid zero-mesh bake cannot become an empty world"), Bridge->GetAnalyticWorldData());
+		TestNull(TEXT("failed build does not leak provisional source map"), Bridge->FindAnalyticSourceComponent(17).Get());
+	}
+	{
+		FAuthoredWorldFixture Fixture(TEXT("/Temp/AuthoredBindingAmbiguous"));
+		if (!TestTrue(TEXT("fixture ready"), Fixture.IsReady())) return false;
+		USpeedWorldSubsystem* Bridge = Fixture.World->GetSubsystem<USpeedWorldSubsystem>();
+		if (!TestNotNull(TEXT("bridge exists"), Bridge)) return false;
+		auto* Duplicate = NewObject<USpeedAnalyticSourceComponent>(Fixture.Owner, TEXT("Duplicate"));
+		Fixture.Owner->AddInstanceComponent(Duplicate); Duplicate->RegisterComponent();
+		AddExpectedErrorPlain(TEXT("[AnalyticSourceBinding] Ambiguous declarations"), EAutomationExpectedErrorFlags::Contains, 1);
+		Bridge->OnWorldBeginPlay(*Fixture.World);
+		TestNull(TEXT("multiple declarations on the same owner rejected"), Bridge->GetAnalyticWorldData());
+		TestNull(TEXT("ambiguous declaration publishes no mapping"), Bridge->FindAnalyticSourceComponent(17).Get());
+	}
 	return !HasAnyErrors();
 }
 

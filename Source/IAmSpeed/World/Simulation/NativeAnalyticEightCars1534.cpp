@@ -256,7 +256,7 @@ bool FIAmSpeedNativeAnalyticEightCars1534::RunTest(const FString&)
  const int32 AvailablePrivate1534=EnsurePrivateFrameWorkers(7);
  if(AvailablePrivate1534<7){AddError(FString::Printf(TEXT("[NativeEightCars1534TopologyUnavailable] RequiredTotal=8 AvailablePrivate=%d Status=UNKNOWN_TOPOLOGY_NOT_EXECUTION"),AvailablePrivate1534));return false;}
  AddExpectedMessagePlain(TEXT("[WheelSuspensionBinding] subbodies="),ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,CarCount*4);
- const uint32 OldFPS=ASpeedPhysicsSimulation::EngineFPS;ASpeedPhysicsSimulation::EngineFPS=300;
+ const uint32 OldFPS=ASpeedPhysicsSimulation::EngineFPS;ASpeedPhysicsSimulation::EngineFPS=FCanonicalFrameContext::PhysicsFramesPerSecond;
  ON_SCOPE_EXIT{ASpeedPhysicsSimulation::EngineFPS=OldFPS;};
  FEightCarCVar1534 Canonical(TEXT("p.IAmSpeed.CanonicalFrame.Enabled"),1),Host(TEXT("p.IAmSpeed.Simulation.ExecutionMode"),2);
  FEightCarCVar1534 Tensor(TEXT("p.IAmSpeed.Parallel.TensorCellWave1213"),1),Observe(TEXT("p.IAmSpeed.Parallel.TensorCellObserve1213"),1);
@@ -372,7 +372,7 @@ bool FIAmSpeedNativeAnalyticEightCars1534::RunTest(const FString&)
     Body->SetLocalOffset(Offset);Body->SetRadiusForConfiguration(30);
    }
    FString Reason;if(!TestTrue(TEXT("all production wheel storage admitted"),C->ValidateSimulationBindings(Reason)))return false;
-   C->SetEngineFPS(300);C->SetImmediateMovementForTesting();C->EnableGenericCameraInput(true);
+   C->SetEngineFPS(FCanonicalFrameContext::PhysicsFramesPerSecond);C->SetImmediateMovementForTesting();C->EnableGenericCameraInput(true);
    C->SetHeldCameraYaw(.125f);C->SetHeldCameraPitch(-.0625f);
    SKinematic K;K.Location=FVector(-500+3000*(A%2),-900+600*(A/2),45);K.Velocity=FVector(300+A*7,25-A,-40);
    K.Rotation=FQuat::Identity;K.AngularVelocity=FVector::ZeroVector;C->SetKinematicState(K);
@@ -601,7 +601,7 @@ bool FIAmSpeedNativeAnalyticEightCars1534::RunTest(const FString&)
     if(!Cars[A]->TryInstallPhysicsPhaseObserver(*PrepareWitnesses[A])){Failed=true;FailureLine=__LINE__;return ESimulationWorkerResult::Failed;}
     ++InstalledPrepareObservers;
    }
-   const auto Pulse=Driver->DriveOwnedWorkerPulse(1.f/300,float(N)/300);
+   const auto Pulse=Driver->DriveOwnedWorkerPulse(FCanonicalFrameContext::CanonicalPhysicalDeltaTime,float(N)*FCanonicalFrameContext::CanonicalPhysicalDeltaTime);
    if(Driver->CanonicalNumFrame==N&&Pulse==ESimulationWorkerResult::Idle)return ESimulationWorkerResult::Idle;
    if((Pulse!=ESimulationWorkerResult::Advanced&&Pulse!=ESimulationWorkerResult::Complete)||Driver->CanonicalNumFrame!=N+1)
    {Failed=true;FailureLine=__LINE__;return ESimulationWorkerResult::Failed;}
@@ -611,7 +611,7 @@ bool FIAmSpeedNativeAnalyticEightCars1534::RunTest(const FString&)
    W::Add(Row.NumericContext1534,uint32(sizeof(NumericAfterPhysics.Environment)));
    Row.NumericContext1534.Append(reinterpret_cast<const uint8*>(&NumericAfterPhysics.Environment),sizeof(NumericAfterPhysics.Environment));
    W::Add(Row.NumericContext1534,NumericAfterPhysics.VectorControl);W::Add(Row.NumericContext1534,NumericAfterPhysics.bValid);
-   const float RequiredDelta=1.f/300;
+   const float RequiredDelta=FCanonicalFrameContext::CanonicalPhysicalDeltaTime;
    if(Control.PreparedFrames.Num()!=int32(N+1)||Control.PreparedDeltas.Num()!=int32(N+1)||Control.PreparedFrames.Last()!=N
     ||FMemory::Memcmp(&Control.PreparedDeltas.Last(),&RequiredDelta,sizeof(float))!=0)
    {Failed=true;FailureLine=__LINE__;return ESimulationWorkerResult::Failed;}
@@ -1004,7 +1004,7 @@ bool FIAmSpeedNativeAnalyticEightCars1534::RunTest(const FString&)
   for(uint32 N=0;N<Frames;++N)
   {
    const auto& Row=Seen[N];
-   if(!TestTrue(TEXT("exact N and publication cover every300Hz frame"),Row.bComplete&&Row.Frame==N&&Row.Publication==N+1))return false;
+   if(!TestTrue(TEXT("exact N and publication cover every canonical frame"),Row.bComplete&&Row.Frame==N&&Row.Publication==N+1))return false;
    if(!TestTrue(FString::Printf(TEXT("N%u exact base observer is complete after joined production work"),N),Row.BaseWitnessComplete1534))return false;
    TMap<uint64,FrameParallel::FJoinedActorBaseEvent1534> ComputedItems1534;TSet<uint64> ConsumedItems1534;TSet<uint32> ComputedProducers1534,UsefulProducers1534;int32 PerCarConsumed1534[CarCount]={};
    for(const auto& E:Row.BaseEvents1534)

@@ -193,7 +193,7 @@ bool FIAmSpeedNativeAnalyticGrounded1368::RunTest(const FString&)
  ON_SCOPE_EXIT{LaneVar->Set(OldLane,ECVF_SetByCode);MinVar->Set(OldMin,ECVF_SetByCode);WaveVar->Set(OldWave,ECVF_SetByCode);Backend->Set(OldBackend,ECVF_SetByCode);};
  if(!TestTrue(TEXT("native private workers available"),EnsurePrivateFrameWorkers(FFrameParallelPolicy::MaximumLanes-1)>0))return false;
  AddExpectedMessagePlain(TEXT("[WheelSuspensionBinding] subbodies="),ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,CarCount*60);
- const uint32 OldFPS=ASpeedPhysicsSimulation::EngineFPS;ASpeedPhysicsSimulation::EngineFPS=300;
+ const uint32 OldFPS=ASpeedPhysicsSimulation::EngineFPS;ASpeedPhysicsSimulation::EngineFPS=FCanonicalFrameContext::PhysicsFramesPerSecond;
  ON_SCOPE_EXIT{ASpeedPhysicsSimulation::EngineFPS=OldFPS;};
  FContactCVar1368 Canonical(TEXT("p.IAmSpeed.CanonicalFrame.Enabled"),1),Host(TEXT("p.IAmSpeed.Simulation.ExecutionMode"),2);
  FContactCVar1368 Tensor(TEXT("p.IAmSpeed.Parallel.TensorCellWave1213"),1),Observe(TEXT("p.IAmSpeed.Parallel.TensorCellObserve1213"),1);
@@ -311,7 +311,7 @@ bool FIAmSpeedNativeAnalyticGrounded1368::RunTest(const FString&)
     Body->SetLocalOffset(Offset);Body->SetRadiusForConfiguration(30);
    }
    FString Reason;if(!TestTrue(TEXT("all production wheel storage admitted"),C->ValidateSimulationBindings(Reason)))return false;
-   C->SetEngineFPS(300);C->SetImmediateMovementForTesting();C->EnableGenericCameraInput(true);
+   C->SetEngineFPS(FCanonicalFrameContext::PhysicsFramesPerSecond);C->SetImmediateMovementForTesting();C->EnableGenericCameraInput(true);
    C->SetHeldCameraYaw(.125f);C->SetHeldCameraPitch(-.0625f);
    SKinematic K;K.Location=FVector(-500+3000*A,-400+800*A,45);K.Velocity=FVector(300+A*7,25-A,-40);
    K.Rotation=FQuat::Identity;K.AngularVelocity=FVector::ZeroVector;C->SetKinematicState(K);
@@ -492,13 +492,13 @@ bool FIAmSpeedNativeAnalyticGrounded1368::RunTest(const FString&)
     if(!Cars[A]->TryInstallPhysicsPhaseObserver(*PrepareWitnesses[A])){Failed=true;FailureLine=__LINE__;return ESimulationWorkerResult::Failed;}
     ++InstalledPrepareObservers;
    }
-   const auto Pulse=Driver->DriveOwnedWorkerPulse(1.f/300,float(N)/300);
+   const auto Pulse=Driver->DriveOwnedWorkerPulse(FCanonicalFrameContext::CanonicalPhysicalDeltaTime,float(N)*FCanonicalFrameContext::CanonicalPhysicalDeltaTime);
    if(Driver->CanonicalNumFrame==N&&Pulse==ESimulationWorkerResult::Idle)return ESimulationWorkerResult::Idle;
    if((Pulse!=ESimulationWorkerResult::Advanced&&Pulse!=ESimulationWorkerResult::Complete)||Driver->CanonicalNumFrame!=N+1)
    {Failed=true;FailureLine=__LINE__;return ESimulationWorkerResult::Failed;}
    const auto NumericAfterPhysics=CaptureFrameFloatingPointContext();FScopedFrameFloatingPointContext ObservationGuard(NumericAfterPhysics);
    if(!ObservationGuard.IsApplied()){Failed=true;FailureLine=__LINE__;return ESimulationWorkerResult::Failed;}
-   const float RequiredDelta=1.f/300;
+   const float RequiredDelta=FCanonicalFrameContext::CanonicalPhysicalDeltaTime;
    if(Control.PreparedFrames.Num()!=int32(N+1)||Control.PreparedDeltas.Num()!=int32(N+1)||Control.PreparedFrames.Last()!=N
     ||FMemory::Memcmp(&Control.PreparedDeltas.Last(),&RequiredDelta,sizeof(float))!=0)
    {Failed=true;FailureLine=__LINE__;return ESimulationWorkerResult::Failed;}
@@ -875,7 +875,7 @@ bool FIAmSpeedNativeAnalyticGrounded1368::RunTest(const FString&)
   for(uint32 N=0;N<Frames;++N)
   {
    const auto& Row=Seen[N];
-   if(!TestTrue(TEXT("exact N and publication cover every300Hz frame"),Row.bComplete&&Row.Frame==N&&Row.Publication==N+1))return false;
+   if(!TestTrue(TEXT("exact N and publication cover every canonical frame"),Row.bComplete&&Row.Frame==N&&Row.Publication==N+1))return false;
    if(!Fast&&Lanes>1&&!TestTrue(TEXT("real camera calculation ran on worker plus owner validation"),Row.CameraNative>1))return false;
    ConsumedBaseTotal1430+=Row.BaseConsumed1430;UsefulBaseMax1430=FMath::Max(UsefulBaseMax1430,Row.BaseUsefulNative1430);
    WheelManifoldRows+=Row.WheelManifoldRows;TotalContacts+=Row.MainContacts;Computed+=Row.TensorComputed;Reused+=Row.TensorReused;Wasted+=Row.TensorWasted;

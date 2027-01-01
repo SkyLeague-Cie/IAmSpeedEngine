@@ -725,7 +725,8 @@ bool FIAmSpeedBoxEquilibriumWorldTest::RunTest(const FString& Parameters)
 	auto Data = MakeShared<Speed::Analytic::FAnalyticWorldData>();
 	Speed::Analytic::FBoundedPlane Plane;
 	Plane.SourceId = 1; Plane.SurfaceId = 2; Plane.FeatureId = 3; Plane.PrimitiveId = 4;
-	Plane.HalfExtents = FVector2d(10000, 10000);
+	// The fastest slide covers 2300 cm/s * 900 frames / 120 Hz = 17250 cm.
+	Plane.HalfExtents = FVector2d(20000, 20000);
 	Plane.BlockingChannels = MAX_uint64;
 	Plane.bAuthorityEligible = true;
 	Data->Planes.Add(Plane);
