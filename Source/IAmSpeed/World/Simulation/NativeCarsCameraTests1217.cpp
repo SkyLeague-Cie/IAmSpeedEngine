@@ -2,6 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "NativeSelectedStateBytesForTesting.h"
+#include "IAmSpeed/World/Simulation/CanonicalFrameContext.h"
 #include "IAmSpeed/World/Simulation/SpeedPhysicsSimulation.h"
 #include "IAmSpeed/World/Simulation/NativeExactInputFixture1304.h"
 #include "IAmSpeed/Actors/SpeedCar.h"
@@ -152,7 +153,7 @@ bool FIAmSpeedNativeCarsCamera1217::RunTest(const FString&)
    C->VehicleSimulationPT=MakeUnique<USpeedSimulation>();C->SkySimulation=static_cast<USpeedSimulation*>(C->VehicleSimulationPT.Get());C->SkySimulation->Init(Vehicle);
    C->BindWheelSimulationPointers();
    FString Reason;if(!TestTrue(TEXT("all production wheel storage admitted"),C->ValidateSimulationBindings(Reason)))return false;
-   C->SetEngineFPS(300);C->SetImmediateMovementForTesting();C->EnableGenericCameraInput(true);
+   C->SetEngineFPS(FCanonicalFrameContext::PhysicsFramesPerSecond);C->SetImmediateMovementForTesting();C->EnableGenericCameraInput(true);
    C->SetHeldCameraYaw(.125f);C->SetHeldCameraPitch(-.0625f);
    SKinematic K;K.Location=FVector(2500*A,125*A,10000+100*A);K.Velocity=FVector(300+A*7,25-A,15);
    K.Rotation=FRotator(3*A,11*A,0).Quaternion();K.AngularVelocity=FVector(.125*A,-.25,.375);C->SetKinematicState(K);
@@ -305,7 +306,7 @@ bool FIAmSpeedNativeCarsCamera1217::RunTest(const FString&)
    ResetFrameParallelStageTotals(EFrameParallelStage::Camera);
    FFrameSolveWitnessScope Ordered(N,Row.OrderedSolve,Pointers);
    const uint64 PulseBegin1420=FPlatformTime::Cycles64();
-   const auto Pulse=static_cast<ASpeedPhysicsSimulation*>(Driver)->DriveOwnedWorkerPulse(1.f/300,float(N)/300);
+   const auto Pulse=static_cast<ASpeedPhysicsSimulation*>(Driver)->DriveOwnedWorkerPulse(FCanonicalFrameContext::CanonicalPhysicalDeltaTime,float(N)*FCanonicalFrameContext::CanonicalPhysicalDeltaTime);
    Row.PulseCycles1420=FPlatformTime::Cycles64()-PulseBegin1420;
    const uint64 WitnessBegin1420=FPlatformTime::Cycles64();
    if(Driver->CanonicalNumFrame==N&&Pulse==ESimulationWorkerResult::Idle)return ESimulationWorkerResult::Idle;
@@ -450,7 +451,7 @@ bool FIAmSpeedNativeCarsCamera1217::RunTest(const FString&)
   for(uint32 N=0;N<Frames;++N)
   {
    const auto& Row=Seen[N];
-   if(!TestTrue(TEXT("exact N and publication cover every300Hz frame"),Row.bComplete&&Row.Frame==N&&Row.Publication==N+1))return false;
+   if(!TestTrue(TEXT("exact N and publication cover every canonical frame"),Row.bComplete&&Row.Frame==N&&Row.Publication==N+1))return false;
    if(Lanes>1&&(!TestTrue(TEXT("shadow actor arithmetic used distinct private threads; never counted useful"),Row.ShadowNative>1)
     ||!TestTrue(TEXT("original native dispatch remains bounded; shadow is separate"),Row.PrepareNative>=1&&Row.PrepareNative<=Lanes)
     ||!TestTrue(TEXT("real camera calculation ran on worker plus owner validation"),Row.CameraNative>1)))return false;
@@ -467,7 +468,7 @@ bool FIAmSpeedNativeCarsCamera1217::RunTest(const FString&)
   if(Lanes>1&&!TestTrue(TEXT("same observed native run consumed real multi-producer base arithmetic"),ConsumedBaseTotal1430>0&&UsefulBaseMax1430>1))return false;
   if(Lanes==1)Oracle=MoveTemp(Seen);
  }
- AddInfo(TEXT("Scope: 12 actual native cars;90 consecutive300Hz frames;sealed per-car producer commands and actual applied analog values;real canonical driver;ordered actual solve observer;real camera pose and full camera checkpoint equal at1/2/4/8/12 requested lanes. Camera uses at most2participants. Empty Analytic world deliberately isolates preparation/camera; zero main contacts is checked. Actor base arithmetic is reused only after exact input/FP validation at the native call site; original virtual/cache/wheel/callback paths remain on owner. Useful base producer counters are separate from shadow and requested lanes. This does not parallelize the complete actor preparation stage. The captured car-state subset is NOT all causally relevant transients: full physics/Stadium/derived Sky/contact equivalence remains UNKNOWN. No speedup or worker policy is qualified by this test."));
+ AddInfo(TEXT("Scope: 12 actual native cars;90 consecutive canonical frames;sealed per-car producer commands and actual applied analog values;real canonical driver;ordered actual solve observer;real camera pose and full camera checkpoint equal at1/2/4/8/12 requested lanes. Camera uses at most2participants. Empty Analytic world deliberately isolates preparation/camera; zero main contacts is checked. Actor base arithmetic is reused only after exact input/FP validation at the native call site; original virtual/cache/wheel/callback paths remain on owner. Useful base producer counters are separate from shadow and requested lanes. This does not parallelize the complete actor preparation stage. The captured car-state subset is NOT all causally relevant transients: full physics/Stadium/derived Sky/contact equivalence remains UNKNOWN. No speedup or worker policy is qualified by this test."));
  return !HasAnyErrors();
 }
 #endif
