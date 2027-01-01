@@ -712,6 +712,15 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
             Impact(Replay.StartsAt + Travel * Replay.Passed, Replay.Passed, Replay.LeavesBy);
             TestTrue(*(What + TEXT(": what another step leaves would show")), Movement->GetPhysCOMVelocity().Z < Once[3] - 10.0);
         }
+        // A start on a support sweeps the wheels before the step resets them: by then, the impact of another play must be gone too.
+        Begin(-0.4);
+        Impact(3.2, 0.9, 1.0);
+        PoseAt(Passing, -40.0f);
+        Wheel->SweepSuspension(0.0f);
+        TestTrue(TEXT("Until the next step, the impact of this one supports the wheel"), Wheel->IsOnGround());
+        Movement->RecoverWheelState();
+        Wheel->SweepSuspension(0.0f);
+        TestFalse(TEXT("The next step knows nothing of it, even before its reset"), Wheel->IsOnGround());
     }
     // In the sphere, the contact of the wheel pushes, and a shorter time when it is about to leave.
     Show(8.0, Travel, true);

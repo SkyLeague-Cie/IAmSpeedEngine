@@ -126,6 +126,8 @@ public:
     // A sphere this wheel lets through meets the body behind it inside the step, then leaves: remember what the wheel reaches
     // at that instant, its deepest. It supports the wheel at the end of the step only if nothing else does by then.
     void ObserveSphereAtImpact(const USphereSubBody& Sphere, float Delta);
+    // To call when a step begins, before any sweep: a step played again has the number of its first play.
+    void ForgetSphereAtImpact() { SphereAtImpact.Reset(); }
     // Force of the suspension on the car at this instant, against a sphere this wheel lets through. False when the wheel does not
     // reach the sphere or already stands on something else. Changes nothing in the wheel.
     // OutSteps, when given: how many steps this push must last, TimePassed after the start of the step, for all the pushes of this
