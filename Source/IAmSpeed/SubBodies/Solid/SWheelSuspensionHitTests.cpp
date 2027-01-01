@@ -49,6 +49,12 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
         nullptr, true, ERHIFeatureLevel::Num, &Options);
     if (!TestNotNull(TEXT("Fixture world"), World)) return false;
     ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    // Each body says in this test whether its wheels are solid to spheres: a project that forces it for all of them must not reach it.
+    IConsoleVariable* LetThrough = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.WheelSphere.LetThrough"));
+    if (!TestNotNull(TEXT("Wheels against spheres setting"), LetThrough)) return false;
+    const int32 PreviousLetThrough = LetThrough->GetInt();
+    LetThrough->Set(-1, ECVF_SetByCode);
+    ON_SCOPE_EXIT { LetThrough->Set(PreviousLetThrough, ECVF_SetByCode); };
     AActor* Owner = World->SpawnActor<AActor>();
     AActor* Other = World->SpawnActor<AActor>();
     if (!TestNotNull(TEXT("Owner"), Owner) || !TestNotNull(TEXT("Other owner"), Other)) return false;
