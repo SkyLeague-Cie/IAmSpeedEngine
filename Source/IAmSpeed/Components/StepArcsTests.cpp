@@ -184,6 +184,16 @@ bool FIAmSpeedStepArcsTest::RunTest(const FString& Parameters)
 	Car->PushOffSpheres->Acceleration = OffSphere;
 	Car->ForgetPushOffSpheres();
 	TestFalse(TEXT("a push taken back in its own step moves nothing"), Car->BeginStepArcs(Step, true, true));
+	// The caller takes back what the contacts of the wheels gave. Of a wheel near its sphere, without a contact, it knows nothing.
+	Place(Start, Forward, Weight + OffSphere, Turning);
+	Car->PushOffSpheres.Emplace();
+	Car->PushOffSpheres->Acceleration = OffSphere;
+	Car->PushOffSpheres->Near = .25 * OffSphere;
+	Car->PushOffSpheres->NearSpin = .5 * Turning;
+	Car->ForgetPushOffSpheres();
+	TestTrue(TEXT("the push of a wheel near its sphere goes with it"), !Car->PushOffSpheres.IsSet()
+		&& Car->GetPhysAcceleration().Equals(Weight + .75 * OffSphere, 1.e-9) && Car->GetPhysAngularAcceleration().Equals(.5 * Turning, 1.e-12));
+	Place(Start, Forward, Weight, .5 * Turning);
 	Car->RenewPushOffSpheres();
 	TestTrue(TEXT("without such a push nothing changes"), Car->GetPhysAcceleration().Equals(Weight, 1.e-9));
 	// At the speed limit, which refuses this push: the car moves by it in this step, but no further than at the velocity before the limit.

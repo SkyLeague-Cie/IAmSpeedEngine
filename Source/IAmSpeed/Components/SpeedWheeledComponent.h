@@ -351,8 +351,11 @@ private:
 	struct FPushOffSpheres
 	{
 		FVector Acceleration = FVector::ZeroVector, SpinAcceleration = FVector::ZeroVector;
+		// Of these, what wheels out of their sphere at this instant give. No contact shows it.
+		FVector Near = FVector::ZeroVector, NearSpin = FVector::ZeroVector;
 	};
 	TOptional<FPushOffSpheres> PushOffSpheres; // what the wheels that rest on a sphere they let through give the car; unset without such a wheel
+	void PushOffNearbySpheres();
 	Speed::FStepArcs VelocityArcs, SpinArcs;
 	// Where a box of this car rests on something that does not move. bLies: a whole face lies there, no impact showed it.
 	void ForEachStaticBoxSupport(TFunctionRef<void(const FVector& Point, const FVector& Normal, bool bLies)> Visit) const;
@@ -446,8 +449,9 @@ protected:
 	/** Same for the wheels on a sphere they let through: their push of this step answers the new velocity, along the normal of the contact.
 	 *  Call before the tires are renewed. Does nothing when no such wheel pushed in this step. */
 	void RenewPushOffSpheres();
-	/** To call when the push of these wheels is taken back in the step that gave it, as by a jump: it then moves nothing. */
-	void ForgetPushOffSpheres() { PushOffSpheres.Reset(); }
+	/** To call when the push of these wheels is taken back in the step that gave it, as by a jump: it then moves nothing. The caller takes
+	 *  back what the wheels in contact gave. Wheels that pushed a sphere near them, without a contact, take their push back here. */
+	void ForgetPushOffSpheres();
 	/** Same, once the suspension and what the car adds to it are known: the tires read the speed that this support gives in the step. */
 	void RenewRocketSimGroundLateralFrictionAfterSupport(float Delta);
     void ApplyRocketSimGroundDriveAcceleration();

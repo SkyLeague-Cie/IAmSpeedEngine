@@ -307,13 +307,13 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     constexpr double Travel = 4.0;
     Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, -Travel / Delta));
     Spheres = {Passing};
-    const auto StepsAt = [&](double TimePassed)
+    const auto StepsAt = [&](double TimePassed, bool bAroundStep = false)
     {
         double Steps = 0.0;
-        Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At, float(TimePassed * Delta), &Steps);
+        Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At, float(TimePassed * Delta), &Steps, bAroundStep);
         return Steps;
     };
-    const auto PushesBefore = [&](double Reaches, double Meets)
+    const auto PushesBefore = [&](double Reaches, double Meets, bool bAroundStep = false)
     {
         // Times in steps. The bottom of the wheel is 12 cm below the car, and the sphere has a radius of 2 cm.
         const auto DepthAt = [&](double Time) { return Travel * (Time - Reaches); };
@@ -326,14 +326,14 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
             Wheel->SweepSuspension(Delta);
             // Only the count and the length of the spring come back after a rewind.
             Wheel->ForgetPushOnSphere();
-            Wheel->MeasurePushOnSphere(Delta);
-            const double Now = Wheel->IsOnGround() ? StepsAt(0.0) : 0.0;
+            Wheel->MeasurePushOnSphere(Delta, bAroundStep);
+            const double Now = bAroundStep || Wheel->IsOnGround() ? StepsAt(0.0, bAroundStep) : 0.0;
             SuspensionSim.SetLastDisplacement(Wheel->IsOnGround() ? float(DepthAt(Step) - 10.0) : -10.0f);
             const double Passed = Meets - Step;
             if (Passed < 1.0)
             {
                 PoseAt(Passing, float(DepthAt(Meets) - 14.0));
-                return Pushes + Now * Passed + StepsAt(Passed);
+                return Pushes + Now * Passed + StepsAt(Passed, bAroundStep);
             }
             Pushes += Now;
         }
@@ -345,8 +345,93 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
         {
             TestEqual(*FString::Printf(TEXT("Pushes of a wheel reached at %.2f and in the sphere for %.2f steps"), Reaches, InSphere),
                 PushesBefore(Reaches, Reaches + InSphere), InSphere + 0.5, 0.01);
+            TestEqual(*FString::Printf(TEXT("Each around its instant, reached at %.2f and in the sphere for %.2f steps"), Reaches, InSphere),
+                PushesBefore(Reaches, Reaches + InSphere, true), InSphere + 0.5, 0.01);
         }
     }
+    // Part of the span around an instant that a wheel spends in a sphere. Nothing jumps where it arrives, nor where it leaves.
+    const auto Within = [](double Depth, double PerStep, double Before = 0.5) { return USWheelSubBody::StepsInSphere(Depth, PerStep, Before); };
+    TestEqual(TEXT("It arrives in half a step"), Within(-2.0, 4.0), 0.0, 1.e-9);
+    TestEqual(TEXT("It arrives in a quarter of a step"), Within(-1.0, 4.0), 0.25, 1.e-9);
+    TestEqual(TEXT("It arrives now"), Within(0.0, 4.0), 0.5, 1.e-9);
+    TestEqual(TEXT("It arrived long ago"), Within(40.0, 4.0), 1.0, 1.e-9);
+    TestEqual(TEXT("It leaves in half a step"), Within(2.0, -4.0), 1.0, 1.e-9);
+    TestEqual(TEXT("It leaves now"), Within(0.0, -4.0), 0.5, 1.e-9);
+    TestEqual(TEXT("It left a quarter of a step ago"), Within(-1.0, -4.0), 0.25, 1.e-9);
+    TestEqual(TEXT("It left half a step ago"), Within(-2.0, -4.0), 0.0, 1.e-9);
+    TestEqual(TEXT("It stays in the sphere"), Within(1.0, 0.0), 1.0, 1.e-9);
+    TestEqual(TEXT("It stays out"), Within(-1.0, 0.0), 0.0, 1.e-9);
+    TestEqual(TEXT("A longer span before"), Within(40.0, 4.0, 1.25), 1.75, 1.e-9);
+    TestEqual(TEXT("It left a whole step ago, seen from further"), Within(-4.0, -4.0, 1.25), 0.25, 1.e-9);
+    // The pushes that are each around their instant last together the time the wheel spends in the sphere, whenever it arrives and leaves.
+    const auto Show = [&](double Depth, double PerStep)
+    {
+        // In cm and in cm per step, closing in when positive.
+        Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, -PerStep / Delta));
+        PoseAt(Passing, float(Depth - 14.0));
+        SuspensionSim.SetLastDisplacement(-10.0f);
+        Wheel->ResetForFrame(Delta);
+        Wheel->SweepSuspension(Delta);
+        Wheel->MeasurePushOnSphere(Delta, true);
+    };
+    for (const double Reaches : {3.0, 3.25, 3.5, 3.9})
+    {
+        for (const double Leaves : {6.0, 6.1, 6.5, 6.75})
+        {
+            double Pushes = 0.0;
+            for (int32 Step = 0; Step < 12; ++Step)
+            {
+                // It closes in until the fifth step, then leaves a little slower.
+                if (Step < 5) Show(Travel * (Step - Reaches), Travel);
+                else Show(3.0 * (Leaves - Step), -3.0);
+                Pushes += StepsAt(0.0, true);
+            }
+            TestEqual(*FString::Printf(TEXT("All the pushes of a wheel in the sphere from %.2f to %.2f"), Reaches, Leaves), Pushes, Leaves - Reaches, 0.01);
+        }
+    }
+    // Out of the sphere, a wheel has the force of one that just touches it, where it would touch it, for its part of the step.
+    Show(0.0, Travel);
+    FVector Touching = FVector::ZeroVector, Nearby = FVector::ZeroVector;
+    TestTrue(TEXT("A wheel that touches the sphere pushes"), Wheel->TryComputePushOffSphere(*Passing, Delta, Touching, At) && Touching.Z > 100.0);
+    Show(-1.0, Travel);
+    TestTrue(TEXT("So does one that arrives in a quarter of a step"), !Wheel->IsOnGround() && Wheel->PushesNearbySphere()
+        && Wheel->TryComputePushNearSphere(Nearby, At));
+    TestTrue(TEXT("For a quarter of a step, at the bottom of the wheel"), Nearby.Equals(0.25 * Touching, 2.0) && At.Equals(FVector(0.0, 0.0, -12.0), 0.05));
+    TestFalse(TEXT("It has no contact to renew"), Wheel->RenewPushOnSphere());
+    Show(-2.5, Travel);
+    TestFalse(TEXT("Not one that arrives later"), Wheel->PushesNearbySphere() || Wheel->TryComputePushNearSphere(Nearby, At));
+    Show(-1.0, -Travel);
+    TestTrue(TEXT("One that has just left still counts"), Wheel->PushesNearbySphere());
+    // In the sphere, the contact of the wheel pushes, and a shorter time when it is about to leave.
+    Show(8.0, Travel);
+    Wheel->UpdateSuspension(Delta);
+    const float Inside = Wheel->GetSuspensionForce();
+    Wheel->ForgetPushOnSphere();
+    SuspensionSim.SetLastDisplacement(-10.0f);
+    Wheel->UpdateSuspension(Delta);
+    TestEqual(TEXT("In the middle of a contact, a whole push"), Inside, Wheel->GetSuspensionForce());
+    TestFalse(TEXT("And it is not near the sphere but in it"), Wheel->PushesNearbySphere());
+    Movement->SetPhysCOMVelocity(FVector::ZeroVector);
+    OtherMovement->SetIsFrozen(false);
+    OtherMovement->SetPhysCOMVelocity(FVector(0.0, 0.0, -Travel / Delta)); // the sphere leaves a car at rest
+    PoseAt(Passing, -6.0f);
+    Wheel->ResetForFrame(Delta);
+    Wheel->SweepSuspension(Delta);
+    TestEqual(TEXT("The sphere leaves"), StepsAt(0.0, true), 1.0, 1.e-3);
+    PoseAt(Passing, -13.0f);
+    Wheel->ResetForFrame(Delta);
+    Wheel->SweepSuspension(Delta);
+    Wheel->MeasurePushOnSphere(Delta, true);
+    TestEqual(TEXT("A quarter of a step before it is gone"), StepsAt(0.0, true), 0.75, 0.01);
+    // A contact recalled from an impact inside the last step, when the sphere is already far: nothing pushes.
+    MeetAt({-4.0f});
+    Wheel->SweepSuspension(Delta);
+    Wheel->MeasurePushOnSphere(Delta, true);
+    TestTrue(TEXT("The impact still supports the wheel"), Wheel->RestsOnSphereItLetsThrough());
+    Wheel->UpdateSuspension(Delta);
+    TestTrue(TEXT("But it no longer pushes"), Wheel->GetSuspensionForce() == 0.0f && !Wheel->PushesNearbySphere());
+    OtherMovement->SetPhysCOMVelocity(FVector::ZeroVector);
+    Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, -Travel / Delta));
     // In the middle of a contact, one step at a time, even right after a jump has restarted the count.
     PoseAt(Passing, -8.0f);
     Wheel->ResetForFrame(Delta);

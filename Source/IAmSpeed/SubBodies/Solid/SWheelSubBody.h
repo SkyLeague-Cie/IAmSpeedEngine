@@ -130,16 +130,27 @@ public:
     // reach the sphere or already stands on something else. Changes nothing in the wheel.
     // OutSteps, when given: how many steps this push must last, TimePassed after the start of the step, for all the pushes of this
     // wheel on the sphere to add up to FirstPushSteps. A wheel that reaches the sphere within half a step then counts too.
+    // bAroundStep: when MeasurePushOnSphere was called with it. The pushes then add up to the time in the sphere until half a step later.
     bool TryComputePushOffSphere(const USphereSubBody& Sphere, float Delta, FVector& OutForce, FVector& OutPoint,
-        float TimePassed = 0.0f, double* OutSteps = nullptr);
+        float TimePassed = 0.0f, double* OutSteps = nullptr, bool bAroundStep = false);
     // How many steps the first push of a wheel on a sphere lasts: the time it has been in the sphere plus half a step. The suspension
     // only sees a sphere at the end of a step, so whole pushes would depend on when the sphere arrives inside the step.
     // Depth in the sphere in cm, negative before the wheel reaches it, and what it gains in one step, in cm.
     static double FirstPushSteps(double Depth, double Travel);
+    // How much of the span from Before to After around this instant a wheel spends in a sphere, all in steps, if neither changes speed.
+    static double StepsInSphere(double Depth, double Travel, double Before = 0.5, double After = 0.5);
     // To call before the suspension is updated: a first push on a sphere then lasts FirstPushSteps in this step. Besides the contact,
     // which every suspension force reads, it only uses what a rewind restores: nothing of its own is kept from the step before.
-    void MeasurePushOnSphere(float Delta);
+    // bAroundStep: every push, not only the first, lasts StepsInSphere, and nothing is read from the steps before. A wheel that leaves the
+    // sphere no longer pushes for a whole step. One that reaches it in less than half a step already pushes, and one that left it less
+    // than half a step ago still does: see TryComputePushNearSphere.
+    void MeasurePushOnSphere(float Delta, bool bAroundStep = false);
     void ForgetPushOnSphere();
+    // Whether this wheel, out of the sphere at this instant, pushes it in this step all the same.
+    bool PushesNearbySphere() const;
+    // That push, as a force over the whole step: the one of a wheel that just touches, at the velocity the car has now, times the part of
+    // the step it lasts. False for any other wheel. Changes nothing in the wheel.
+    bool TryComputePushNearSphere(FVector& OutForce, FVector& OutPoint);
     // The force of this step once more, at the velocity the car has now: for a wheel on a sphere it lets through, when something
     // changed that velocity at once. The spring does not move. False, and nothing changes, for any other wheel.
     bool RenewPushOnSphere();
@@ -304,13 +315,28 @@ private:
         TWeakObjectPtr<const USphereSubBody> Sphere;
         uint32 LocalFrame = 0;
         double Steps = 1.0;
+        TOptional<SHitResult> Near; // for a wheel out of the sphere at this instant: where it meets it, moved into its reach
     };
     TOptional<FPushOnSphere> PushOnSphere;
+    // For how many steps the contact of this wheel pushes, when PushOnSphere is set: not at all if the sphere is only near.
+    float LengthOfContactPush() const;
     // From the bottom of the wheel at full spring length up to the contact, along the suspension, in cm.
     double DepthInSphere(const SHitResult& Reached) const;
+    // Both along the normal: the depth in cm and what it gains in one step. False when the sphere belongs to nothing that moves.
+    bool ReadDepthAndTravel(const SHitResult& Reached, const USphereSubBody& Sphere, float Delta, double& OutDepth, double& OutTravel) const;
     double FirstPushStepsOn(const SHitResult& Reached, const USphereSubBody& Sphere, float Delta) const;
+    // StepsInSphere for that sphere as it moves now, from Before until half a step later. OutReached: where the wheel meets it, possibly
+    // out of its reach.
+    double ReadStepsInSphere(const USphereSubBody& Sphere, float Delta, double Before, SHitResult& OutReached) const;
+    // What the sphere covers in two steps along its movement seen from the wheel, in cm: further than the wheel, for a search that must
+    // also find a sphere half a step away. Seen along the suspension, one that comes from the side is further away.
+    double SearchBeyondWheel(const USphereSubBody& Sphere, float Delta) const;
+    // A contact out of reach, moved to where the wheel just touches.
+    void MoveIntoReach(SHitResult& Reached) const;
     // What the law of the car gives this wheel against that contact, at the velocity the car has now. It only pushes.
     float ComputePushAgainst(const SHitResult& Contact, float LastDisplacement, float Displacement);
+    // Same for a contact that is not the one of this wheel: the spring would be as long as it allows.
+    float ComputePushAt(const SHitResult& Contact);
     // Beyond: how much further than the wheel the search goes, in cm.
     bool ProbeSuspensionOnSpheres(SHitResult& OutHit, float Delta, const USphereSubBody* Only = nullptr, double Beyond = 0.0) const;
     bool RecallSphereAtImpact(SHitResult& OutHit) const;
