@@ -3686,7 +3686,7 @@ static TAutoConsoleVariable<float> CVarIAmSpeedWheelSphereRestAcceleration(
 
 static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSpherePushBeforeImpact(
 	TEXT("p.IAmSpeed.WheelSphere.PushBeforeImpact"), 0,
-	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. Otherwise the wheels brake the car over one step for that contact, then the car gives this push back, so they never push it twice. 2: the pushes of each wheel before the contact, this one included, last the time it has been in the sphere plus half a step, so the hit no longer depends on when it comes inside the step. 4: as 2, for every push, without reading any step before: each one covers the step centred on its instant, for the part of it that the wheel spends in the sphere under its own push. The wheel leaves the sphere as fast as it came, after one whole push at least, whenever it arrives and leaves inside a step. When the body sends the sphere back first, the wheels take back what they gave for time it does not spend in them."));
+	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. Otherwise the wheels brake the car over one step for that contact, then the car gives this push back, so they never push it twice. 2: the pushes of each wheel before the contact, this one included, last the time it has been in the sphere plus half a step, so the hit no longer depends on when it comes inside the step. 4: as 2, for every push: each one covers the step centred on its instant, for the part of it that the wheel spends in the sphere under its own push. The wheel leaves the sphere as fast as it came, after one whole push at least, whenever it arrives and leaves inside a step; one that comes and goes between two steps gives all of it before. When the body sends the sphere back first, the wheels take back what they gave for time it does not spend in them, and give what they owe until the end of the step."));
 
 static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSpherePushFromStepStart(
 	TEXT("p.IAmSpeed.WheelSphere.PushFromStepStart"), 0,
@@ -3712,6 +3712,8 @@ void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sph
 	// at rest, and all of it from 100 cm/s.
 	const double Share = FMath::Clamp(Closing / 100.0, 0.0, 1.0);
 	if (Share <= 0.0) return;
+	OutAhead.Away = Away;
+	OutAhead.Point = Point;
 	OutAhead.Recount = bAroundStep ? FMath::Clamp((Closing - 100.0) / 300.0, 0.0, 1.0) : 0.0;
 	if (OutAhead.Recount > 0.0)
 	{
@@ -3745,42 +3747,43 @@ void USpeedWheeledComponent::PushOffSphereBeforeImpact(const USphereSubBody& Sph
 	PushAheadVelocity = OutAhead.Velocity;
 }
 
-void USpeedWheeledComponent::GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met)
+double USpeedWheeledComponent::GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met)
 {
 	PushAheadVelocity = FVector::ZeroVector;
-	if (Ahead.Velocity.IsZero() && Ahead.AngularVelocity.IsZero()) return;
+	if (Ahead.Velocity.IsZero() && Ahead.AngularVelocity.IsZero()) return 1.0;
 	const double Leaving = FVector::DotProduct(Met.GetPhysVelocityAtPoint(Ahead.Point) - GetPhysVelocityAtPoint(Ahead.Point), Ahead.Away);
 	const double Closing = -FVector::DotProduct(Ahead.Velocity + FVector::CrossProduct(Ahead.AngularVelocity, Ahead.Point - GetPhysCOM()), Ahead.Away);
 	const double Part = Closing <= 0.0 ? 1.0 : FMath::Clamp(Leaving / Closing, 0.0, 1.0);
 	SetPhysCOMVelocity(GetPhysCOMVelocity() - Part * Ahead.Velocity);
 	SetPhysAngularVelocity(GetPhysAngularVelocity() - Part * Ahead.AngularVelocity);
 	UpdateSubBodiesKinematics();
+	return Part;
 }
 
 void USpeedWheeledComponent::RecountPushesAfterImpact(const FWheelPushAhead& Ahead, const USphereSubBody& Sphere, float Delta, float TimePassed)
 {
-	if (Ahead.Recount <= 0.0) return;
-	// All the wheels read the same speed, then take back together.
-	FVector TakenBack = FVector::ZeroVector, SpinTakenBack = FVector::ZeroVector;
-	TArray<FVector, TInlineAllocator<4>> Impulses, Points;
-	bool bTakesBack = false;
-	for (const auto& Wheel : WheelSubBodies)
+	const ISpeedComponent* Met = Sphere.GetParentComponent();
+	if (Ahead.Recount <= 0.0 || !Met) return;
+	// All the wheels read the same speed, then change it together.
+	TArray<TPair<USWheelSubBody*, USWheelSubBody::FPushRecount>, TInlineAllocator<4>> Recounts;
+	FWheelPushAhead Taken;
+	Taken.Away = Ahead.Away;
+	Taken.Point = Ahead.Point;
+	for (USWheelSubBody* Wheel : WheelSubBodies)
 	{
-		FVector OfVelocity, OfSpin, Impulse, At;
-		if (!Wheel || !Wheel->TakeBackPushAfterImpact(Sphere, Delta, TimePassed, Ahead.Recount, OfVelocity, OfSpin, Impulse, At)) continue;
-		TakenBack += OfVelocity;
-		SpinTakenBack += OfSpin;
-		Impulses.Add(Impulse);
-		Points.Add(At);
-		bTakesBack = true;
+		USWheelSubBody::FPushRecount Recount;
+		if (!Wheel || !Wheel->ReadPushRecount(Sphere, Delta, TimePassed, Recount)) continue;
+		Taken.Velocity += Ahead.Recount * Recount.Velocity;
+		Taken.AngularVelocity += Ahead.Recount * Recount.Spin;
+		Recounts.Emplace(Wheel, Recount);
 	}
-	if (!bTakesBack) return;
-	SetPhysCOMVelocity(GetPhysCOMVelocity() - TakenBack);
-	SetPhysAngularVelocity(GetPhysAngularVelocity() - SpinTakenBack);
-	for (int32 Index = 0; Index < Impulses.Num(); ++Index)
+	if (Recounts.IsEmpty()) return;
+	for (const auto& Recount : Recounts)
 	{
-		if (!Impulses[Index].IsZero()) AddPhysImpulseAtPoint(-Impulses[Index], Points[Index]);
+		if (!Recount.Value.Impulse.IsZero()) AddPhysImpulseAtPoint(Ahead.Recount * Recount.Value.Impulse, Recount.Value.Point);
 	}
+	const double Part = Ahead.Recount * GiveBackPushAhead(Taken, *Met);
+	for (const auto& Recount : Recounts) Recount.Key->BookPushRecount(Recount.Value, Part * Recount.Value.Taken);
 	UpdateSubBodiesKinematics();
 }
 
@@ -3909,23 +3912,50 @@ void USpeedWheeledComponent::HandleSuspension(const float& delta)
 		ApplyAndMeasure(*WheelA);
 		ApplyAndMeasure(*WheelB);
 	}
-	if (bAroundStep) PushOffNearbySpheres();
+	if (bAroundStep) PushOffNearbySpheres(delta);
 }
 
-void USpeedWheeledComponent::PushOffNearbySpheres()
+void USpeedWheeledComponent::PushOffNearbySpheres(float Delta)
 {
 	const FVector Push = GetPhysAcceleration(), Turn = GetPhysAngularAcceleration();
-	bool bPushes = false;
-	for (const auto& Wheel : WheelSubBodies)
+	const auto Apply = [&]()
 	{
-		FVector Force, Point;
-		if (!Wheel || !Wheel->TryComputePushNearSphere(Force, Point)) continue;
-		const FVector Before = GetPhysAcceleration(), TurnBefore = GetPhysAngularAcceleration();
-		AddPhysForceAtPoint(Force, Point);
-		Wheel->KeepPushOnSphere(GetPhysAcceleration() - Before, GetPhysAngularAcceleration() - TurnBefore);
-		bPushes = true;
+		bool bPushes = false;
+		for (const auto& Wheel : WheelSubBodies)
+		{
+			FVector Force, Point;
+			if (!Wheel || !Wheel->TryComputePushNearSphere(Force, Point)) continue;
+			const FVector Before = GetPhysAcceleration(), TurnBefore = GetPhysAngularAcceleration();
+			AddPhysForceAtPoint(Force, Point);
+			Wheel->KeepPushOnSphere(GetPhysAcceleration() - Before, GetPhysAngularAcceleration() - TurnBefore);
+			bPushes = true;
+		}
+		return bPushes;
+	};
+	// Whether a wheel changes its push once it knows what all of them give. They read the same sum: their order does not matter.
+	const auto Settle = [&]()
+	{
+		FVector Given = GetPhysAcceleration() - Push, GivenTurn = GetPhysAngularAcceleration() - Turn;
+		if (PushOffSpheres.IsSet())
+		{
+			Given += PushOffSpheres->Acceleration;
+			GivenTurn += PushOffSpheres->SpinAcceleration;
+		}
+		bool bChanges = false;
+		for (const auto& Wheel : WheelSubBodies)
+		{
+			if (Wheel && Wheel->PushAllAtOnceIfGoneByNextStep(Given, GivenTurn, Delta)) bChanges = true;
+		}
+		return bChanges;
+	};
+	if (!Apply()) return;
+	// Each wheel changes its push once at most, so this ends.
+	while (Delta > 0.0f && Settle())
+	{
+		SetPhysAcceleration(Push);
+		SetPhysAngularAcceleration(Turn);
+		Apply();
 	}
-	if (!bPushes) return;
 	if (!PushOffSpheres.IsSet()) PushOffSpheres.Emplace();
 	PushOffSpheres->Near = GetPhysAcceleration() - Push;
 	PushOffSpheres->NearSpin = GetPhysAngularAcceleration() - Turn;
@@ -3941,6 +3971,11 @@ void USpeedWheeledComponent::ForgetPushOffSpheres()
 		AddPhysAngularAcceleration(-PushOffSpheres->NearSpin);
 	}
 	PushOffSpheres.Reset();
+	// Nor is there anything left for an impact to take back.
+	for (const auto& Wheel : WheelSubBodies)
+	{
+		if (Wheel) Wheel->KeepPushOnSphere(FVector::ZeroVector, FVector::ZeroVector);
+	}
 }
 
 void USpeedWheeledComponent::RenewPushOffSpheres()
@@ -3962,7 +3997,7 @@ void USpeedWheeledComponent::RenewPushOffSpheres()
 	PushOffSpheres->Acceleration = GetPhysAcceleration() - Others;
 	PushOffSpheres->SpinAcceleration = GetPhysAngularAcceleration() - OthersTurn;
 	PushOffSpheres->Near = PushOffSpheres->NearSpin = FVector::ZeroVector;
-	PushOffNearbySpheres();
+	PushOffNearbySpheres(0.0f);
 }
 
 void USpeedWheeledComponent::HandleAngularDamping(const float& delta)

@@ -328,6 +328,8 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
             // Only the count and the length of the spring come back after a rewind.
             Wheel->ForgetPushOnSphere();
             Wheel->MeasurePushOnSphere(Delta, bAroundStep);
+            // As in the engine: the suspension first, then this, then the impacts of the step.
+            Wheel->ResetForFrame(Delta);
             const double Now = bAroundStep || Wheel->IsOnGround() ? StepsAt(0.0, bAroundStep) : 0.0;
             SuspensionSim.SetLastDisplacement(Wheel->IsOnGround() ? float(DepthAt(Step) - 10.0) : -10.0f);
             const double Passed = Meets - Step;
@@ -370,9 +372,11 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
         for (const double Early : {0.02, 0.2, 0.45, 0.5, 0.55, 0.8, 1.0})
         {
             double Depth = -Comes * Early, PerStep = Comes, Pushes = 0.0;
+            bool bTouched = false;
             for (int32 Step = 0; Step < 24; ++Step)
             {
-                const double Given = USWheelSubBody::PushStepsAround(Depth, PerStep, 1.0);
+                const double Given = USWheelSubBody::PushStepsAround(Depth, PerStep, 1.0, bTouched);
+                bTouched = Depth >= 0.0;
                 Pushes += Given;
                 PerStep -= Given;
                 Depth += PerStep;
@@ -386,16 +390,26 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
         for (const double PerStep : {4.0, 0.0, -4.0})
             TestEqual(TEXT("A push that moves nothing lasts the time in the sphere"), USWheelSubBody::PushStepsAround(Depth, PerStep, 0.0), Within(Depth, PerStep), 1.e-9);
     }
+    // One that leaves without having touched one step before was sent back by the body, and got its due until now.
+    const auto Unseen = [](double Depth, double PerStep, double Taken) { return USWheelSubBody::PushStepsAround(Depth, PerStep, Taken, false); };
+    TestEqual(TEXT("Out of the sphere, nothing is left"), Unseen(-1.0, -4.0, 1.0), 0.0);
+    TestEqual(TEXT("In it, the time until it comes out"), Unseen(1.0, -4.0, 0.0), 0.25, 1.e-9);
+    TestEqual(TEXT("Shorter under its own push"), Unseen(1.0, -4.0, 10.0), 0.2, 1.e-9);
+    TestEqual(TEXT("This step counts half a step at most"), Unseen(40.0, -4.0, 1.0), 0.5, 1.e-9);
+    for (const double Depth : {-1.0, 0.0, 1.0})
+        TestEqual(TEXT("Closing in, it changes nothing"), Unseen(Depth, 4.0, 1.0), USWheelSubBody::PushStepsAround(Depth, 4.0, 1.0));
     // The pushes that are each around their instant last together the time the wheel spends in the sphere, whenever it arrives and leaves.
-    const auto Show = [&](double Depth, double PerStep)
+    const auto Show = [&](double Depth, double PerStep, bool bTouched = false)
     {
-        // In cm and in cm per step, closing in when positive.
+        // In cm and in cm per step, closing in when positive. bTouched: the wheel touched something one step before.
         Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, -PerStep / Delta));
         PoseAt(Passing, float(Depth - 14.0));
-        SuspensionSim.SetLastDisplacement(-10.0f);
+        SuspensionSim.SetLastDisplacement(bTouched ? -9.0f : -10.0f);
         Wheel->ResetForFrame(Delta);
         Wheel->SweepSuspension(Delta);
+        // The next step begins: the suspension first, then the reset, then the impacts.
         Wheel->MeasurePushOnSphere(Delta, true);
+        Wheel->ResetForFrame(Delta);
     };
     for (const double Reaches : {3.0, 3.25, 3.5, 3.9})
     {
@@ -430,44 +444,135 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("One whole push when it sends the car back at once"),
             Wheel->TryComputePushNearSphere(Nearby, At) && Nearby.Equals(Touching, 2.0), Sent > 1.0);
     }
-    Movement->*FWheelMovementTestAccess::Mass() = Mass;
     Show(-2.5, Travel);
     TestFalse(TEXT("Not one that arrives later"), Wheel->PushesNearbySphere() || Wheel->TryComputePushNearSphere(Nearby, At));
-    Show(-1.0, -Travel);
+    Show(-1.0, -Travel, true);
     TestTrue(TEXT("One that has just left still counts"), Wheel->PushesNearbySphere());
-    // The body behind the wheel sends the sphere back inside a step. This step and the next one count on a sphere that keeps its speed;
-    // once the time out of the wheel is taken back, what is left is the time the sphere spends in it.
+    Wheel->ResetForFrame(Delta);
+    TestTrue(TEXT("The impacts of the step still find it: the suspension runs before the reset"), Wheel->PushesNearbySphere());
+    Movement->HandleSuspension(0.0f);
+    TestFalse(TEXT("Nothing of it stays for the next step, even one without suspension"), Wheel->PushesNearbySphere());
+    Show(-1.0, -Travel);
+    TestFalse(TEXT("Nor one that the body sent back before the wheel was seen in the sphere"), Wheel->PushesNearbySphere());
+    // This wheel would be 3 cm deep one step later, and three whole pushes send it back as fast as it came. When all that the car is given
+    // takes it out before, no step sees it in the sphere: it gives these three at once.
+    Movement->*FWheelMovementTestAccess::Mass() = float(Touching.Z * Delta * Delta * 3.0 / (2.0 * Travel));
+    for (const double Moves : {2.9, 3.1})
+    {
+        const FVector All(0.0, 0.0, Moves / (Delta * Delta));
+        Show(-1.0, Travel);
+        TestEqual(*FString::Printf(TEXT("A wheel that the car is moved away from by %.1f cm"), Moves),
+            Wheel->PushAllAtOnceIfGoneByNextStep(All, FVector::ZeroVector, Delta), Moves > 3.0);
+        TestTrue(TEXT("Its push"), Wheel->TryComputePushNearSphere(Nearby, At)
+            && Nearby.Equals((Moves > 3.0 ? 3.0 : 0.19722) * Touching, 0.01 * Touching.Z));
+        TestFalse(TEXT("It changes once"), Wheel->PushAllAtOnceIfGoneByNextStep(All, FVector::ZeroVector, Delta));
+    }
+    // The car asks each wheel again with the sum of them all. This one would be 3.6 cm deep one step later, and its own push takes 2.23 cm
+    // of them. A second wheel at the same place takes the rest, and so do 1.5 cm from wheels that are in the sphere.
+    const double PerPush = 2.0 * Travel / 0.6; // in cm: 0.6 of a whole push sends the car back as fast as it came
+    Movement->*FWheelMovementTestAccess::Mass() = float(Touching.Z * Delta * Delta / PerPush);
+    struct FCrowd { int32 Wheels; double InSphere; bool bAtOnce; };
+    for (const FCrowd& Crowd : {FCrowd{1, 0.0, false}, FCrowd{2, 0.0, true}, FCrowd{1, 1.3, false}, FCrowd{1, 1.5, true}})
+    {
+        const FVector Weight(0.0, 0.0, -650.0), FromContacts(0.0, 0.0, Crowd.InSphere / (Delta * Delta));
+        Show(-0.4, Travel);
+        Wheels.Init(Wheel, Crowd.Wheels);
+        Movement->SetPhysAcceleration(Weight + FromContacts);
+        Movement->PushOffSpheres.Emplace();
+        Movement->PushOffSpheres->Acceleration = FromContacts;
+        Movement->PushOffNearbySpheres(Delta);
+        const double Gives = Crowd.Wheels * (Crowd.bAtOnce ? 1.0 : 0.167544) * PerPush;
+        TestEqual(*FString::Printf(TEXT("%d near wheels, and %.1f cm from the others"), Crowd.Wheels, Crowd.InSphere),
+            Movement->PushOffSpheres->Near.Z * Delta * Delta, Gives, 0.02 * Gives);
+        TestTrue(TEXT("The car gets these pushes, each once"),
+            Movement->GetPhysAcceleration().Equals(Weight + FromContacts + Movement->PushOffSpheres->Near, 1.e-3)
+            && Movement->PushOffSpheres->Acceleration.Equals(FromContacts + Movement->PushOffSpheres->Near, 1.e-3));
+        if (Crowd.InSphere > 0.0) continue;
+        const FVector Near = Movement->PushOffSpheres->Near;
+        Movement->RenewPushOffSpheres();
+        TestTrue(TEXT("Pushing again at the same velocity, they give the same"), Movement->PushOffSpheres->Near.Equals(Near, 1.e-3)
+            && Movement->GetPhysAcceleration().Equals(Weight + Near, 1.e-3));
+    }
+    Wheels.Init(Wheel, 1);
+    Movement->PushOffSpheres.Reset();
+    Movement->SetPhysAcceleration(FVector::ZeroVector);
+    Movement->*FWheelMovementTestAccess::Mass() = Mass;
+    // The body behind the wheel sends the sphere back inside a step. This step counted on a sphere that keeps its speed: once the time out
+    // of the wheel is taken back, and what the next step cannot know is given, what is left is the time the sphere spends in it.
     for (const double Reaches : {-1.5, -0.3, 0.0, 0.2, 0.45, 0.6, 0.9})
     {
         for (const double Meets : {0.05, 0.3, 0.5, 0.8, 1.0})
         {
             for (const double Leaving : {1.0, 3.0, 5.0})
             {
-                const double Depth = Travel * (Meets - Reaches), Leaves = Meets + Depth / Leaving;
-                double Now = 0.0, Next = 0.0;
-                USWheelSubBody::StepsOutOfSphere(Depth, Travel, Leaving, Meets, Now, Next);
-                const double Counted = Within(-Travel * Reaches, Travel) * (1.0 - Now) + Within(Depth - Leaving * (1.0 - Meets), -Leaving) - Next;
-                TestEqual(*FString::Printf(TEXT("Reached at %.2f, sent back at %.2f by %.0f cm per step"), Reaches, Meets, Leaving), Counted,
-                    FMath::Max(0.0, FMath::Min(Leaves, 1.5) - FMath::Max(Reaches, -0.5)), 1.e-9);
+                const double Depth = Travel * (Meets - Reaches), Leaves = Meets + Depth / Leaving, Later = Depth - Leaving * (1.0 - Meets);
+                double Taken = 0.0, Late = 0.0;
+                USWheelSubBody::RecountSteps(Depth, Travel, Leaving, Meets, Taken, Late);
+                // A wheel in the sphere when this step began tells it to the next one, which then counts from the middle of this one.
+                const double Next = Reaches <= 0.0 ? Within(Later, -Leaving) : Late + Unseen(Later, -Leaving, 0.0);
+                TestEqual(*FString::Printf(TEXT("Reached at %.2f, sent back at %.2f by %.0f cm per step"), Reaches, Meets, Leaving),
+                    Within(-Travel * Reaches, Travel) * (1.0 - Taken) + Next, FMath::Max(0.0, FMath::Min(Leaves, 1.5) - FMath::Max(Reaches, -0.5)), 1.e-9);
             }
         }
     }
     const FVector Given(0.0, 30.0, 6000.0), Turned(12.0, 0.0, 0.0);
-    FVector OfVelocity, OfSpin, Impulse;
-    const auto SendBack = [&](double PerStep)
+    OtherMovement->SetIsFrozen(false);
+    USWheelSubBody::FPushRecount Recount;
+    const auto SendBack = [&](double Depth, double PerStep, double Passed)
+    {
+        PoseAt(Passing, float(Depth - 14.0));
+        Wheel->ObserveSphereBeforeImpact(*Passing, Delta);
+        OtherMovement->SetPhysCOMVelocity(FVector(0.0, 0.0, -(Travel + PerStep) / Delta));
+        const bool bChanges = Wheel->ReadPushRecount(*Passing, Delta, float(Passed * Delta), Recount);
+        OtherMovement->SetPhysCOMVelocity(FVector::ZeroVector);
+        return bChanges;
+    };
+    Show(-1.0, Travel);
+    Wheel->KeepPushOnSphere(Given, Turned);
+    TestFalse(TEXT("A sphere that the body does not send back stays counted"), SendBack(-1.0, -1.0, 0.0));
+    TestTrue(TEXT("One sent back before the wheel reaches it does not"), SendBack(-1.0, 3.0, 0.0));
+    TestTrue(TEXT("All of this push was for nothing, and no other is due"), Recount.Taken == 1.0 && Recount.Velocity.Equals(Delta * Given, 1.e-9)
+        && Recount.Spin.Equals(Delta * Turned, 1.e-9) && Recount.Impulse.IsZero());
+    TestFalse(TEXT("The same impact counts once"), Wheel->ReadPushRecount(*Passing, Delta, 0.0f, Recount));
+    TestTrue(TEXT("Another impact"), SendBack(-1.0, 3.0, 0.0));
+    Wheel->BookPushRecount(Recount, 0.75);
+    TestTrue(TEXT("Finds what the car did not give back"), SendBack(-1.0, 3.0, 0.0) && Recount.Velocity.Equals(0.25 * Delta * Given, 1.e-9));
+    OtherMovement->SetPhysCOMVelocity(FVector(0.0, 0.0, -2.0 * Travel / Delta));
+    Wheel->ObserveSphereBeforeImpact(*Passing, Delta);
+    TestFalse(TEXT("Nothing for a sphere that already leaves"), Wheel->ReadPushRecount(*Passing, Delta, 0.0f, Recount));
+    OtherMovement->SetPhysCOMVelocity(FVector::ZeroVector);
+    // In the sphere from a quarter of this step to a quarter of the next one. Before the middle of this step, its push has counted it.
+    for (const bool bTouched : {false, true})
+    {
+        Show(-1.0, Travel, bTouched);
+        TestEqual(TEXT("The second half of this step is due, unless the next one counts it"), SendBack(2.0, Travel, 0.75), !bTouched);
+        TestTrue(TEXT("As long as the time in the wheel, with its force there"), Wheel->TryComputePushOffSphere(*Passing, Delta, Push, At)
+            && Recount.Taken == 0.0 && Recount.Impulse.Equals((bTouched ? 0.0 : 0.5 * Delta) * Push, 1.e-3) && (bTouched || Recount.Point.Equals(At, 1.e-3)));
+        Wheel->BookPushRecount(Recount, 0.0);
+        TestFalse(TEXT("It is given once"), SendBack(2.0, Travel, 0.75));
+    }
+    // The car takes all of it back, but never so much that it closes in on the sphere again. This push gave it 50 cm/s.
+    for (const double Leaving : {30.0, 360.0})
     {
         Show(-1.0, Travel);
         Wheel->KeepPushOnSphere(Given, Turned);
         Wheel->ObserveSphereBeforeImpact(*Passing, Delta);
-        Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, PerStep / Delta));
-        return Wheel->TakeBackPushAfterImpact(*Passing, Delta, 0.0f, 0.5, OfVelocity, OfSpin, Impulse, At);
-    };
-    TestFalse(TEXT("A sphere that the body does not send back stays counted"), SendBack(-1.0));
-    TestTrue(TEXT("One sent back before the wheel reaches it does not"), SendBack(3.0));
-    TestTrue(TEXT("Half of this push, as asked"), OfVelocity.Equals(0.5 * Delta * Given, 1.e-9) && OfSpin.Equals(0.5 * Delta * Turned, 1.e-9) && Impulse.IsZero());
-    TestFalse(TEXT("The same impact counts once"), Wheel->TakeBackPushAfterImpact(*Passing, Delta, 0.0f, 0.5, OfVelocity, OfSpin, Impulse, At));
-    Wheel->ObserveSphereBeforeImpact(*Passing, Delta);
-    TestFalse(TEXT("Nor does a sphere that already leaves"), Wheel->TakeBackPushAfterImpact(*Passing, Delta, 0.0f, 0.5, OfVelocity, OfSpin, Impulse, At));
+        Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, Leaving));
+        USpeedWheeledComponent::FWheelPushAhead Ahead;
+        Ahead.Away = FVector::DownVector;
+        Ahead.Point = FVector(0.0, 0.0, -12.0);
+        Ahead.Recount = 1.0;
+        Movement->RecountPushesAfterImpact(Ahead, *Passing, Delta, 0.0f);
+        TestEqual(TEXT("The sphere still leaves the car"), Movement->GetPhysCOMVelocity().Z, FMath::Max(0.0, Leaving - 50.0), 1.e-3);
+        Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, -Travel / Delta));
+        TestEqual(TEXT("What the car keeps stays counted"), SendBack(-1.0, 3.0, 0.0) ? Recount.Velocity.Z : 0.0, FMath::Max(0.0, 50.0 - Leaving), 1.e-3);
+        Movement->SetPhysAngularVelocity(FVector::ZeroVector);
+    }
+    Show(-1.0, Travel);
+    Wheel->KeepPushOnSphere(Given, Turned);
+    Movement->ForgetPushOffSpheres();
+    TestTrue(TEXT("A push that the car has already taken back is not taken back again"), SendBack(-1.0, 3.0, 0.0)
+        && Recount.Velocity.IsZero() && Recount.Spin.IsZero());
     // In the sphere, the contact of the wheel pushes, and a shorter time when it is about to leave.
     Show(8.0, Travel);
     Wheel->UpdateSuspension(Delta);

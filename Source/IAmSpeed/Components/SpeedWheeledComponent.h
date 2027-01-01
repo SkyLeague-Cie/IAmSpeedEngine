@@ -355,7 +355,8 @@ private:
 		FVector Near = FVector::ZeroVector, NearSpin = FVector::ZeroVector;
 	};
 	TOptional<FPushOffSpheres> PushOffSpheres; // what the wheels that rest on a sphere they let through give the car; unset without such a wheel
-	void PushOffNearbySpheres();
+	// Delta: the step that begins, for the wheels that come in and go out before the next one. 0 when they only push again.
+	void PushOffNearbySpheres(float Delta);
 	Speed::FStepArcs VelocityArcs, SpinArcs;
 	// Where a box of this car rests on something that does not move. bLies: a whole face lies there, no impact showed it.
 	void ForEachStaticBoxSupport(TFunctionRef<void(const FVector& Point, const FVector& Normal, bool bLies)> Visit) const;
@@ -584,10 +585,10 @@ public:
 	};
 	// TimePassed: since the start of the step. OutAhead: what the car was given and must give back after the response.
 	void PushOffSphereBeforeImpact(const USphereSubBody& Sphere, const FVector& Point, const FVector& Normal, float Delta, float TimePassed, FWheelPushAhead& OutAhead);
-	// Never so much that the car closes in on the sphere again.
-	void GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met);
+	// Never so much that the car closes in on the sphere again. Returns the part given back, 0 to 1.
+	double GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met);
 	// To call after it. The wheels pushed around their instant as if the sphere kept its speed: takes back what counted time that the
-	// sphere, sent away by the body, does not spend in them.
+	// sphere, sent away by the body, does not spend in them, under the same limit, and gives what they still owe in this step.
 	void RecountPushesAfterImpact(const FWheelPushAhead& Ahead, const USphereSubBody& Sphere, float Delta, float TimePassed);
 	// Part of the car's velocity that comes from this push while the contact is answered, zero otherwise. For a response that needs
 	// the velocity the car had before it.
@@ -1096,6 +1097,7 @@ private:
 	friend class FGenericCameraInputLifecycleTest;
 	friend class FIAmSpeedWheeledInertiaCovarianceTest;
 	friend class FIAmSpeedStepArcsTest;
+	friend class FWheelSuspensionHitProducerTest;
 #endif
 	std::atomic<bool> bTestInputOverrideEnabled{false};
 	int TurnStartFrame = INDEX_NONE;
