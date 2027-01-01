@@ -192,11 +192,11 @@ int main()
     FullChanges.FinalState[0].Value = FullChanges.Changes.back().State.Value;
     const auto FullEnvelope = FRawInputIngressEnvelope::CreateCopied(Target, {41}, {42}, 7, FullChanges);
     Check(bool(FullEnvelope) && SameSample(FullEnvelope->GetSample(), FullChanges),
-        "all256 changes preserved without sorting or edge loss");
+        "all changes up to the limit preserved without sorting or edge loss");
     ++FullChanges.Sequence;
     FullChanges.FinalState[0].Value = 1.0f;
     FullChanges.Changes.push_back({FullChanges.FinalState[0], {FullChanges.Sequence, 0}});
-    RejectedWithoutMutation(Target, FullChanges, "257changes rejected, not truncated");
+    RejectedWithoutMutation(Target, FullChanges, "one change above the limit rejected, not truncated");
 
     Check(A.GetState() == ESessionState::Configured && B.GetState() == ESessionState::Configured,
         "fixtures remain configured, no runtime lifecycle operation");

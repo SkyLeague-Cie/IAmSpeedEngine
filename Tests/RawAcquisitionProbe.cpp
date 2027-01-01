@@ -523,14 +523,64 @@ int main()
 		Check(Hub->ReadControlsSince(Controls.Next).Readings.size() == 5, "controls do not replay physical edges");
 		Hub->Close(); Check(Hub->ReadControlsSince({1, 0}).Status == EAcquisitionRead::Closed, "acquisition lifetime closure explicit");
 	}
-	for (unsigned Count : {255u, 256u, 257u})
+	// A game that stops reads its pause button later, and loses no press. Two sticks move
+	// at every reading, one reading per millisecond, and a step reads every eight of them.
+	for (unsigned Stall : {300u, 900u})
+	{
+		auto D = Contract()->GetDescription();
+		D.Mapping = {{{ERawControlKind::PadButton, std::uint16_t(EPadButton::South)}, 3, 1}};
+		auto Hub = std::make_shared<FRawAcquisitionJournal>(15);
+		auto Reader = FControlActionReader::Create(FInputActionContract::Create(D), Hub,
+			{Speed::Input::EProducerKind::Device, 7}, 15, {{3, EControlCommand::Pause}});
+		Check(bool(Reader), "stalled game reader");
+		const auto Pad = [](std::uint64_t Sequence, bool Held)
+		{
+			FAcquiredRawState R; R.DeviceId = 1; R.Kind = ERawDeviceKind::Gamepad; R.Generation = {1};
+			R.Sequence = Sequence; R.TimestampMicroseconds = Sequence * 1000; R.FreshBaseline = Sequence == 1;
+			for (std::uint16_t I = 0; I < std::uint16_t(EPadButton::Count); ++I)
+				R.State.Values[R.State.Count++] = {{ERawControlKind::PadButton, I}, Held && I == std::uint16_t(EPadButton::South) ? 1.0f : 0.0f};
+			for (std::uint16_t I = 0; I < std::uint16_t(EPadAxis::Count); ++I)
+				R.State.Values[R.State.Count++] = {{ERawControlKind::PadAxis, I}, I < 4 ? float(Sequence % 100) / 100.0f : 0.0f};
+			return R;
+		};
+		bool Published = Hub->Publish(Hub->BeginAcquisition(), Batch({Pad(1, false)})) && Reader->Read().Requests.empty();
+		Speed::Input::FFrameNumber Step = 0;
+		for (std::uint64_t I = 2; I <= Stall; ++I)
+		{
+			Published &= Hub->Publish(Hub->BeginAcquisition(), Batch({Pad(I, I >= 10 && I < 60)}));
+			if (I % 8 == 0) Published &= Hub->Poll(Step++).has_value();
+		}
+		const auto Late = Reader->Read();
+		Check(Published && Late.Status == EControlRead::Batch && Late.Requests.size() == 2
+			&& Late.Requests[0].State == EStateAction::Started && Late.Requests[1].State == EStateAction::Completed,
+			"a pause press survives a stalled game while the sticks move");
+	}
+	// The same sticks while the steps stop for 200 ms: every reading waits for the next step.
+	{
+		FRawAcquisitionJournal Hub(16);
+		bool Published = true;
+		for (std::uint64_t I = 1; I <= 201; ++I)
+		{
+			FAcquiredRawState R; R.DeviceId = 1; R.Kind = ERawDeviceKind::Gamepad; R.Generation = {1};
+			R.Sequence = R.TimestampMicroseconds = I; R.FreshBaseline = I == 1;
+			for (std::uint16_t A = 0; A < 4; ++A)
+				R.State.Values[R.State.Count++] = {{ERawControlKind::PadAxis, A}, float(I % 100) / 100.0f};
+			Published &= Hub.Publish(Hub.BeginAcquisition(), Batch({R}));
+			if (I == 1) Published &= Hub.Poll(0).has_value();
+		}
+		const auto Raw = Hub.Poll(1);
+		Check(Published && Raw && Raw->IsValid() && Raw->Changes.size() == 800, "moving sticks survive stalled steps");
+	}
+	constexpr unsigned Full = unsigned(FRawAcquisitionJournal::Capacity);
+	static_assert(FRawAcquisitionJournal::Capacity == FRawInputSample::MaxChanges);
+	for (unsigned Count : {Full - 1, Full, Full + 1})
 	{
 		FRawAcquisitionJournal Hub(2);
 		Check(Hub.Publish(Hub.BeginAcquisition(), Batch({Reading(1, false, true)})) && bool(Hub.Poll(0)), "capacity baseline");
 		bool Accepted = true;
 		for (unsigned I = 0; I < Count; ++I)
 			if (!Hub.Publish(Hub.BeginAcquisition(), Batch({Reading(I + 2, I % 2 == 0)}))) { Accepted = false; break; }
-		Check(Accepted == (Count <= 256), "raw pending changes 255 256 257 bound");
+		Check(Accepted == (Count <= Full), "raw pending changes bound");
 		if (Accepted)
 		{
 			const auto Raw = Hub.Poll(1); Check(Raw && Raw->Changes.size() == Count && Raw->IsValid(), "all pending changes delivered in order");
@@ -539,11 +589,11 @@ int main()
 		{
 			Hub.Invalidate();
 			Check(!Hub.Poll(1), "overflow caller invalidates entire delivery before physical read");
-			Check(Hub.ReadControlsSince({2, 257}).Status == EAcquisitionRead::Gap, "failure is explicit even at latest control cursor");
-			Check(Hub.Publish(Hub.BeginAcquisition(), Batch({Reading(258, true, true)})), "fresh overflow recovery");
+			Check(Hub.ReadControlsSince({2, Full + 1}).Status == EAcquisitionRead::Gap, "failure is explicit even at latest control cursor");
+			Check(Hub.Publish(Hub.BeginAcquisition(), Batch({Reading(Full + 2, true, true)})), "fresh overflow recovery");
 			const auto Raw = Hub.Poll(1); Check(Raw && Raw->Status == ERawSampleStatus::Resync && Raw->Changes.empty(), "no overflow replay");
 		}
-		Check(Hub.ReadControlsSince({2, 0}).Status == (Count == 255 ? EAcquisitionRead::Batch : EAcquisitionRead::Gap), "control ring exact capacity versus overflow");
+		Check(Hub.ReadControlsSince({2, 0}).Status == (Count == Full - 1 ? EAcquisitionRead::Batch : EAcquisitionRead::Gap), "control ring exact capacity versus overflow");
 	}
 	{
 		FRawAcquisitionJournal Hub(3);
@@ -553,6 +603,18 @@ int main()
 		Check(Hub.ReadControlsSince({3, 1}).Status == EAcquisitionRead::NoChange, "no control prefix on rejected batch");
 		Check(Hub.Poll(0)->FinalState[0].Value == 0 && Hub.Poll(1)->Changes.empty(), "no physical prefix on rejected batch");
 		Check(!Hub.Publish({4, 1}, Batch({Reading(2, true, true)})), "replacement session refuses stale acquisition ticket");
+	}
+	{
+		FRawAcquisitionJournal Hub(4);
+		Check(Hub.Publish(Hub.BeginAcquisition(), Batch({Reading(1, false, true)})) && bool(Hub.Poll(0))
+			&& Hub.Publish(Hub.BeginAcquisition(), Batch({Reading(2, true), Reading(3, false)})), "changes waiting for a step");
+		auto Bad = Batch({Reading(4, true, true), Reading(5, false)}); Bad.Readings[1].State.Values[0].Value = 0.5f;
+		Check(!Hub.Publish(Hub.BeginAcquisition(), Bad), "a batch refused after its own baseline");
+		const auto Kept = Hub.Poll(1);
+		Check(Kept && Kept->Status == ERawSampleStatus::Valid && Kept->Changes.size() == 2, "a refused baseline leaves the waiting changes");
+		Check(Hub.Publish(Hub.BeginAcquisition(), Batch({Reading(4, true), Reading(5, false, true), Reading(6, true)})), "baseline inside a batch");
+		const auto Base = Hub.Poll(2), After = Hub.Poll(3);
+		Check(Base && Base->Status == ERawSampleStatus::Resync && After && After->Changes.size() == 1, "a baseline drops only what came before it");
 	}
 	std::cout << "PASS RawAcquisitionProbe checks=" << Checks << " hardware=none gameplay=none\n";
 }

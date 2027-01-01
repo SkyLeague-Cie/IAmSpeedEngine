@@ -89,13 +89,14 @@ int main()
 		const auto Controls = RawSource->Controls;
 		Check(S->CancelSourceAtBoundary() == ELifecycleResult::Applied && RawSource->Controls == Controls, "successful cancellation is idempotent");
 	}
+	constexpr std::size_t Full = FRawInputSample::MaxChanges;
 	for (bool Mapped : {false, true})
-		for (std::size_t N : Mapped ? std::vector<std::size_t>{63, 64, 65} : std::vector<std::size_t>{255, 256, 257})
+		for (std::size_t N : Mapped ? std::vector<std::size_t>{63, 64, 65} : std::vector<std::size_t>{Full - 1, Full, Full + 1})
 		{
 			auto Mapper = FActionMapper::Create(C, {1}, {EProducerKind::Device, 1});
 			Check(Mapper->Map(Raw(0, Mapped), 0).Frame.has_value(), "capacity baseline");
 			const auto Result = Mapper->Map(Raw(N, Mapped), 1);
-			const bool Fits = N <= (Mapped ? 64u : 256u);
+			const bool Fits = N <= (Mapped ? 64u : Full);
 			Check(Result.Frame.has_value() == Fits, "N-1/N/N+1 admission exact");
 			if (Fits)
 				Check(Result.Frame->GetData().Transitions.size() == (Mapped ? N : 0), "every transition retained, no truncation");

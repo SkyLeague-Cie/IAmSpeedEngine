@@ -100,7 +100,9 @@ enum class ERawSampleStatus : std::uint8_t { Valid, Resync, Overflow, Unsupporte
 struct FRawInputSample
 {
 	static constexpr std::size_t MaxControls = 256;
-	static constexpr std::size_t MaxChanges = 256;
+	// Changes that may wait for one physical step: about a quarter of a second of
+	// two moving sticks read every millisecond.
+	static constexpr std::size_t MaxChanges = 1024;
 	std::uint64_t DeviceId = 0;
 	FDeviceGeneration Generation;
 	ERawDeviceKind Kind = ERawDeviceKind::Keyboard;

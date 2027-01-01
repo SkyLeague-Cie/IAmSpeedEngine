@@ -81,7 +81,7 @@
     },
     {
       "file": "Tests/RawAcquisitionProbe.cpp",
-      "minimum": 164,
+      "minimum": 174,
       "sources": [
         "Source/IAmSpeed/Input/InputPresentationScope.cpp"
       ]

@@ -108,7 +108,9 @@ class FRawAcquisitionJournal final : public IRawInputSource, public IInputProduc
 {
 public:
 	IInputProducerPollFence* PollFence() noexcept override { return this; }
-	static constexpr std::size_t Capacity = 256;
+	// A display that stops for a second loses no press, even while a stick moves
+	// at every reading and the device is read every millisecond.
+	static constexpr std::size_t Capacity = 1024;
 	// Shared by the native collector and its optional transport wrapper only.
     // No widget, UObject or game-thread callback crosses into acquisition.
     using FKeyboardFocus = std::shared_ptr<std::atomic<bool>>;
@@ -135,7 +137,7 @@ public:
 		S.ResumeRequested = ResumeRequested; S.ResumeReady = ResumeReady; S.Exhausted = Exhausted;
 		S.HasFrozenCutoff = bool(Frozen); S.FrozenInvalid = FrozenInvalid; S.RequiresFresh = RequiresFresh;
 		S.HasAcquired = bool(LastAcquired); S.HasPhysicalBaseline = bool(Physical.Baseline);
-		S.HasPhysicalLatest = bool(Physical.Latest); S.PhysicalChanges = Physical.ChangeCount;
+		S.HasPhysicalLatest = bool(Physical.Latest); S.PhysicalChanges = Physical.Changes.size();
 		return S; // Gate is released BEFORE Bind/Pause reacquires journal locks.
 	}
 
@@ -156,7 +158,11 @@ public:
 			std::lock_guard<std::mutex> Lock(Gate);
 			if (Closed || Ticket.Session != SessionId || !Batch.Count || Batch.Count > Batch.Readings.size()
 				|| (RequiresFresh && !Batch.Readings[0].FreshBaseline)) { FrozenInvalid = true; return false; }
-			auto Prepared = Physical;
+			// Only this batch is prepared aside: the changes already waiting are never copied.
+			auto Baseline = Physical.Baseline, Latest = Physical.Latest;
+			bool Replaced = false;
+			std::vector<FRawChange> Changes;
+			std::vector<std::shared_ptr<const FDesktopPublication>> Publications;
 			auto Previous = LastAcquired;
 			bool Ready = ResumeReady;
 			for (std::size_t I = 0; I < Batch.Count; ++I)
@@ -177,29 +183,25 @@ public:
 				{
 					if (R.FreshBaseline)
 					{
-						Prepared = {}; Prepared.Baseline = R; Prepared.Latest = R;
+						Replaced = true; Changes.clear(); Publications.clear();
+						Baseline = R; Latest = R;
 						if (ResumeRequested) Ready = true;
 					}
 					else
 					{
-						if (!Prepared.Latest || !SameDevice(*Prepared.Latest, R)) { FrozenInvalid = true; return false; }
+						if (!Latest || !SameDevice(*Latest, R)) { FrozenInvalid = true; return false; }
                         if(R.Kind==ERawDeviceKind::Desktop)
                         {
-                            if(Prepared.DesktopPublications.size()==Capacity){FrozenInvalid=true;return false;}
-                            Prepared.DesktopPublications.push_back(R.DesktopPublication);
-                            for(const auto& Change:R.DesktopPublication->Sample.Changes)
-                            {
-                                if(Prepared.ChangeCount==Prepared.Changes.size()){FrozenInvalid=true;return false;}
-                                Prepared.Changes[Prepared.ChangeCount++]=Change;
-                            }
+                            if((Replaced?0:Physical.DesktopPublications.size())+Publications.size()==FDesktopFrameIngress::MaxPublications){FrozenInvalid=true;return false;}
+                            Publications.push_back(R.DesktopPublication);
+                            Changes.insert(Changes.end(),R.DesktopPublication->Sample.Changes.begin(),R.DesktopPublication->Sample.Changes.end());
                         }
                         else for (std::size_t J = 0; J < R.State.Count; ++J)
-                            if (Prepared.Latest->State.Values[J].Value != R.State.Values[J].Value)
-                            {
-                                if (Prepared.ChangeCount == Prepared.Changes.size()) { FrozenInvalid = true; return false; }
-                                Prepared.Changes[Prepared.ChangeCount++] = {R.State.Values[J], {}, R.Sequence};
-                            }
-                        Prepared.Latest = R;
+                            if (Latest->State.Values[J].Value != R.State.Values[J].Value)
+                                Changes.push_back({R.State.Values[J], {}, R.Sequence});
+						if ((Replaced ? 0 : Physical.Changes.size()) + Changes.size() > FRawInputSample::MaxChanges)
+						{ FrozenInvalid = true; return false; }
+                        Latest = R;
 					}
 				}
 				Previous = R;
@@ -208,7 +210,12 @@ public:
 			if (Frozen)
 				for (std::size_t I = 0; I < Batch.Count; ++I)
 					if (Batch.Readings[I].FreshBaseline) FrozenInvalid = true;
-			Physical = std::move(Prepared); LastAcquired = Previous; ResumeReady = Ready; RequiresFresh = false;
+			// Nothing below can fail: both lists were reserved at their limits.
+			if (Replaced) Physical.Clear();
+			Physical.Baseline = Baseline; Physical.Latest = Latest;
+			Physical.Changes.insert(Physical.Changes.end(), Changes.begin(), Changes.end());
+			Physical.DesktopPublications.insert(Physical.DesktopPublications.end(), Publications.begin(), Publications.end());
+			LastAcquired = Previous; ResumeReady = Ready; RequiresFresh = false;
 			for (std::size_t I = 0; I < Batch.Count; ++I) History[(++Serial) % Capacity] = Batch.Readings[I];
 			return true;
 		}
@@ -277,8 +284,8 @@ private:
         }
 		if (!Physical.Baseline)
 		{
-			Result.Changes.reserve(Physical.ChangeCount);
-			for (std::size_t I = 0; I < Physical.ChangeCount; ++I)
+			Result.Changes.reserve(Physical.Changes.size());
+			for (std::size_t I = 0; I < Physical.Changes.size(); ++I)
 			{
 				auto Change = Physical.Changes[I]; Change.Order = {Result.Sequence, static_cast<std::uint32_t>(I)};
 				Result.Changes.push_back(Change);
@@ -288,7 +295,7 @@ private:
             &&Result.DesktopIngress&&Result.DesktopIngress->Latest->RequiresLifecycleEnvelope&&Result.FinalState.empty()))return {};
 		// Do not discard edges after a baseline: Reset cannot contain transitions,
 		// so those real later readings belong to the next physical consumption.
-		if (Physical.Baseline) Physical.Baseline.reset(); else {Physical.ChangeCount = 0;Physical.DesktopPublications.clear();}
+		if (Physical.Baseline) Physical.Baseline.reset(); else {Physical.Changes.clear();Physical.DesktopPublications.clear();}
 		++DeliverySequence; Exhausted = Frame == std::numeric_limits<FFrameNumber>::max();
 		if (!Exhausted) ++NextFrame;
 		return Result;
@@ -305,7 +312,7 @@ public:
 		{
 			if (PhysicalFence == std::numeric_limits<std::uint64_t>::max()) return ELifecycleResult::Rejected;
 			++PhysicalFence;
-			Paused = true; ResumeRequested = ResumeReady = false; Physical = {};
+			Paused = true; ResumeRequested = ResumeReady = false; Physical.Clear();
 			return ELifecycleResult::Applied;
 		}
 		if (!Paused) return ELifecycleResult::Unaffected;
@@ -327,7 +334,7 @@ public:
 		std::lock_guard<std::mutex> Lock(Gate);
 		if (Closed || PhysicalClosed || !Paused || PhysicalFence == std::numeric_limits<std::uint64_t>::max()) return false;
 		++PhysicalFence;
-		ResumeRequested = true; ResumeReady = false; Physical = {}; return true;
+		ResumeRequested = true; ResumeReady = false; Physical.Clear(); return true;
 	}
 	bool NeedsFreshResume() const
 	{ std::lock_guard<std::mutex> Lock(Gate); return ResumeRequested && !ResumeReady; }
@@ -338,7 +345,7 @@ public:
 		if (FPresentationInputScope::IsActive()) return ELifecycleResult::Rejected;
 		std::lock_guard<std::recursive_mutex> Window(PollWindowGate);
 		std::lock_guard<std::mutex> Lock(Gate);
-		PhysicalClosed = true; Physical = {}; ResumeRequested = ResumeReady = false;
+		PhysicalClosed = true; Physical.Clear(); ResumeRequested = ResumeReady = false;
 		return ELifecycleResult::Applied; // Control acquisition has a separate owner.
 	}
 	FAcquisitionHistory ReadControlsSince(FAcquisitionCursor Cursor) const
@@ -368,14 +375,14 @@ public:
 		std::lock_guard<std::recursive_mutex> Window(PollWindowGate);
 		std::lock_guard<std::mutex> Lock(Gate);
 		const auto Before = ControlBarrier;
-		FrozenInvalid = true; Physical = {}; RequiresFresh = true;
+		FrozenInvalid = true; Physical.Clear(); RequiresFresh = true;
 		if (Serial == std::numeric_limits<std::uint64_t>::max()) Closed = true;
 		else ControlBarrier = Serial + 1;
 		ResumeReady = false;
 		return {SessionId, Serial, Before, ControlBarrier};
 	}
 	void Close()
-	{ std::lock_guard<std::recursive_mutex> Window(PollWindowGate); std::lock_guard<std::mutex> Lock(Gate); Closed = true; Physical = {}; }
+	{ std::lock_guard<std::recursive_mutex> Window(PollWindowGate); std::lock_guard<std::mutex> Lock(Gate); Closed = true; Physical.Clear(); }
 private:
 	static bool SameDevice(const FAcquiredRawState& A, const FAcquiredRawState& B) noexcept
 	{ return A.DeviceId == B.DeviceId && A.Generation.Value == B.Generation.Value && A.Kind == B.Kind; }
@@ -388,9 +395,12 @@ private:
 	struct FPhysicalBuffer
 	{
 		std::optional<FAcquiredRawState> Baseline, Latest;
-		std::array<FRawChange, FRawInputSample::MaxChanges> Changes{};
-		std::size_t ChangeCount = 0;
+		std::vector<FRawChange> Changes;
         std::vector<std::shared_ptr<const FDesktopPublication>> DesktopPublications;
+		FPhysicalBuffer()
+		{ Changes.reserve(FRawInputSample::MaxChanges); DesktopPublications.reserve(FDesktopFrameIngress::MaxPublications); }
+		void Clear() noexcept
+		{ Baseline.reset(); Latest.reset(); Changes.clear(); DesktopPublications.clear(); }
 	};
 	mutable std::mutex Gate;
 	std::recursive_mutex PollWindowGate;
@@ -398,7 +408,7 @@ private:
 	std::thread::id FrozenOwner;
 	const FKeyboardFocus TextEntry;
 	const std::uint64_t SessionId;
-	std::array<FAcquiredRawState, Capacity> History{};
+	std::vector<FAcquiredRawState> History = std::vector<FAcquiredRawState>(Capacity); // Two megabytes, never on a stack.
 	std::optional<FAcquiredRawState> LastAcquired;
 	FPhysicalBuffer Physical;
 	std::optional<FRawInputSample> Frozen;

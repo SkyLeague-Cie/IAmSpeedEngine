@@ -8,6 +8,7 @@ namespace Speed::Input::V2
 // remains separate from each subsource's OS/global observation clocks.
 struct FDesktopFrameIngress
 {
+    static constexpr std::size_t MaxPublications = 256;
     std::vector<std::shared_ptr<const FDesktopPublication>> Publications;
     std::shared_ptr<const FDesktopPublication> Latest;
 };

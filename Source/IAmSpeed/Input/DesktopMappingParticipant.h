@@ -167,7 +167,7 @@ public:
         FStreamEpoch Epoch,FFrameNumber Frame,FProducerIdentity Producer)const
     {
         if(Serial==UINT64_MAX||Sample.Kind!=ERawDeviceKind::Desktop||!Sample.DesktopIngress||!Sample.DesktopIngress->Latest
-            ||Sample.DesktopIngress->Publications.size()>256)return {};
+            ||Sample.DesktopIngress->Publications.size()>FDesktopFrameIngress::MaxPublications)return {};
         const auto& In=*Sample.DesktopIngress;const auto& Latest=*In.Latest;
         if(!ValidateDesktopPublication(Latest)||Latest.Baseline.ProducerId!=Producer.Id
             ||Latest.Baseline.StreamEpoch!=Epoch.Value||!SameValues(Latest.Sample.FinalState,Sample.FinalState))return {};
