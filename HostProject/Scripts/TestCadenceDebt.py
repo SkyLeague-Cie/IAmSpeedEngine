@@ -25,7 +25,7 @@ class AdditiveCadence(unittest.TestCase):
         self.policy['activation'] = dict(enabled=True, trigger='CI_GREEN', at_utc='2026-10-24T00:00:00Z', decision_sha256='a'*64)
         self.old = ci.accepted_debt_policy()
         self.native = '/work/user/Saved/IAmSpeed/QualificationEightCars1534/'+'a'*32+'/Fast0-W8'
-        self.header = 'Fast=0 Requested=8 Host=2 Hz=300 Driver=RealTimeSimulation Finished=1 Failed=0 FailureLine=0 Steps=90 Scope=IsolatedNativeFixtureFullStadiumUNKNOWN'
+        self.header = 'Fast=0 Requested=8 Host=2 Hz=120 Driver=RealTimeSimulation Finished=1 Failed=0 FailureLine=0 Steps=90 Scope=IsolatedNativeFixtureFullStadiumUNKNOWN'
         self.rows(self.native, self.header)
         self.message = 'SpeedPhysicsLog: [RealTimeSimulationCadence] Physics Thread is too slow: Frame=50 ActualStartIntervalMs=3.908272 TargetStartIntervalMs=2.525274 BaseStartIntervalMs=3.333333 PhaseErrorMs=1.382998 RecoveryDebtMs=2.165782'
         self.report = dict(succeeded=0, succeededWithWarnings=1, failed=0, notRun=0, inProcess=0,

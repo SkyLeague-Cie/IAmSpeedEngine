@@ -276,7 +276,7 @@ bool FIAmSpeedNativeAnalyticEightCars1534::RunTest(const FString&)
  const FString EvidenceFamily1403=TEXT("IAmSpeed/QualificationEightCars1534");
  const FString EvidenceRoot=FPaths::Combine(FPaths::ProjectSavedDir(),EvidenceFamily1403,FGuid::NewGuid().ToString(EGuidFormats::Digits));
  TArray<FEightCarCapturedRow1534> Oracle;
- AddInfo(FString::Printf(TEXT("[NativeAnalyticEightCars1534Variant] Cells=%d Minimum=%d PerLane=%d ActualIdleSpinMicros=%d Frames=90 Hz=300 Cars=8 Scope=SourceFixtureNotPerformance"),CellCount1403,Minimum1403,Grain1403,IdleSpin1403));
+ AddInfo(FString::Printf(TEXT("[NativeAnalyticEightCars1534Variant] Cells=%d Minimum=%d PerLane=%d ActualIdleSpinMicros=%d Frames=90 Hz=%u Cars=8 Scope=SourceFixtureNotPerformance"),CellCount1403,Minimum1403,Grain1403,IdleSpin1403,FCanonicalFrameContext::PhysicsFramesPerSecond));
  for(bool Fast:{false,true})for(int32 Lanes:{1,8})
  {
   FEightCarCVar1534 FastSelector(TEXT("p.IAmSpeed.FastSimulation.Enabled"),Fast?1:0);
@@ -945,7 +945,7 @@ bool FIAmSpeedNativeAnalyticEightCars1534::RunTest(const FString&)
   const FString HistoryPath=FPaths::Combine(CaseDir,TEXT("prepare.histories.raw"));
   if(IFileManager::Get().FileExists(*HistoryPath)){AddError(FString::Printf(TEXT("[NativeAnalyticContacts1368ExportRefused] Existing file %s"),*HistoryPath));EvidenceSaved=false;}
   else EvidenceSaved&=FFileHelper::SaveArrayToFile(PrepareHistories,*HistoryPath,&IFileManager::Get(),FILEWRITE_NoReplaceExisting);
-  FString Rows=FString::Printf(TEXT("Fast=%d Requested=%d Host=2 Hz=300 Driver=%s Finished=%d Failed=%d FailureLine=%d Steps=%u Scope=IsolatedNativeFixtureFullStadiumUNKNOWN\nN\tFrame\tPublication\tComplete\tMainContacts\tComputed\tReused\tWasted\tUsefulNative\tReusedNative\tReusedLanes\tActualPrepareDelta\n"),Fast?1:0,Lanes,*Driver->GetClass()->GetName(),Finished?1:0,Failed?1:0,FailureLine,Steps);
+  FString Rows=FString::Printf(TEXT("Fast=%d Requested=%d Host=2 Hz=%u Driver=%s Finished=%d Failed=%d FailureLine=%d Steps=%u Scope=IsolatedNativeFixtureFullStadiumUNKNOWN\nN\tFrame\tPublication\tComplete\tMainContacts\tComputed\tReused\tWasted\tUsefulNative\tReusedNative\tReusedLanes\tActualPrepareDelta\n"),Fast?1:0,Lanes,FCanonicalFrameContext::PhysicsFramesPerSecond,*Driver->GetClass()->GetName(),Finished?1:0,Failed?1:0,FailureLine,Steps);
   for(uint32 N=0;N<Frames;++N){const auto& Row=Seen[N];Rows+=FString::Printf(TEXT("%u\t%llu\t%llu\t%d\t%d\t%llu\t%llu\t%llu\t%d\t%d\t%d\t%.17g\n"),N,Row.Frame,Row.Publication,Row.bComplete?1:0,Row.MainContacts,Row.TensorComputed,Row.TensorReused,Row.TensorWasted,Row.TensorUsefulNative,Row.TensorReusedNative,Row.TensorReusedLanes,double(Row.ActualDelta));}
   const FString RowPath=FPaths::Combine(CaseDir,TEXT("rows.tsv"));
   if(IFileManager::Get().FileExists(*RowPath)){AddError(FString::Printf(TEXT("[NativeAnalyticContacts1368ExportRefused] Existing file %s"),*RowPath));EvidenceSaved=false;}
@@ -1071,7 +1071,7 @@ bool FIAmSpeedNativeAnalyticEightCars1534::RunTest(const FString&)
   }
   TestEqual(TEXT("every completed speculative kernel accounted as reused or discarded"),Computed,Reused+Wasted);
   if(Lanes>1)TestTrue(TEXT("actual consumed Tensor work used multiple native threads and logical lanes"),Computed>0&&Reused>0&&UsefulNative>1&&ReusedNative>1&&ReusedLanes>1);
-  AddInfo(FString::Printf(TEXT("[NativeAnalyticContacts1368] Fast=%d Requested=%d Frames=%u Hz=300 SelectedContacts=%llu Computed=%llu Reused=%llu Wasted=%llu UsefulNativeMax=%d ReusedNativeMax=%d ReusedLaneMax=%d"),Fast?1:0,Lanes,Frames,TotalContacts,Computed,Reused,Wasted,UsefulNative,ReusedNative,ReusedLanes));
+  AddInfo(FString::Printf(TEXT("[NativeAnalyticContacts1368] Fast=%d Requested=%d Frames=%u Hz=%u SelectedContacts=%llu Computed=%llu Reused=%llu Wasted=%llu UsefulNativeMax=%d ReusedNativeMax=%d ReusedLaneMax=%d"),Fast?1:0,Lanes,Frames,FCanonicalFrameContext::PhysicsFramesPerSecond,TotalContacts,Computed,Reused,Wasted,UsefulNative,ReusedNative,ReusedLanes));
   if(!Fast&&Lanes==1)
   {
    Oracle=MoveTemp(Seen);

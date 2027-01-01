@@ -23,6 +23,7 @@ MESSAGE = re.compile(r'SpeedPhysicsLog: \[RealTimeSimulationCadence\] Physics Th
                      + ' '.join(name + r'=([^ ]+)' for name in METRICS))
 EVIDENCE = re.compile(r'\[NativeAnalyticContacts1368Evidence\] Path=(\S+) Saved=([01])')
 CAMERA_EVIDENCE = re.compile(r'\[NativeCarsDeferredContacts1456\] Requested=(1|2|4|8|12) Frames=90 CounterHz=(\d+) ProjectionTicks=(\d+) Scope=PureOwnedContactProjectionAfterNaturalOwnerDrain')
+# The policy keeps the rate of the day it was decided, 300. The physics runs at 120 since 13 December 2026 and the evidence says so.
 DEADLINE = dt.datetime(2026, 10, 24, 20, 30, tzinfo=dt.timezone.utc)
 
 
@@ -86,7 +87,7 @@ def cohort_proof(evidence_root, test, native_path, saved):
         raise ValueError('Cadence row evidence missing, outside root, or oversized')
     raw = actual.read_bytes()
     lines = raw.decode('utf-8-sig').splitlines()
-    header = re.fullmatch(r'Fast=0 Requested=(\d+) Host=2 Hz=300 Driver=RealTimeSimulation Finished=1 Failed=0 FailureLine=0 Steps=90 Scope=IsolatedNativeFixtureFullStadiumUNKNOWN', lines[0]) if lines else None
+    header = re.fullmatch(r'Fast=0 Requested=(\d+) Host=2 Hz=120 Driver=RealTimeSimulation Finished=1 Failed=0 FailureLine=0 Steps=90 Scope=IsolatedNativeFixtureFullStadiumUNKNOWN', lines[0]) if lines else None
     if not header or header[1] != match[1] or len(lines) != 92:
         raise ValueError('Cadence cohort is incomplete, non-Normal or ambiguous')
     fields = lines[1].split('\t')
@@ -99,7 +100,7 @@ def cohort_proof(evidence_root, test, native_path, saved):
             raise ValueError('Incomplete or inconsistent cadence frame rows')
     return dict(native_path=native_path, relative_path=actual.relative_to(root).as_posix(),
                 sha256=hashlib.sha256(raw).hexdigest(), requested_lanes=int(match[1]),
-                family=parts[5], normal=True, frames=90, hz=300, rows_header=lines[0])
+                family=parts[5], normal=True, frames=90, hz=120, rows_header=lines[0])
 
 
 def camera_cohort_proof(entries, at, marker):
@@ -123,7 +124,7 @@ def camera_cohort_proof(entries, at, marker):
         raise ValueError('Camera cadence debt needs complete native90-frame/post-cost evidence')
     return dict(evidence_kind='SAME_TEST_NATIVE_POST_NATURAL_DRAIN_INFOS',
                 family='NativeCarsDeferredContacts1456', requested_lanes=lane,
-                normal=True, frames=90, hz=300, marker_entry_index=at,
+                normal=True, frames=90, hz=120, marker_entry_index=at,
                 marker_event=copy.deepcopy(entries[at]['event']),
                 native_frame_cost_rows=90, native_post_cost_rows=90)
 
