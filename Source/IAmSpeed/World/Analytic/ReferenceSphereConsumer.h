@@ -105,7 +105,7 @@ inline FReferenceSphereEvaluation EvaluateReferenceSphere(
     value.Stage=EReferenceSphereEvaluationStage::Candidates;
     if(!FReferenceCandidateSet::Select(scene,model.GetReferenceCurve(),collisionRadius,budget,value.Candidates))return value;
     value.Stage=EReferenceSphereEvaluationStage::Policy;
-    for(int32 index:value.Candidates->GetCandidateIndices())if(!budget.Consume()||!acceptsCandidate(index))return value;
+    for(int32 index:value.Candidates->GetCandidateIndices())if(!budget.Consume()||!acceptsCandidate(index)){value.Candidates.Reset();return value;}
     value.Stage=EReferenceSphereEvaluationStage::Contact;
     if(!producer||!(*producer)(value.Candidates,budget,value.Contact))
         value.Contact=value.Candidates->Contact(budget,options.TimeGap,options.SpatialGap,options.SpatialNodesPerAttempt,options.PointWidth,options.NormalWidth);
