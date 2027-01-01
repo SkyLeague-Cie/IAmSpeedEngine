@@ -337,6 +337,47 @@ bool FSpeedRollingJointTest::RunTest(const FString&)
 		TestTrue(TEXT("It is not without the option"), MissedWithout > 50);
 		TestTrue(TEXT("The wheel rests exactly on the road"), WorstGap < 1.0e-5);
 
+		// The probe starts in contact or sunk in, as with a compressed suspension, and slides over two joints. Depth and
+		// normal are those of the exact distance to the road. The direction to the nearest point of a convex solid
+		// turns by no more than the way travelled divided by the distance: nothing jumps between face and joint.
+		for (const double Depth : {0.0, 0.01, 0.5, 2.0, 6.0})
+		{
+			constexpr double Slide = 0.02;
+			const double Turn = Slide / Size, Span = 2.5 * 2.0 * UE_DOUBLE_PI / 64.0;
+			int32 Lost = 0, AtJoint = 0;
+			double WorstDepth = 0.0, WorstNormal = 0.0, WorstTurn = 0.0;
+			FVector3d Before = FVector3d::ZeroVector;
+			for (double Angle = -0.5 * Span; Angle <= 0.5 * Span; Angle += Turn)
+			{
+				const FVector3d Out(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
+				// Along the radius, put the centre at the wanted distance from the road.
+				double Low = Size - 20.0, High = Size + 20.0;
+				for (int32 Pass = 0; Pass < 40; ++Pass)
+				{
+					const double Middle = 0.5 * (Low + High);
+					(DistanceToPrism(Base, 0.0, Height, Middle * Out + FVector3d(0.0, 0.0, 2000.0)) < Wheel - Depth ? Low : High) = Middle;
+				}
+				const FVector3d Start = High * Out + FVector3d(0.0, 0.0, 2000.0);
+				const FWorldHit Hit = World.SweepSingle(Probe(Start, Start - 23.0 * Out));
+				if (!Hit.bHit) { ++Lost; Before = FVector3d::ZeroVector; continue; }
+				AtJoint += Hit.SurfaceFeatureKind == Speed::EContactFeatureKind::Face ? 0 : 1;
+				WorstDepth = FMath::Max(WorstDepth, FMath::Abs(Hit.PenetrationDepth - Depth) + FMath::Abs((Hit.Location - Start).Length()));
+				// From the centre, go back along the normal: the nearest point of the road must be there.
+				WorstNormal = FMath::Max(WorstNormal, FMath::Abs(DistanceToPrism(Base, 0.0, Height, Start - (Wheel - Depth) * Hit.Normal)));
+				if (!Before.IsZero()) WorstTurn = FMath::Max(WorstTurn, (Hit.Normal - Before).Length());
+				Before = Hit.Normal;
+			}
+			const double Way = Slide * (1.0 + Wheel / Size) * 1.01;
+			AddInfo(FString::Printf(TEXT("[RollingJointsSunk] depth=%.2f lost=%d at_joint=%d worst_depth=%.9f worst_normal=%.9f worst_turn=%.9f allowed=%.9f"),
+				Depth, Lost, AtJoint, WorstDepth, WorstNormal, WorstTurn, Way / (Wheel - Depth)));
+			const FString Name = FString::Printf(TEXT("Sunk by %.2f cm: "), Depth);
+			TestEqual(Name + TEXT("the ground is found everywhere"), Lost, 0);
+			TestTrue(Name + TEXT("the slide does pass over joints"), AtJoint > 100);
+			TestTrue(Name + TEXT("the depth is exact"), WorstDepth < 1.0e-5);
+			TestTrue(Name + TEXT("the normal points away from the nearest point"), WorstNormal < 1.0e-5);
+			TestTrue(Name + TEXT("the normal does not jump"), WorstTurn <= Way / (Wheel - Depth) + 1.0e-7);
+		}
+
 		// The end of the road: straight down beside the rim, the joints that stop there hold nothing.
 		int32 Different = 0;
 		for (int32 Index = 0; Index < 20000; ++Index)

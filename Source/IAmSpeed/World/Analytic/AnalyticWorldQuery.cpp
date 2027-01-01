@@ -2087,9 +2087,11 @@ bool FWorldQueryService::TrySweepSolidFaceBorder(const FWorldQuery& Query,
 			const double StepSquared = Step.SquaredLength();
 			if (Closing <= 0.0 || StepSquared <= 0.0) return;
 			const double Gap = From.Length();
-			const double Excess = (Gap - Radius) * (Gap + Radius);
+			double Excess = (Gap - Radius) * (Gap + Radius);
+			if (Excess < -1.0e-9) return;
+			Excess = FMath::Max(0.0, Excess); // exactly in contact, to the last digits
 			const double Discriminant = Closing * Closing - StepSquared * Excess;
-			if (Excess < 0.0 || Discriminant < 0.0) return;
+			if (Discriminant < 0.0) return;
 			const double Candidate = Excess / (Closing + FMath::Sqrt(Discriminant));
 			if (!(Candidate <= 1.0) || Candidate >= First) return;
 			if (bSide)
@@ -2120,10 +2122,11 @@ bool FWorldQueryService::TrySweepSolidFaceBorder(const FWorldQuery& Query,
 
 	double Depth = Time == 0.0 ? FMath::Max(0.0, Radius - Distance) : 0.0;
 	FVector3d QueryPoint = Center - Radius * Normal;
-	if (Depth > 0.0 && Depth <= FMath::Max(0.0, Query.InitialOverlapTolerance))
+	if (!Query.bRollingJoints && Depth > 0.0 && Depth <= FMath::Max(0.0, Query.InitialOverlapTolerance))
 	{
 		// Same rule as the other round contacts: a thin initial overlap blocks
-		// only a sphere that still moves towards the surface.
+		// only a sphere that still moves towards the surface. A rolling joint keeps
+		// the exact depth, as the flat faces on both sides of it do.
 		if (-FVector3d::DotProduct(Motion, Normal) <= Query.DomainTolerance) return false;
 		Depth = 0.0;
 		QueryPoint = Point;
