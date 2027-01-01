@@ -141,8 +141,8 @@ public:
     static double StepsInSphere(double Depth, double Travel, double Before = 0.5, double After = 0.5);
     // How much of a whole push a wheel gives in the step centred on this instant, for it to leave the sphere as fast as it came, and to
     // give one whole push at least, whenever it arrives inside a step. Taken: what a whole push takes from Travel in one step, in cm.
-    // bTouchedBefore false: the wheel touched nothing one step before. If it leaves all the same, the body sent the sphere back in between,
-    // and the wheel then got its due until this instant (see ReadPushRecount): it only pushes for the time still to come in the sphere.
+    // bTouchedBefore false: the wheel touched nothing one step before. If it does not close in, or is deeper than Travel, the body met the
+    // sphere in between, and the wheel then got its due until this instant (see ReadPushRecount): it only pushes for the time still to come.
     static double PushStepsAround(double Depth, double Travel, double Taken, bool bTouchedBefore = true);
     // To call before the suspension is updated: a first push on a sphere then lasts FirstPushSteps in this step. Besides the contact,
     // which every suspension force reads, it only uses what a rewind restores: nothing of its own is kept from the step before.
@@ -173,13 +173,13 @@ public:
         // step counts that time itself when the spring tells it that the wheel touched something in this one: then, nothing.
         FVector Impulse = FVector::ZeroVector, Point = FVector::ZeroVector;
     };
-    // False when there is nothing to change: the sphere was not seen before, does not leave, or spends in the wheel the time that was counted.
+    // False when there is nothing to change: the sphere was not seen before, or spends in the wheel the time that was counted.
     bool ReadPushRecount(const USphereSubBody& Sphere, float Delta, float TimePassed, FPushRecount& Out);
     // Once the car has changed. Taken: the part of the push of this step that it really gave back. Another impact in this step finds the rest.
     void BookPushRecount(const FPushRecount& Recount, double Taken);
     // The same in steps. The body meets the sphere Passed after the start of the step, this deep in the wheel (negative: before the wheel
-    // reaches it), closing in by Closing per step before, leaving by Leaving per step after. OutTaken: as above. OutLate: for how many steps
-    // the sphere is in the wheel between the middle of this step and its end.
+    // reaches it), closing in by Closing per step before, leaving by Leaving per step after. OutTaken: as above, nothing when it does not
+    // leave. OutLate: for how many steps the sphere is in the wheel between the middle of this step and its end.
     static void RecountSteps(double Depth, double Closing, double Leaving, double Passed, double& OutTaken, double& OutLate);
     // The force of this step once more, at the velocity the car has now: for a wheel on a sphere it lets through, when something
     // changed that velocity at once. The spring does not move. False, and nothing changes, for any other wheel.

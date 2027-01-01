@@ -969,8 +969,15 @@ double USWheelSubBody::StepsInSphere(double Depth, double Travel, double Before,
 
 double USWheelSubBody::PushStepsAround(double Depth, double Travel, double Taken, bool bTouchedBefore)
 {
-    if (Travel < 0.0 && !bTouchedBefore)
-        return Depth < 0.0 ? 0.0 : FMath::Min(0.5, 2.0 * Depth / (FMath::Sqrt(Travel * Travel + 2.0 * FMath::Max(0.0, Taken) * Depth) - Travel));
+    if (!bTouchedBefore && (Travel <= 0.0 || Depth > Travel))
+    {
+        // It did not come this deep by itself: the body met the sphere inside the last step. It pushes until its own push sends it out.
+        if (Depth <= 0.0) return 0.0;
+        const double Exit = FMath::Sqrt(Travel * Travel + 2.0 * FMath::Max(0.0, Taken) * Depth);
+        const double Ahead = Exit > Travel ? FMath::Min(0.5, 2.0 * Depth / (Exit - Travel)) : 0.5;
+        // Nothing jumps where the sphere stays against the body, nor where a wheel that still closes in may have come by itself.
+        return Travel > 0.0 ? FMath::Lerp(Ahead, PushStepsAround(Depth, Travel, Taken, true), Travel / Depth) : Ahead;
+    }
     const double Steps = StepsInSphere(Depth, Travel), Before = Depth - 0.5 * Travel;
     if (Taken <= 0.0) return Steps;
     if (Before < 0.0)
@@ -1110,13 +1117,15 @@ void USWheelSubBody::ObserveSphereBeforeImpact(const USphereSubBody& Sphere, flo
 void USWheelSubBody::RecountSteps(double Depth, double Closing, double Leaving, double Passed, double& OutTaken, double& OutLate)
 {
     OutTaken = OutLate = 0.0;
-    if (Closing <= 0.0 || Leaving <= 0.0) return;
-    // When the sphere reaches the wheel, and when it leaves it. The other way round, it never reaches it.
-    const double In = Passed - Depth / Closing, Out = Passed + Depth / Leaving;
+    if (Closing <= 0.0 || (Leaving <= 0.0 && Depth <= 0.0)) return;
+    // When the sphere reaches the wheel, and when it leaves it, in this step or not. The other way round, it never reaches it.
+    const double In = Passed - Depth / Closing, Out = Leaving > 0.0 ? FMath::Min(1.0, Passed + Depth / Leaving) : 1.0;
     // The push of this step counts from half a step before its start to half a step after.
     const double From = FMath::Max(-0.5, In);
     if (From < 0.5) OutTaken = 1.0 - FMath::Clamp((FMath::Min(Out, 0.5) - From) / (0.5 - From), 0.0, 1.0);
-    OutLate = FMath::Max(0.0, FMath::Min(Out, 1.0) - FMath::Max(0.5, In));
+    OutLate = FMath::Max(0.0, Out - FMath::Max(0.5, In));
+    // A wheel that still closes in may have come by itself for the next step, which then counts this half step for that part.
+    if (Leaving < 0.0) OutLate = FMath::Max(0.0, OutLate - 0.5 * FMath::Min(1.0, -Leaving / (Depth - Leaving * (1.0 - Passed))));
 }
 
 bool USWheelSubBody::ReadPushRecount(const USphereSubBody& Sphere, float Delta, float TimePassed, FPushRecount& Out)
