@@ -3,10 +3,13 @@
 #include "ISphereSweeper.h"
 #include "SweepTOISelection.h"
 #include <limits>
+#include "HAL/IConsoleManager.h"
 #include "IAmSpeed/SubBodies/Solid/BoxSubBody.h"
+#include "IAmSpeed/SubBodies/Solid/CarBallContactImpulse.h"
 #include "IAmSpeed/SubBodies/Solid/SphereSubBody.h"
 #include "IAmSpeed/SubBodies/Solid/SWheelSubBody.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "IAmSpeed/Components/SpeedWheeledComponent.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -270,6 +273,92 @@ bool FIAmSpeedSweeperCandidatesTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("the sphere sees the early box after the reset"),
 			Hit.SubBody.Get() == EarlyBox.Get());
 		TestEqual(TEXT("frame reset restores the exact zero-TOI contact"), TOI, 0.0f);
+	}
+
+	// A ball already inside the contact gap of a car hitbox touches where it is. Its distance, measured again with the radius raised by
+	// that gap, is zero up to a rounding: two starts one rounding apart must give the same kind of hit, from both sweeps.
+	{
+		constexpr float Delta = 1.0f / 120.0f;
+		constexpr double Rounding = 4.e-6;
+		IConsoleVariable* GapCm = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.Collision.CarBallContactGapCm"));
+		if (!TestNotNull(TEXT("the setting of the gap exists"), GapCm)) return false;
+		const float PreviousGap = GapCm->GetFloat();
+		ON_SCOPE_EXIT { GapCm->Set(PreviousGap, ECVF_SetByCode); };
+		GapCm->Set(1.9f, ECVF_SetByCode);
+
+		TStrongObjectPtr<USpeedWheeledComponent> BallOwner(NewObject<USpeedWheeledComponent>());
+		TStrongObjectPtr<USpeedWheeledComponent> CarOwner(NewObject<USpeedWheeledComponent>());
+		TStrongObjectPtr<USphereSubBody> Ball(NewObject<USphereSubBody>());
+		TStrongObjectPtr<UBoxSubBody> Hitbox(NewObject<UBoxSubBody>());
+		Ball->Initialize(BallOwner.Get());
+		Hitbox->Initialize(CarOwner.Get());
+		Ball->SetMobility(EComponentMobility::Movable);
+		Ball->SetRadiusForConfiguration(91.25f);
+		Ball->SetProductionNonpenetratingBoxContacts(true);
+		Hitbox->SetBoxExtent(FVector(60.0, 42.0, 18.0));
+		Hitbox->SetProductionNonpenetratingSphereContacts(true);
+		Ball->AddExternalSubBodies({ Hitbox.Get() });
+		Hitbox->AddExternalSubBodies({ Ball.Get() });
+
+		FRandomStream Random(310127);
+		SKinematic Car, Falling;
+		FVector Local = FVector::ZeroVector;
+		const auto PlaceBall = [&](const double Above)
+		{
+			const double Height = Hitbox->MakeBox().Extent().Z + double(Ball->MakeSphere().Radius) + Above;
+			Falling.Location = Car.Location + Car.Rotation.RotateVector(Local + Height * FVector::UpVector);
+			Falling.Velocity = -100.0 * Car.Rotation.GetUpVector();
+			Ball->SetKinematicState(Falling);
+		};
+		const auto Sweep = [&](const bool bFromBall, SHitResult& Hit)
+		{
+			float TOI = -1.0f;
+			return bFromBall ? Ball->SweepVsBoxes(nullptr, Hit, Delta, TOI) : Hitbox->SweepVsSpheres(nullptr, Hit, Delta, TOI);
+		};
+		constexpr int32 Samples = 1000;
+		int32 BelowZero = 0;
+		for (int32 Sample = 0; Sample < Samples; ++Sample)
+		{
+			Car.Location = FVector(Random.FRandRange(-3000.f, 3000.f), Random.FRandRange(-4000.f, 4000.f), Random.FRandRange(50.f, 1500.f));
+			Car.Rotation = FRotator(Random.FRandRange(-80.f, 80.f), Random.FRandRange(-180.f, 180.f), Random.FRandRange(-180.f, 180.f)).Quaternion();
+			Hitbox->SetKinematicState(Car);
+			Local = FVector(Random.FRandRange(-50.f, 50.f), Random.FRandRange(-35.f, 35.f), 0.0);
+			// At 100 cm/s the ball is inside the gap up to 1.07 cm away.
+			const double Above = Random.FRandRange(0.05f, 1.0f);
+			for (const double Shift : { 0.0, Rounding })
+			{
+				PlaceBall(Above + Shift);
+				for (const bool bFromBall : { true, false })
+				{
+					SHitResult Hit;
+					if (!TestTrue(TEXT("a ball inside the gap touches"), Sweep(bFromBall, Hit)) ||
+						!TestTrue(TEXT("it touches at once"), Hit.TOI < 1.e-5f) ||
+						!TestFalse(TEXT("it never starts inside the box"), Hit.bStartPenetrating) ||
+						!TestTrue(TEXT("it has no depth"), Hit.PenetrationDepth == 0.0f)) return false;
+				}
+				// The same pair without the sweeps, to know what the rounding alone says.
+				const SSBox Shape = Hitbox->MakeBox();
+				SSphere Raised = Ball->MakeSphere();
+				Raised.Radius += Speed::CarBallContact::ContactGapCm(Raised, Shape, CarOwner.Get(), false);
+				SHitResult Alone;
+				if (Shape.TryIntersectNextFrame(Raised, Delta, 8, Alone) && Alone.bStartPenetrating) ++BelowZero;
+			}
+		}
+		TestTrue(TEXT("these starts hold both signs of the rounding, so a sweep that kept it would have failed"),
+			BelowZero > Samples / 5 && BelowZero < 2 * Samples - Samples / 5);
+
+		// A real overlap keeps its depth, with and without a gap.
+		for (const float Gap : { 1.9f, 0.0f })
+		{
+			GapCm->Set(Gap, ECVF_SetByCode);
+			PlaceBall(-0.5);
+			for (const bool bFromBall : { true, false })
+			{
+				SHitResult Hit;
+				TestTrue(TEXT("a ball inside the box touches"), Sweep(bFromBall, Hit));
+				TestTrue(TEXT("a ball inside the box keeps its depth"), Hit.bStartPenetrating && FMath::IsNearlyEqual(Hit.PenetrationDepth, 0.5f, 1.e-3f));
+			}
+		}
 	}
 	return true;
 }
