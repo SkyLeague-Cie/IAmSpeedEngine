@@ -2020,6 +2020,7 @@ void FTensorBezierPatch::BuildOrientedNodes()
 		const FTriangleBvhNode& Node = ApproximationCellBvhNodes[NodeIndex];
 		FOrientedNodeBounds& Result = ApproximationCellOrientedNodes[NodeIndex];
 		TArray<FVector3d, TInlineAllocator<32>> Points;
+		double RayMarginCm = 0.0;
 		if (Node.IsLeaf())
 		{
 			FVector3d LongEdge = FVector3d::ZeroVector;
@@ -2028,6 +2029,20 @@ void FTensorBezierPatch::BuildOrientedNodes()
 			{
 				const auto& Corner = ApproximationCells[ApproximationCellBvhIndices[Node.FirstIndex + Offset]].Corners;
 				for (const FVector3d& Point : Corner) Points.Add(Point);
+				for (const auto& Facet : { FIntVector(0, 2, 3), FIntVector(0, 3, 1) })
+				{
+					// Moving each edge outwards by tolerance / length enlarges the triangle about its
+					// center. The second term bounds the rounding of the normal of a thin triangle.
+					const FVector3d& A = Corner[Facet.X];
+					const FVector3d& B = Corner[Facet.Y];
+					const FVector3d& C = Corner[Facet.Z];
+					const FVector3d Cross = FVector3d::CrossProduct(B - A, C - A);
+					const double Length = FMath::Max3((B - A).Length(), (C - B).Length(), (A - C).Length());
+					const double TwiceArea = Cross.Length();
+					// Without a usable normal the facet test does not depend on the place: never skip it.
+					RayMarginCm = Cross.GetSafeNormal().IsNearlyZero() ? TNumericLimits<double>::Max() : FMath::Max(RayMarginCm,
+						(2.1 * FOrientedNodeBounds::RayToleranceCm * Length + 16.0 * DBL_EPSILON * Length * Length * Length) / TwiceArea);
+				}
 				const FVector3d Edges[4] = { Corner[1] - Corner[0], Corner[3] - Corner[1], Corner[2] - Corner[3], Corner[0] - Corner[2] };
 				for (const FVector3d& Edge : Edges)
 				{
@@ -2042,11 +2057,13 @@ void FTensorBezierPatch::BuildOrientedNodes()
 			Axis[1] = FVector3d::CrossProduct(Normal.GetSafeNormal(), Axis[0]).GetSafeNormal();
 			Axis[2] = FVector3d::CrossProduct(Axis[0], Axis[1]);
 			if (!Axis[0].IsNearlyZero() && !Axis[1].IsNearlyZero()) FitIfSmaller(Result, Axis, Points);
+			Result.RayMarginCm = RayMarginCm;
 			continue;
 		}
 		for (const int32 Child : { Node.LeftChild, Node.RightChild })
 		{
 			const FOrientedNodeBounds& From = ApproximationCellOrientedNodes[Child];
+			RayMarginCm = FMath::Max(RayMarginCm, From.RayMarginCm);
 			for (int32 Corner = 0; Corner < 8; ++Corner)
 				Points.Add(From.ToWorld(FVector3d(
 					(Corner & 1 ? From.Bounds.Max : From.Bounds.Min).X,
@@ -2056,6 +2073,7 @@ void FTensorBezierPatch::BuildOrientedNodes()
 		FitIfSmaller(Result, FOrientedNodeBounds().Axis, Points);
 		FitIfSmaller(Result, ApproximationCellOrientedNodes[Node.LeftChild].Axis, Points);
 		FitIfSmaller(Result, ApproximationCellOrientedNodes[Node.RightChild].Axis, Points);
+		Result.RayMarginCm = RayMarginCm;
 	}
 }
 

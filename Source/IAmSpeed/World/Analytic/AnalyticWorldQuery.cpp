@@ -167,7 +167,7 @@ namespace
 		TEXT("First contact of a swept box with a curved surface. 1: keep a normal fixed by a box face or edge where the surface can have it. 0: for comparison, always use the surface normal at a support corner of the box."));
 	TAutoConsoleVariable<int32> CVarTensorSphereReach(
 		TEXT("p.IAmSpeed.AnalyticWorld.TensorSphereReach"), 0,
-		TEXT("Sphere against a curved surface. 1: first find one real contact near the end of the motion, then skip every cell the sphere cannot touch before that contact; a still sphere looking for its deepest overlap visits the nearest side first and skips what cannot be deeper. Same hit, far fewer facets; the data that makes it short is prepared when the world is built. 0: test every cell the whole motion passes near (default)."));
+		TEXT("Sphere against a curved surface. 1: first find one real contact near the end of the motion, then skip every cell the sphere cannot touch before that contact; a still sphere looking for its deepest overlap visits the nearest side first and skips what cannot be deeper. 2: also leave out what a ray passes beside. Same hit, far fewer facets; the data that makes it short is prepared when the world is built. 0: test every cell the whole motion passes near (default)."));
 #if !UE_BUILD_SHIPPING
 	TAutoConsoleVariable<float> CVarIAmSpeedAnalyticWorldSlowQueryUs(
 		TEXT("p.IAmSpeed.AnalyticWorld.SlowQueryUs"), 0.0f,
@@ -466,7 +466,7 @@ bool HasIncompatibleFacetDiagnostics()
 
 bool IsTensorSphereReachRequested()
 {
-	return CVarTensorSphereReach.GetValueOnAnyThread() == 1;
+	return CVarTensorSphereReach.GetValueOnAnyThread() >= 1;
 }
 
 FWorldQueryService::FWorldQueryService(const FAnalyticWorldData& InWorld,
@@ -3994,12 +3994,12 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 	// their order, their kernel and the rule that picks the winner.
 	const bool bReach = Query.Shape == EQueryShape::Sphere && Query.Start != Query.End &&
 		Selection == EHitSelection::FirstSweepHit && Query.MinimumReferenceNormalDot <= -1.0 &&
-		CVarTensorSphereReach.GetValueOnAnyThread() == 1;
+		CVarTensorSphereReach.GetValueOnAnyThread() >= 1;
 	// A still sphere that looks for its deepest overlap: only a facet closer than the
 	// deepest one found so far can replace it. Depth, then identity, order the overlaps
 	// completely, so the nearest side can be visited first without changing the winner.
 	const bool bDepthReach = Query.Shape == EQueryShape::Sphere && Query.Start == Query.End &&
-		Selection == EHitSelection::DeepestOverlap && CVarTensorSphereReach.GetValueOnAnyThread() == 1;
+		Selection == EHitSelection::DeepestOverlap && CVarTensorSphereReach.GetValueOnAnyThread() >= 1;
 	// The sphere kernel reports a contact only within 1e-8 cm of the radius. This
 	// margin is wider than that and than the rounding of coordinates of several thousand centimetres.
 	const double ReachMargin = 1.0e-6 + 1.0e-9 *
@@ -4027,7 +4027,11 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 		bLeftOut = true;
 		return true;
 	};
-	const TArray<FOrientedNodeBounds>* OrientedNodes = (bReach || bDepthReach) && Patch.ApproximationCellOrientedNodes &&
+	// A ray can only hit a facet next to its segment. The facet test accepts points slightly
+	// outside the facet, further on a thin one: each box knows by how much.
+	const bool bRayReach = Query.Shape == EQueryShape::Ray && Query.DomainTolerance >= 0.0 &&
+		Query.DomainTolerance <= FOrientedNodeBounds::RayToleranceCm && CVarTensorSphereReach.GetValueOnAnyThread() >= 2;
+	const TArray<FOrientedNodeBounds>* OrientedNodes = (bReach || bDepthReach || bRayReach) && Patch.ApproximationCellOrientedNodes &&
 		Patch.ApproximationCellOrientedNodes->Num() == Patch.ApproximationCellBvhNodes->Num()
 		? Patch.ApproximationCellOrientedNodes : nullptr;
 	const auto IsNodeOutOfReach = [&](const int32 NodeIndex)
@@ -4035,6 +4039,8 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 		if (IsOutOfReach((*Patch.ApproximationCellBvhNodes)[NodeIndex].Bounds, Query.Start, ReachEnd)) return true;
 		if (!OrientedNodes) return false;
 		const FOrientedNodeBounds& Node = (*OrientedNodes)[NodeIndex];
+		if (bRayReach) return Node.RayMarginCm < 1.0e6 && !SegmentIntersectsExpandedBounds(Node.ToLocal(Query.Start), Node.ToLocal(Query.End),
+			Node.Bounds, Node.RayMarginCm + ReachMargin);
 		return IsOutOfReach(Node.Bounds, Node.ToLocal(Query.Start), Node.ToLocal(ReachEnd));
 	};
 	const auto SquaredDistanceToNode = [&](const FVector3d& Point, const int32 NodeIndex)

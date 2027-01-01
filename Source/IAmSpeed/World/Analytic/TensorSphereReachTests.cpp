@@ -39,7 +39,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedTensorSphereReachTest, "IAmSpeed.Analy
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 // Leaving out the cells a sphere cannot touch in time must never change the contact, nor
-// the deepest overlap of a sphere that does not move, also when two facets are touched at the same instant or when the sphere starts inside.
+// the deepest overlap of a sphere that does not move, nor the hit of a ray, also when two facets are touched at the same instant or when the sphere starts inside.
 bool FIAmSpeedTensorSphereReachTest::RunTest(const FString&)
 {
 	IConsoleVariable* Setting = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.AnalyticWorld.TensorSphereReach"));
@@ -88,7 +88,7 @@ bool FIAmSpeedTensorSphereReachTest::RunTest(const FString&)
 	const FWorldQueryService Full(World), Short(World), Plain(PlainWorld);
 	FRandomStream Random(1);
 	uint64 MaximumFull = 0, MaximumShort = 0;
-	int32 Hits = 0, Inside = 0, StillHits = 0, Different = 0;
+	int32 Hits = 0, Inside = 0, StillHits = 0, RayHits = 0, Different = 0;
 	constexpr int32 Total = 6000;
 	for (int32 Index = 0; Index < Total; ++Index)
 	{
@@ -107,6 +107,14 @@ bool FIAmSpeedTensorSphereReachTest::RunTest(const FString&)
 		const FVector3d Slide(Random.FRandRange(-20.0f, 20.0f), Random.FRandRange(-20.0f, 20.0f), Random.FRandRange(-20.0f, 20.0f));
 		Query.Start = Aim + Height * Normal;
 		Query.End = Query.Start - double(Random.FRandRange(-10.0f, 50.0f)) * Normal + (Index % 3 == 0 ? FVector3d::ZeroVector : Slide);
+		const bool bRay = Index % 7 == 1;
+		if (bRay)
+		{
+			Query.Shape = EQueryShape::Ray;
+			Query.Radius = 0.0;
+			Query.Start = Aim + double(Random.FRandRange(1.0f, 20.0f)) * Normal + (Index % 2 ? Slide : FVector3d::ZeroVector);
+			Query.End = 2.0 * Aim - Query.Start;
+		}
 		const bool bStill = Index % 7 == 0;
 		if (bStill) Query.End = Query.Start;
 		else if (Query.Start == Query.End) continue;
@@ -121,21 +129,24 @@ bool FIAmSpeedTensorSphereReachTest::RunTest(const FString&)
 		const uint64 Facets0 = FWorldQueryService::GetCurvedSearchCounts().Facets;
 		const FWorldHit Expected = Play(Full);
 		const uint64 Facets1 = FWorldQueryService::GetCurvedSearchCounts().Facets;
-		Setting->Set(1, ECVF_SetByConsole);
+		Setting->Set(2, ECVF_SetByConsole);
 		const FWorldHit Hit = Play(Short);
 		const uint64 Facets2 = FWorldQueryService::GetCurvedSearchCounts().Facets;
+		Setting->Set(1, ECVF_SetByConsole);
 		const FWorldHit PlainHit = Play(Plain);
 		MaximumFull = FMath::Max(MaximumFull, Facets1 - Facets0);
 		MaximumShort = FMath::Max(MaximumShort, Facets2 - Facets1);
-		Hits += Expected.bHit; Inside += Expected.bStartPenetrating; StillHits += bStill && Expected.bHit;
+		Hits += Expected.bHit; Inside += Expected.bStartPenetrating; StillHits += bStill && Expected.bHit; RayHits += bRay && Expected.bHit;
 		if ((!SameContact(Hit, Expected) || !SameContact(PlainHit, Expected)) && ++Different <= 10)
 			AddError(FString::Printf(TEXT("Other contact for sphere %d radius %.17g start %s end %s: full %d %.17g, short %d %.17g"), Index, Query.Radius,
 				*Query.Start.ToString(), *Query.End.ToString(), Expected.bHit, Expected.Time, Hit.bHit, Hit.Time));
 	}
-	AddInfo(FString::Printf(TEXT("cells=%d hits=%d inside=%d still=%d different=%d facets full max=%llu short max=%llu"),
-		World.TensorBezierPatches[0].ApproximationCells.Num(), Hits, Inside, StillHits, Different, MaximumFull, MaximumShort));
+	AddInfo(FString::Printf(TEXT("cells=%d hits=%d inside=%d still=%d rays=%d different=%d facets full max=%llu short max=%llu"),
+		World.TensorBezierPatches[0].ApproximationCells.Num(), Hits, Inside, StillHits, RayHits, Different, MaximumFull, MaximumShort));
 	TestEqual(TEXT("Same contact, to the bit"), Different, 0);
-	TestTrue(TEXT("Enough contacts and initial overlaps"), Hits > Total / 3 && Inside > 200 && StillHits > 50);
+	// A count, not a time: about eight times fewer facets when written, at least four required.
+	TestTrue(TEXT("The dearest search tests far fewer facets"), 4 * MaximumShort <= MaximumFull);
+	TestTrue(TEXT("Enough contacts and initial overlaps"), Hits > Total / 3 && Inside > 200 && StillHits > 50 && RayHits > 200);
 	return !HasAnyErrors();
 }
 #endif

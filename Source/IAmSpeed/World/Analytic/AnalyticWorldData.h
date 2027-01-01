@@ -60,6 +60,10 @@ struct IAMSPEED_API FOrientedNodeBounds
 {
 	FVector3d Axis[3] = { FVector3d(1.0, 0.0, 0.0), FVector3d(0.0, 1.0, 0.0), FVector3d(0.0, 0.0, 1.0) };
 	FBox3d Bounds = FBox3d(EForceInit::ForceInit);
+	// The facet test of a ray accepts points outside a facet by the domain tolerance divided by
+	// the length of each edge. This is the furthest such point, for a tolerance of RayToleranceCm.
+	static constexpr double RayToleranceCm = 1.0e-6;
+	double RayMarginCm = 0.0;
 
 	FVector3d ToLocal(const FVector3d& Point) const
 	{
