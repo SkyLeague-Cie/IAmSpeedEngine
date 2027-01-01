@@ -11,6 +11,8 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "HAL/IConsoleManager.h"
+#include "ChaosVehicleWheel.h"
+#include "SimpleVehicle.h"
 #include "WheelSystem.h"
 #include "SuspensionSystem.h"
 #include <atomic>
@@ -593,12 +595,130 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     Movement->ForgetPushOffSpheres();
     TestTrue(TEXT("A push that the car has already taken back is not taken back again"), SendBack(-1.0, 3.0, 0.0)
         && Recount.Velocity.IsZero() && Recount.Spin.IsZero());
+    // A whole step is the same when it is played again from what a rewind gives back: the velocities, the contact of the wheel with its
+    // count, and the length of its spring. In between, another step of the same number stops right after its impact.
+    {
+        IConsoleVariable* Form = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.WheelSphere.PushBeforeImpact"));
+        if (!TestNotNull(TEXT("Form of the pushes before an impact"), Form)) return false;
+        const int32 PreviousForm = Form->GetInt();
+        // The axle holds this wheel twice. One of its pushes takes from the car the speed at which it closes in.
+        USpeedSimulation Simulation;
+        Simulation.PVehicle = MakeUnique<Chaos::FSimpleWheeledVehicle>();
+        Simulation.PVehicle->Axles.AddDefaulted_GetRef().Setup.WheelIndex.Init(0, 2);
+        Movement->SkySimulation = &Simulation;
+        Movement->*FWheelMovementTestAccess::Mass() = float(Touching.Z * Delta * Delta / Travel);
+        Wheel->SetIdx(0);
+        Wheel->SetChaosWheel(NewObject<UChaosVehicleWheel>(Owner)); // the suspension also places the visible wheel, from the travel set there
+        ON_SCOPE_EXIT
+        {
+            Form->Set(PreviousForm, ECVF_SetByCode);
+            Movement->SkySimulation = nullptr;
+            Wheel->SetChaosWheel(nullptr);
+            Movement->*FWheelMovementTestAccess::Mass() = Mass;
+            Movement->PushOffSpheres.Reset();
+            Movement->SetPhysAcceleration(FVector::ZeroVector);
+            OtherMovement->SetPhysLocation(FVector::ZeroVector);
+            OtherMovement->SetPhysCOMVelocity(FVector::ZeroVector);
+        };
+        // Depths in cm and speeds in cm per step, seen from the car. Times in steps.
+        const auto Place = [&](double DepthNow, double LeavesBy)
+        {
+            PoseAt(Passing, float(DepthNow - 14.0));
+            OtherMovement->SetPhysLocation(FVector(0.0, 0.0, DepthNow - 14.0));
+            OtherMovement->SetPhysCOMVelocity(FVector(0.0, 0.0, Movement->GetPhysCOMVelocity().Z - LeavesBy / Delta));
+        };
+        const auto Begin = [&](double DepthNow)
+        {
+            Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, -Travel / Delta));
+            Movement->SetPhysAcceleration(FVector::ZeroVector);
+            Place(DepthNow, -Travel);
+            Movement->RecoverWheelState();
+            Movement->HandleSuspension(Delta);
+            Wheel->ResetForFrame(Delta);
+        };
+        const auto Impact = [&](double DepthNow, double Passed, double LeavesBy)
+        {
+            Place(DepthNow, -Travel);
+            Wheel->ObserveSphereAtImpact(*Passing, Delta);
+            USpeedWheeledComponent::FWheelPushAhead PushAhead;
+            Movement->PushOffSphereBeforeImpact(*Passing, FVector(0.0, 0.0, DepthNow - 12.0), FVector::UpVector, Delta,
+                float(Passed * Delta), PushAhead);
+            Place(DepthNow, LeavesBy);
+            Movement->GiveBackPushAhead(PushAhead, *OtherMovement);
+            Movement->RecountPushesAfterImpact(PushAhead, *Passing, Delta, float(Passed * Delta));
+        };
+        const auto PlayStep = [&](double StartsAt, double Passed, double LeavesBy)
+        {
+            TArray<double> Seen;
+            Begin(StartsAt);
+            Seen.Append({Movement->GetPhysAcceleration().Z, double(Wheel->GetSuspensionForce()), double(Wheel->SpringDisplacement())});
+            Impact(StartsAt + Travel * Passed, Passed, LeavesBy);
+            Seen.Add(Movement->GetPhysCOMVelocity().Z);
+            Place(StartsAt + Travel * Passed - LeavesBy * (1.0 - Passed), LeavesBy);
+            Wheel->SweepSuspension(Delta);
+            Movement->RegisterWheelState();
+            Seen.Append({double(Wheel->IsOnGround()), Wheel->GetHit().ImpactPoint.Z, double(Wheel->GetConsecutiveGroundFrames()),
+                double(Movement->WheeledPhysicsState.SuspensionLastDisplacement[0])});
+            return Seen;
+        };
+        struct FReplay { int32 Pushes; double StartsAt, Passed, LeavesBy; bool bTouched; };
+        TArray<FReplay> Replays;
+        for (const int32 Pushes : {0, 2, 3, 4})
+            for (const double StartsAt : {-1.0, 2.0})
+                for (const double Passed : {0.25, 0.75})
+                    for (const double LeavesBy : {4.0, 12.0}) // in the wheel until the end of the step, or out of it before
+                        for (const bool bTouched : {false, true})
+                            Replays.Add({Pushes, StartsAt, Passed, LeavesBy, bTouched});
+        for (const FReplay& Replay : Replays)
+        {
+            Form->Set(Replay.Pushes, ECVF_SetByCode);
+            // The end of the step before, in which the wheel touched or not.
+            Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, -Travel / Delta));
+            Place(Replay.StartsAt, -Travel);
+            Wheel->SetConsecutiveGroundFrames(Replay.bTouched ? 3 : 0);
+            Wheel->ResetForFrame(Delta);
+            Wheel->SweepSuspension(Delta);
+            SuspensionSim.SetLastDisplacement(Replay.bTouched ? -9.0f : -10.0f);
+            Movement->RegisterWheelState();
+            const SHitResult ContactThen = Wheel->GetHit();
+            const bool bInContactThen = Wheel->IsOnGround();
+            const uint8 CountThen = Wheel->GetConsecutiveGroundFrames();
+            const FWheeledPhysicsState StateThen = Movement->WheeledPhysicsState;
+            const auto Rewind = [&]()
+            {
+                Wheel->SetHit(ContactThen);
+                WheelSim.SetOnGround(bInContactThen);
+                Wheel->SetConsecutiveGroundFrames(CountThen);
+                Movement->WheeledPhysicsState = StateThen;
+            };
+            // A wheel that reaches the sphere just before the body does, which then sends the sphere back slowly.
+            const auto PlayAnother = [&]()
+            {
+                Movement->WheeledPhysicsState.SuspensionLastDisplacement[0] = -10.0f;
+                WheelSim.SetOnGround(false);
+                Begin(-0.4);
+                Impact(3.2, 0.9, 1.0);
+                Rewind();
+            };
+            const FString What = FString::Printf(TEXT("Form %d, %.0f cm deep, met at %.2f, sent back by %.0f cm per step, touched before: %d"),
+                Replay.Pushes, Replay.StartsAt, Replay.Passed, Replay.LeavesBy, Replay.bTouched ? 1 : 0);
+            const TArray<double> Once = PlayStep(Replay.StartsAt, Replay.Passed, Replay.LeavesBy);
+            PlayAnother();
+            TestTrue(*(What + TEXT(": the same step again")), PlayStep(Replay.StartsAt, Replay.Passed, Replay.LeavesBy) == Once);
+            if (Replay.Pushes != 4 || Replay.bTouched || Replay.StartsAt > 0.0 || Replay.Passed < 0.5) continue;
+            // This is no empty check. Had the suspension of this step not forgotten the other one, its impact would give less.
+            PlayAnother();
+            Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, -Travel / Delta));
+            Impact(Replay.StartsAt + Travel * Replay.Passed, Replay.Passed, Replay.LeavesBy);
+            TestTrue(*(What + TEXT(": what another step leaves would show")), Movement->GetPhysCOMVelocity().Z < Once[3] - 10.0);
+        }
+    }
     // In the sphere, the contact of the wheel pushes, and a shorter time when it is about to leave.
-    Show(8.0, Travel);
+    Show(8.0, Travel, true);
     Wheel->UpdateSuspension(Delta);
     const float Inside = Wheel->GetSuspensionForce();
     Wheel->ForgetPushOnSphere();
-    SuspensionSim.SetLastDisplacement(-10.0f);
+    SuspensionSim.SetLastDisplacement(-9.0f);
     Wheel->UpdateSuspension(Delta);
     TestEqual(TEXT("In the middle of a contact, a whole push"), Inside, Wheel->GetSuspensionForce());
     TestFalse(TEXT("And it is not near the sphere but in it"), Wheel->PushesNearbySphere());
