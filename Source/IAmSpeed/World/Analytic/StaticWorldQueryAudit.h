@@ -96,7 +96,8 @@ public:
 		float MinimumReferenceNormalDot = -1.0f,
 		bool bAllowEstablishedFaceContactAtBoundary = false,
         const FTorusSweepTrajectory* TorusTrajectory = nullptr,
-		bool bSolidEdges = false);
+		bool bSolidEdges = false,
+		bool bRollingJoints = false);
 	/** Stationary object-overlap bridge. Strict mode returns at most the deepest
 	 * positive constraint, not all contacts; callers iterate and check residuals.
 	 * Hybrid keeps its existing replacement/fallback semantics. */

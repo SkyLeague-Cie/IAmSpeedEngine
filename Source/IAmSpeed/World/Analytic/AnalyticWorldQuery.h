@@ -67,6 +67,9 @@ struct IAMSPEED_API FWorldQuery
 	// A sphere also touches the edges and corners of faces marked bSolidFace.
 	// Without it, a sphere that arrives in front of an edge touches nothing.
 	bool bSolidEdges = false;
+	// A sphere also touches the joint between two faces that nearly continue each
+	// other (bSolidFace or bRollingSurface). Borders, sharp and hollow edges stay out.
+	bool bRollingJoints = false;
 	bool bObjectQuery = false;
 	bool bApplyCollisionFilter = false;
 	// Authority execution may consume only explicitly certified primitives.

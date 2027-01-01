@@ -24,6 +24,19 @@
 
 DEFINE_LOG_CATEGORY(WheelSubBodyLog);
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedWheelRollsOverJoints(
+	TEXT("p.IAmSpeed.Collision.WheelRollsOverJoints"), 0,
+	TEXT("1: a wheel keeps the ground above the joint between two flat faces of a bulging road. ")
+	TEXT("0: it touches only the inside of a face, and is in the air above the joint. ")
+	TEXT("Acts only on faces marked as a solid or a rolling surface, with the strict SurfaceAnalytic backend ")
+	TEXT("(p.IAmSpeed.StaticCollision.Backend 2). Must match on every simulating peer."),
+	ECVF_Default);
+
+bool USWheelSubBody::RollsOverJoints()
+{
+	return CVarIAmSpeedWheelRollsOverJoints.GetValueOnAnyThread() != 0;
+}
+
 static TAutoConsoleVariable<float> CVarSkyLeagueSuspensionCompressionDampingScale(
 	TEXT("p.SkyLeague.Suspension.CompressionDampingScale"),
 	1.0f,
@@ -510,7 +523,7 @@ bool USWheelSubBody::SweepSuspensionAlongNormal(
 		World,
 		Start, End, Kinematics.Rotation, GetCollisionShape(),
 		static_cast<uint8>(GetCollisionChannel()), GetResponseParams(), UnrealHit, bHit,
-		&AnalyticHit);
+		&AnalyticHit, 0, 0, 0, FVector::ZeroVector, -1.0f, false, nullptr, false, RollsOverJoints());
 	if (bUsedAnalyticAuthority && !bHit && IsOnGround())
 	{
 		const SHitResult& PreviousHit = GetHit();
@@ -580,6 +593,7 @@ bool USWheelSubBody::TryCaptureGroundQuery1075(
     Out.Query=Speed::Analytic::FStaticWorldQueryAudit::MakeStrictSingleQuery1075(
         Start, End, Kinematics.Rotation, GetCollisionShape(),
         static_cast<uint8>(GetCollisionChannel()), GetResponseParams());
+    Out.Query.bRollingJoints=RollsOverJoints(); // the same question as the probe, or the answer is not reused
     return true;
 }
 
@@ -670,7 +684,7 @@ bool USWheelSubBody::ProbeSuspensionOnGroundObserved(
 		World,
 		Start, End, PrimaryRotation, PrimaryShape,
 		static_cast<uint8>(GetCollisionChannel()), GetResponseParams(), UnrealHit, bHit,
-		&AnalyticHit);
+		&AnalyticHit, 0, 0, 0, FVector::ZeroVector, -1.0f, false, nullptr, false, RollsOverJoints());
 	bool bDefinitiveAnalytic = bUsedAnalyticAuthority;
 	if (bUsedAnalyticAuthority && !bHit && IsOnGround())
 	{

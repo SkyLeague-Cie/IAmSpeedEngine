@@ -4860,6 +4860,7 @@ bool FWorldQueryService::IsSameQuery(
 			B.bAllowEstablishedFaceContactAtBoundary &&
 		A.bUseFiniteContactDomain == B.bUseFiniteContactDomain &&
 		A.bSolidEdges == B.bSolidEdges &&
+		A.bRollingJoints == B.bRollingJoints &&
 		A.bObjectQuery == B.bObjectQuery &&
 		A.bApplyCollisionFilter == B.bApplyCollisionFilter &&
 		A.bAuthorityOnly == B.bAuthorityOnly &&
@@ -5054,7 +5055,9 @@ FWorldHit FWorldQueryService::QueryCached(const FWorldQuery& Query, const EHitSe
 			(uint32(Query.bAuthorityOnly) << 1) | (uint32(Query.bExcludeAuthorityEligible) << 2) |
 			(uint32(Query.bApplyCollisionFilter) << 3) | (uint32(Query.bObjectQuery) << 4) |
 			(uint32(Query.bIncludeCompactPatches) << 5) | (uint32(Query.bIncludeTriangles) << 6) |
-			(uint32(Query.bAllowEstablishedFaceContactAtBoundary) << 7);
+			(uint32(Query.bAllowEstablishedFaceContactAtBoundary) << 7) |
+			(uint32(Query.bSolidEdges) << 8) |
+			(uint32(Query.bRollingJoints) << 10);
 		BucketHash = HashCombineFast(BucketHash, Policy);
 	}
 #endif
@@ -5164,7 +5167,7 @@ FWorldHit FWorldQueryService::SweepDetailed(
 		}
 		ConsiderProviderHit(Candidate);
 	}
-	if (Query.bSolidEdges && Query.Shape == EQueryShape::Sphere)
+	if ((Query.bSolidEdges || Query.bRollingJoints) && Query.Shape == EQueryShape::Sphere)
 	{
 		// A restriction to one source or surface must not hide the face that
 		// really carries the sphere beside the restricted one.
@@ -5196,23 +5199,49 @@ FWorldHit FWorldQueryService::SweepDetailed(
 					Face.SignedDistance(Edge.Point) > FlushToleranceCm ||
 					!Face.ContainsProjectedPoint(Edge.Location - Distance * Face.Normal,
 						Query.DomainTolerance)) continue;
-				// The edges of a solid face are tested too, so it always answers.
-				// Any other face must really be hit before it replaces an edge.
+				// With bSolidEdges the edges of a solid face are tested too, so it always
+				// answers. Any other face must really be hit before it replaces an edge.
 				FWorldHit Unused;
-				if (Face.bSolidFace || TrySweepRoundPlane(AnyFaceQuery, Face, Unused, &World)) return true;
+				if ((Query.bSolidEdges && Face.bSolidFace) || TrySweepRoundPlane(AnyFaceQuery, Face, Unused, &World)) return true;
+			}
+			return false;
+		};
+		// Above a bulging joint the centre is in front of neither face, in a strip
+		// about Radius * Angle wide: a wheel there finds no ground. The joint answers
+		// only inside that strip, where the contact direction lies between the two
+		// normals. The border of a platform has no second face within the angle, and
+		// the end of a road tilts the contact along the joint: neither is a joint.
+		const double MinimumJointDot = FMath::Cos(FMath::DegreesToRadians(20.0));
+		const auto IsRollingFace = [](const FBoundedPlane& Plane) { return Plane.bSolidFace || Plane.bRollingSurface; };
+		const auto IsRollingJoint = [&](const FWorldHit& Edge, const FBoundedPlane& Plane)
+		{
+			for (const int32 Index : Nearby)
+			{
+				const FBoundedPlane& Other = World.Planes[Index];
+				if (&Other == &Plane || !IsRollingFace(Other) || !CanCollide(Other, AnyFaceQuery)) continue;
+				const double Dot = FVector3d::DotProduct(Plane.Normal, Other.Normal);
+				if (Dot < MinimumJointDot || FMath::Abs(Other.SignedDistance(Edge.Point)) > FlushToleranceCm ||
+					!Other.ContainsProjectedPoint(Edge.Point, FlushToleranceCm)) continue;
+				const FVector3d Joint = FVector3d::CrossProduct(Plane.Normal, Other.Normal);
+				const double Size = Joint.Length();
+				if (Size > 1.0e-6 && FMath::Abs(FVector3d::DotProduct(Edge.Normal, Joint)) <= 1.0e-3 * Size &&
+					FVector3d::DotProduct(Edge.Normal, Plane.Normal) >= Dot - 1.0e-9 &&
+					FVector3d::DotProduct(Edge.Normal, Other.Normal) >= Dot - 1.0e-9) return true;
 			}
 			return false;
 		};
 		for (const int32 PlaneIndex : Nearby)
 		{
 			const FBoundedPlane& Plane = World.Planes[PlaneIndex];
-			if (!Plane.bSolidFace || !CanCollide(Plane, Query) ||
+			const bool bEveryEdge = Query.bSolidEdges && Plane.bSolidFace;
+			if (!(bEveryEdge || (Query.bRollingJoints && IsRollingFace(Plane))) || !CanCollide(Plane, Query) ||
 				(Plane.Bounds.IsValid && !Plane.Bounds.Intersect(QueryBounds))) continue;
 			const int32 EdgeCount = Plane.DomainVertices.IsEmpty() ? 4 : Plane.DomainVertices.Num();
 			for (int32 Edge = 0; Edge < EdgeCount; ++Edge)
 			{
 				FWorldHit Candidate;
-				if (TrySweepSolidFaceBorder(Query, Plane, Edge, Candidate) && !IsFaceNearer(Candidate))
+				if (TrySweepSolidFaceBorder(Query, Plane, Edge, Candidate) &&
+					(bEveryEdge || IsRollingJoint(Candidate, Plane)) && !IsFaceNearer(Candidate))
 					ConsiderProviderHit(Candidate);
 			}
 		}

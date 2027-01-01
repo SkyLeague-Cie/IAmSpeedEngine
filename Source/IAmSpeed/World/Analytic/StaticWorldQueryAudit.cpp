@@ -961,7 +961,7 @@ bool FStaticWorldQueryAudit::TryCompactAuthoritySingle(
 	const FVector& ReferenceNormal,
 	const float MinimumReferenceNormalDot,
 	const bool bAllowEstablishedFaceContactAtBoundary,const FTorusSweepTrajectory* TorusTrajectory,
-	const bool bSolidEdges)
+	const bool bSolidEdges, const bool bRollingJoints)
 {
 	const double AuthorityStartSeconds = FPlatformTime::Seconds();
 	ON_SCOPE_EXIT
@@ -1008,6 +1008,7 @@ bool FStaticWorldQueryAudit::TryCompactAuthoritySingle(
 		bAllowEstablishedFaceContactAtBoundary;
     Query.bExcludeTori=TorusTrajectory!=nullptr;
 	Query.bSolidEdges = bSolidEdges && bStrict;
+	Query.bRollingJoints = bRollingJoints && bStrict;
 	Query.bAuthorityOnly = true;
 	Query.bIncludeCompactPatches = true;
 	// Hybrid retains the certified indexed-face safety net.  Strict authority

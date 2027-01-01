@@ -285,4 +285,120 @@ bool FSpeedSolidEdgeContactTest::RunTest(const FString&)
 	}
 	return !HasAnyErrors();
 }
+
+// A small sphere, the size of a wheel, above the joints of bulging and hollow surfaces made of flat faces.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSpeedRollingJointTest, "IAmSpeed.Collision.RollingJoints",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSpeedRollingJointTest::RunTest(const FString&)
+{
+	using namespace SolidEdgeContactTests;
+	constexpr double Wheel = 15.0, Size = 1000.0, Height = 4000.0;
+	FRandomStream Random(20270102);
+	const auto Probe = [](const FVector3d& Start, const FVector3d& End)
+	{
+		FWorldQuery Query = Shot(Start, End);
+		Query.Radius = Wheel;
+		Query.bSolidEdges = false;
+		Query.bRollingJoints = true;
+		return Query;
+	};
+	const auto SameAnswer = [](const FWorldHit& A, const FWorldHit& B)
+	{
+		return A.bHit == B.bHit && A.Time == B.Time && A.Normal == B.Normal && A.Point == B.Point &&
+			A.PenetrationDepth == B.PenetrationDepth && A.PrimitiveId == B.PrimitiveId;
+	};
+	const auto Build = [&](FAnalyticWorldData& Data) { FString Reason; return TestTrue(TEXT("The world is valid"), Data.FinalizeAndValidate(&Reason)); };
+
+	// 1. A bulging road of 64 faces, 5.6 degrees apart: the probe always finds it, at the exact place.
+	{
+		FAnalyticWorldData Data;
+		const TArray<FVector2d> Base = Circle(64, Size);
+		AddPrism(Data, 1, Base, 0.0, Height);
+		for (auto& Face : Data.Planes) { Face.bSolidFace = false; Face.bRollingSurface = true; }
+		if (!Build(Data)) return false;
+		const Speed::FAnalyticStaticCollisionWorld World(Data);
+		int32 Missed = 0, MissedWithout = 0, Joints = 0;
+		double WorstGap = 0.0;
+		for (int32 Index = 0; Index < 20000; ++Index)
+		{
+			const double Angle = Random.FRandRange(0.f, 6.28318f), Tilt = Random.FRandRange(-.1f, .1f);
+			const FVector3d Out(FMath::Cos(Angle), FMath::Sin(Angle), 0.0), Across(-Out.Y, Out.X, 0.0);
+			const FVector3d Start = (Size + Wheel + 10.0) * Out + FVector3d(0.0, 0.0, Random.FRandRange(500.f, 3500.f));
+			FWorldQuery Query = Probe(Start, Start - 23.0 * (Out + Tilt * Across).GetSafeNormal());
+			const FWorldHit Hit = World.SweepSingle(Query);
+			Query.bRollingJoints = false;
+			MissedWithout += World.SweepSingle(Query).bHit ? 0 : 1;
+			if (!Hit.bHit) { ++Missed; continue; }
+			WorstGap = FMath::Max(WorstGap, FMath::Abs(DistanceToPrism(Base, 0.0, Height, Hit.Location) - Wheel));
+			Joints += Hit.SurfaceFeatureKind == Speed::EContactFeatureKind::Face ? 0 : 1;
+		}
+		AddInfo(FString::Printf(TEXT("[RollingJoints] missed=%d missed_without=%d joints=%d worst_gap=%.9f"), Missed, MissedWithout, Joints, WorstGap));
+		TestEqual(TEXT("The ground is found everywhere"), Missed, 0);
+		TestTrue(TEXT("It is not without the option"), MissedWithout > 50);
+		TestTrue(TEXT("The wheel rests exactly on the road"), WorstGap < 1.0e-5);
+
+		// The end of the road: straight down beside the rim, the joints that stop there hold nothing.
+		int32 Different = 0;
+		for (int32 Index = 0; Index < 20000; ++Index)
+		{
+			const double Angle = Index % 2 ? (Index / 2 % 64) * UE_DOUBLE_PI / 32.0 : Random.FRandRange(0.f, 6.28318f);
+			const double Away = Size + Random.FRandRange(-5.f, 20.f);
+			const FVector3d Start(Away * FMath::Cos(Angle), Away * FMath::Sin(Angle), Height + Wheel + 10.0);
+			FWorldQuery Query = Probe(Start, Start - FVector3d(0.0, 0.0, 40.0));
+			const FWorldHit With = World.SweepSingle(Query);
+			Query.bRollingJoints = false;
+			Different += SameAnswer(With, World.SweepSingle(Query)) ? 0 : 1;
+		}
+		TestEqual(TEXT("The end of a road holds no wheel"), Different, 0);
+	}
+
+	// 2. Sharp edges, the border of a platform and hollow joints answer as they do without the option.
+	struct FScene { const TCHAR* Name; int32 Sides; bool bHollow; };
+	for (const FScene& Scene : {FScene{TEXT("a platform"), 4, false}, FScene{TEXT("faces 22.5 degrees apart"), 16, false}, FScene{TEXT("a hollow road"), 64, true}})
+	{
+		FAnalyticWorldData Data;
+		AddPrism(Data, 1, Circle(Scene.Sides, Size), 0.0, Height);
+		if (Scene.bHollow) for (auto& Face : Data.Planes)
+		{
+			Face.Normal = -Face.Normal; // the road is the inner side
+			Face.AxisV = -Face.AxisV;
+			for (auto& Corner : Face.DomainVertices) Corner.Y = -Corner.Y;
+			Algo::Reverse(Face.DomainVertices);
+		}
+		if (!Build(Data)) return false;
+		const Speed::FAnalyticStaticCollisionWorld World(Data);
+		int32 Different = 0, Contacts = 0;
+		for (int32 Index = 0; Index < 20000; ++Index)
+		{
+			// Half of the probes are close to an edge.
+			const double Angle = Index % 2 ? (Index / 2 % Scene.Sides) * 2.0 * UE_DOUBLE_PI / Scene.Sides + Random.FRandRange(-.02f, .02f) : Random.FRandRange(0.f, 6.28318f);
+			const FVector3d Out(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
+			const FVector3d Start = (Scene.bHollow ? Size - Wheel - 10.0 : Size + Wheel + 10.0) * Out + FVector3d(0.0, 0.0, Random.FRandRange(-20.f, float(Height) + 20.f));
+			FWorldQuery Query = Probe(Start, Start + (Scene.bHollow ? 30.0 : -30.0) * Out + FVector3d(Random.FRandRange(-5.f, 5.f), Random.FRandRange(-5.f, 5.f), Random.FRandRange(-5.f, 5.f)));
+			const FWorldHit With = World.SweepSingle(Query);
+			Query.bRollingJoints = false;
+			const FWorldHit Without = World.SweepSingle(Query);
+			Contacts += Without.bHit ? 1 : 0;
+			Different += SameAnswer(With, Without) ? 0 : 1;
+		}
+		TestTrue(FString(TEXT("The probes do touch ")) + Scene.Name, Contacts > 1000);
+		TestEqual(FString(TEXT("Nothing changes on ")) + Scene.Name, Different, 0);
+	}
+
+	// 3. Without the marker nothing changes, and the marker is part of the identity of a world.
+	{
+		FAnalyticWorldData Plain;
+		AddPrism(Plain, 1, Circle(64, Size), 0.0, Height);
+		for (auto& Face : Plain.Planes) Face.bSolidFace = false;
+		FAnalyticWorldData Marked = Plain;
+		for (auto& Face : Marked.Planes) Face.bRollingSurface = true;
+		if (!Build(Plain) || !Build(Marked)) return false;
+		TestNotEqual(TEXT("Two worlds, two identities"), Marked.StableHash(), Plain.StableHash());
+		const Speed::FAnalyticStaticCollisionWorld MarkedWorld(Marked), PlainWorld(Plain);
+		const FWorldQuery Query = Probe(FVector3d(Size + Wheel + 10.0, 0.0, 1000.0), FVector3d(Size + Wheel - 10.0, 0.0, 1000.0));
+		TestTrue(TEXT("The marked joint answers"), MarkedWorld.SweepSingle(Query).bHit);
+		TestFalse(TEXT("The plain joint does not"), PlainWorld.SweepSingle(Query).bHit);
+	}
+	return !HasAnyErrors();
+}
 #endif

@@ -178,6 +178,8 @@ public:
     // construction remains pure; certification never executes on a worker.
     virtual bool IsGroundQueryCaptureCertified1075() const
     { return GetClass() == USWheelSubBody::StaticClass(); }
+    /** See p.IAmSpeed.Collision.WheelRollsOverJoints. */
+    static bool RollsOverJoints();
     bool TryCaptureGroundQuery1075(float Delta, Speed::Analytic::FAnalyticPrefetchQuery1075& Out) const;
 	bool ProbeSuspensionOnGround(SHitResult& OutHit, float Delta) const;
 	void GetSuspensionSweepSegment(float Delta, FVector& OutStart, FVector& OutEnd,

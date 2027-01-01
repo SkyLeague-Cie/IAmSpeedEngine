@@ -1210,6 +1210,9 @@ struct IAMSPEED_API FBoundedPlane
 	// The face bounds a solid, its Normal points out of it, and its borders are
 	// real edges that a round body can touch. Read only when a query asks for it.
 	bool bSolidFace = false;
+	// The face belongs to a road cut in flat pieces. Where it nearly continues its
+	// neighbour, a wheel can roll over the joint. Read only when a query asks for it.
+	bool bRollingSurface = false;
 
 	double SignedDistance(const FVector3d& Point) const;
 	FVector3d ClosestPoint(const FVector3d& Point) const;

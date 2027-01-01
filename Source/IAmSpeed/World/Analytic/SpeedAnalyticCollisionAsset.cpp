@@ -212,6 +212,7 @@ bool USpeedAnalyticCollisionAsset::ValidateGeneratedData(
 		Plane.bRequiresCompactOptIn = Record.bRequiresCompactOptIn;
 		Plane.bAuthorityEligible = Record.bAuthorityEligible;
 		Plane.bSolidFace = Record.bSolidFace;
+		Plane.bRollingSurface = Record.bRollingSurface;
 		FString PlaneReason;
 		if (!Plane.IsValid(&PlaneReason))
 		{
@@ -521,6 +522,7 @@ USpeedAnalyticCollisionAsset::BuildRuntimeData(
 		Plane.bRequiresCompactOptIn = Record.bRequiresCompactOptIn;
 		Plane.bAuthorityEligible = Record.bAuthorityEligible;
 		Plane.bSolidFace = Record.bSolidFace;
+		Plane.bRollingSurface = Record.bRollingSurface;
 	}
 	Runtime->ExtrudedQuinticPatches.Reserve(ExtrudedQuinticPatches.Num());
 	for (const FSpeedAnalyticExtrudedQuinticPatchRecord& Record :
