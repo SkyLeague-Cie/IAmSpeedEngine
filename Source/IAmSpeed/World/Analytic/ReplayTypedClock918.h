@@ -5,6 +5,13 @@
 #if PLATFORM_WINDOWS
 #include "Windows/WindowsHWrapper.h"
 #include <realtimeapiset.h>
+// Windows makes near and far empty words. They are names in the files that a grouped build reads after this one.
+#undef near
+#undef far
+#undef NEAR
+#undef FAR
+#define NEAR
+#define FAR
 #endif
 namespace Speed::Analytic::Private
 {
