@@ -405,6 +405,7 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Overturned, as much"), Overturned, Upright, 1.0f);
     Movement->SetPhysRotation(FQuat::Identity);
     Movement->SetPhysLocation(FVector::ZeroVector);
+    Movement->SetPhysCOMVelocity(FVector(0.0f, 0.0f, -60.0f));
     SuspensionSetup.CompressionDamping = Compression;
     SuspensionSim.SetLastDisplacement(0.0f);
     PoseAt(Passing, -40.0f);
