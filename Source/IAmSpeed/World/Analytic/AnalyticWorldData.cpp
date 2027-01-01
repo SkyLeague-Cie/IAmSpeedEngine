@@ -1922,6 +1922,7 @@ bool FTensorBezierPatch::BuildQueryApproximation(const double ToleranceCm)
 	MaximumApproximationErrorCm = TNumericLimits<double>::Max();
 	ApproximationCellBvhNodes.Reset();
 	ApproximationCellBvhIndices.Reset();
+	ApproximationCellOrientedNodes.Reset();
 	if (!Surface.BuildBilinearApproximation(ToleranceCm, ApproximationCells,
 		&MaximumApproximationErrorCm))
 	{
@@ -1990,8 +1991,72 @@ bool FTensorBezierPatch::BuildQueryApproximation(const double ToleranceCm)
 		return NodeIndex;
 	};
 	if (!ApproximationCells.IsEmpty()) BuildNode(0, ApproximationCells.Num());
+	if (IsTensorSphereReachRequested()) BuildOrientedNodes();
 	bApproximationCertified = true;
 	return Bounds.IsValid != 0;
+}
+
+void FTensorBezierPatch::BuildOrientedNodes()
+{
+	ApproximationCellOrientedNodes.Reset();
+	constexpr int32 MinimumCellCount = 32;
+	if (ApproximationCells.Num() < MinimumCellCount) return;
+	const auto FitIfSmaller = [](FOrientedNodeBounds& Best, const FVector3d (&Axis)[3], const TConstArrayView<FVector3d> Points)
+	{
+		FOrientedNodeBounds Candidate;
+		for (int32 Index = 0; Index < 3; ++Index) Candidate.Axis[Index] = Axis[Index];
+		for (const FVector3d& Point : Points) Candidate.Bounds += Candidate.ToLocal(Point);
+		const auto HalfArea = [](const FBox3d& Box)
+		{
+			const FVector3d Size = Box.GetSize();
+			return Size.X * Size.Y + Size.Y * Size.Z + Size.Z * Size.X;
+		};
+		if (!Best.Bounds.IsValid || HalfArea(Candidate.Bounds) < HalfArea(Best.Bounds)) Best = Candidate;
+	};
+	ApproximationCellOrientedNodes.SetNum(ApproximationCellBvhNodes.Num());
+	// A child is always stored after its parent, so walking backwards meets the children first.
+	for (int32 NodeIndex = ApproximationCellBvhNodes.Num() - 1; NodeIndex >= 0; --NodeIndex)
+	{
+		const FTriangleBvhNode& Node = ApproximationCellBvhNodes[NodeIndex];
+		FOrientedNodeBounds& Result = ApproximationCellOrientedNodes[NodeIndex];
+		TArray<FVector3d, TInlineAllocator<32>> Points;
+		if (Node.IsLeaf())
+		{
+			FVector3d LongEdge = FVector3d::ZeroVector;
+			FVector3d Normal = FVector3d::ZeroVector;
+			for (int32 Offset = 0; Offset < Node.IndexCount; ++Offset)
+			{
+				const auto& Corner = ApproximationCells[ApproximationCellBvhIndices[Node.FirstIndex + Offset]].Corners;
+				for (const FVector3d& Point : Corner) Points.Add(Point);
+				const FVector3d Edges[4] = { Corner[1] - Corner[0], Corner[3] - Corner[1], Corner[2] - Corner[3], Corner[0] - Corner[2] };
+				for (const FVector3d& Edge : Edges)
+				{
+					if (Edge.SquaredLength() <= LongEdge.SquaredLength()) continue;
+					LongEdge = Edge;
+					Normal = FVector3d::CrossProduct(Corner[2] - Corner[0], Corner[1] - Corner[0]);
+				}
+			}
+			FitIfSmaller(Result, FOrientedNodeBounds().Axis, Points);
+			FVector3d Axis[3];
+			Axis[0] = LongEdge.GetSafeNormal();
+			Axis[1] = FVector3d::CrossProduct(Normal.GetSafeNormal(), Axis[0]).GetSafeNormal();
+			Axis[2] = FVector3d::CrossProduct(Axis[0], Axis[1]);
+			if (!Axis[0].IsNearlyZero() && !Axis[1].IsNearlyZero()) FitIfSmaller(Result, Axis, Points);
+			continue;
+		}
+		for (const int32 Child : { Node.LeftChild, Node.RightChild })
+		{
+			const FOrientedNodeBounds& From = ApproximationCellOrientedNodes[Child];
+			for (int32 Corner = 0; Corner < 8; ++Corner)
+				Points.Add(From.ToWorld(FVector3d(
+					(Corner & 1 ? From.Bounds.Max : From.Bounds.Min).X,
+					(Corner & 2 ? From.Bounds.Max : From.Bounds.Min).Y,
+					(Corner & 4 ? From.Bounds.Max : From.Bounds.Min).Z)));
+		}
+		FitIfSmaller(Result, FOrientedNodeBounds().Axis, Points);
+		FitIfSmaller(Result, ApproximationCellOrientedNodes[Node.LeftChild].Axis, Points);
+		FitIfSmaller(Result, ApproximationCellOrientedNodes[Node.RightChild].Axis, Points);
+	}
 }
 
 bool FTensorBezierPatch::IsValid(FString* OutReason) const

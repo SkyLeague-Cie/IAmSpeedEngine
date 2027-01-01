@@ -132,6 +132,20 @@ struct IAMSPEED_API FWorldHit
 	uint64 AnalyticProviderId = 0;
 };
 
+#if !UE_BUILD_SHIPPING
+/** Work done on curved surfaces by the calling thread since it started. A cost check
+ * compares two readings; counting facets does not depend on the computer. */
+struct FCurvedSearchCounts
+{
+	uint64 Cells = 0;
+	uint64 Facets = 0;
+	uint64 Repeats = 0;
+};
+#endif
+
+/** Whether new worlds prepare the boxes used by the shorter search of a sphere on curved surfaces. */
+bool IsTensorSphereReachRequested();
+
 // Geometry-only validation, never a World/snapshot/filter/admission ticket.
 // The producer owns a deep copy of the COMPLETE plane. No mutable getter or
 // constructor from an asserted "already valid" flag is exposed. A prepared
@@ -175,6 +189,9 @@ public:
     static bool QueriesHaveSameCacheKey1075(const FWorldQuery& A, const FWorldQuery& B)
     { return IsSameQuery(A, B); }
     void ResetFacetParallelTotals() const { FacetParallelTotals = {}; }
+#if !UE_BUILD_SHIPPING
+	static FCurvedSearchCounts GetCurvedSearchCounts();
+#endif
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
     // Private shadow uses the same deterministic arbitration as the legacy world.
@@ -234,6 +251,7 @@ private:
 		FBox3d Bounds = FBox3d(EForceInit::ForceInit);
 		const TArray<FTensorBezierApproximationCell>* ApproximationCells = nullptr;
 		const TArray<FTriangleBvhNode>* ApproximationCellBvhNodes = nullptr;
+		const TArray<FOrientedNodeBounds>* ApproximationCellOrientedNodes = nullptr;
 		const TArray<int32>* ApproximationCellBvhIndices = nullptr;
 		const TArray<FVector4d>* InternalCornerNormalCones = nullptr;
 		const int32* InternalCornerNormalConeIndices = nullptr;

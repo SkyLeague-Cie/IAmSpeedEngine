@@ -54,6 +54,24 @@ struct IAMSPEED_API FTriangleBvhNode
 	bool IsLeaf() const { return IndexCount > 0; }
 };
 
+/** Box around the facets of one node, in directions of its own. The cells of a slanted or
+ * uneven surface can be long and very thin, far smaller than their axis-aligned boxes. */
+struct IAMSPEED_API FOrientedNodeBounds
+{
+	FVector3d Axis[3] = { FVector3d(1.0, 0.0, 0.0), FVector3d(0.0, 1.0, 0.0), FVector3d(0.0, 0.0, 1.0) };
+	FBox3d Bounds = FBox3d(EForceInit::ForceInit);
+
+	FVector3d ToLocal(const FVector3d& Point) const
+	{
+		return FVector3d(FVector3d::DotProduct(Point, Axis[0]),
+			FVector3d::DotProduct(Point, Axis[1]), FVector3d::DotProduct(Point, Axis[2]));
+	}
+	FVector3d ToWorld(const FVector3d& Local) const
+	{
+		return Local.X * Axis[0] + Local.Y * Axis[1] + Local.Z * Axis[2];
+	}
+};
+
 enum class EEdgeContinuity : uint8
 {
 	Boundary = 0,
@@ -1432,6 +1450,8 @@ struct IAMSPEED_API FTensorBezierPatch
 	// nodes nor their permutation are serialized or included in stable hashes.
 	TArray<FTriangleBvhNode> ApproximationCellBvhNodes;
 	TArray<int32> ApproximationCellBvhIndices;
+	// One per node, or empty when not requested or not worth it. Query-only as well.
+	TArray<FOrientedNodeBounds> ApproximationCellOrientedNodes;
 	double MaximumApproximationErrorCm = TNumericLimits<double>::Max();
 	bool bQueryCollisionEnabled = false;
 	bool bApproximationCertified = false;
@@ -1439,6 +1459,7 @@ struct IAMSPEED_API FTensorBezierPatch
 
 	bool BuildQueryApproximation(
 		double ToleranceCm = TensorBezierQueryApproximationToleranceCm);
+	void BuildOrientedNodes();
 	bool IsValid(FString* OutReason = nullptr) const;
 };
 

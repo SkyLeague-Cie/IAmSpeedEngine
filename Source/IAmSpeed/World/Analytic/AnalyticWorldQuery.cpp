@@ -165,7 +165,13 @@ namespace
 	TAutoConsoleVariable<int32> CVarBoxSurfaceClosestPairNormal(
 		TEXT("p.IAmSpeed.Analytic.BoxSurfaceClosestPairNormal"), 1,
 		TEXT("First contact of a swept box with a curved surface. 1: keep a normal fixed by a box face or edge where the surface can have it. 0: for comparison, always use the surface normal at a support corner of the box."));
+	TAutoConsoleVariable<int32> CVarTensorSphereReach(
+		TEXT("p.IAmSpeed.AnalyticWorld.TensorSphereReach"), 0,
+		TEXT("Sphere against a curved surface. 1: first find one real contact near the end of the motion, then skip every cell the sphere cannot touch before that contact; a still sphere looking for its deepest overlap visits the nearest side first and skips what cannot be deeper. Same hit, far fewer facets; the data that makes it short is prepared when the world is built. 0: test every cell the whole motion passes near (default)."));
 #if !UE_BUILD_SHIPPING
+	TAutoConsoleVariable<float> CVarIAmSpeedAnalyticWorldSlowQueryUs(
+		TEXT("p.IAmSpeed.AnalyticWorld.SlowQueryUs"), 0.0f,
+		TEXT("Diagnostic only: write every world search that lasts at least this many microseconds, with the number of curved cells and facets it tested. 0: off (default)."));
 	TAutoConsoleVariable<int32> CVarIAmSpeedAnalyticWorldTensorProviderBoundsIndex(
 		TEXT("p.IAmSpeed.AnalyticWorld.TensorProviderBoundsIndex"), 0,
 		TEXT("Build a conservative ordered tensor-provider BVH when the query service is constructed."));
@@ -302,6 +308,34 @@ namespace
 	thread_local uint64 GAnalyticApproximationNodeVisits = 0;
 	thread_local uint64 GAnalyticApproximationCellVisits = 0;
 	thread_local uint32 GAnalyticPiecewiseSlowQueryLogs = 0;
+	thread_local uint64 GTensorCellTests = 0;
+	thread_local uint64 GTensorFacetTests = 0;
+	thread_local uint64 GTensorReachRepeats = 0;
+	class FScopedSlowQueryReport
+	{
+	public:
+		explicit FScopedSlowQueryReport(const FWorldQuery& InQuery)
+			: Query(InQuery), ThresholdUs(CVarIAmSpeedAnalyticWorldSlowQueryUs.GetValueOnAnyThread())
+			, Cells(GTensorCellTests), Facets(GTensorFacetTests), Repeats(GTensorReachRepeats)
+			, StartSeconds(ThresholdUs > 0.0f ? FPlatformTime::Seconds() : 0.0)
+		{
+		}
+		~FScopedSlowQueryReport()
+		{
+			if (!(ThresholdUs > 0.0f)) return;
+			const double ElapsedUs = (FPlatformTime::Seconds() - StartSeconds) * 1.0e6;
+			if (ElapsedUs < ThresholdUs) return;
+			UE_LOG(LogTemp, Display, TEXT("[AnalyticSlowQuery] Us=%.1f Shape=%u Moving=%d Cells=%llu Facets=%llu Repeats=%llu Radius=%.3f Extent=%s Start=%s End=%s"),
+				ElapsedUs, static_cast<uint32>(Query.Shape), Query.Start != Query.End ? 1 : 0,
+				GTensorCellTests - Cells, GTensorFacetTests - Facets, GTensorReachRepeats - Repeats, Query.Radius,
+				*FVector(Query.HalfExtent).ToString(), *FVector(Query.Start).ToString(), *FVector(Query.End).ToString());
+		}
+	private:
+		const FWorldQuery& Query;
+		float ThresholdUs;
+		uint64 Cells, Facets, Repeats;
+		double StartSeconds;
+	};
 	constexpr uint64 AnalyticQueryPhaseTimingLogInterval = 10000;
 
 	// Inclusive nested timings: triangulation/union are part of plane evaluation,
@@ -428,6 +462,11 @@ bool HasIncompatibleFacetDiagnostics()
 #endif
     return false;
 }
+}
+
+bool IsTensorSphereReachRequested()
+{
+	return CVarTensorSphereReach.GetValueOnAnyThread() == 1;
 }
 
 FWorldQueryService::FWorldQueryService(const FAnalyticWorldData& InWorld,
@@ -1670,6 +1709,32 @@ namespace
 			if (MinimumTime > MaximumTime) return false;
 		}
 		return true;
+	}
+
+	FVector3d OffsetFromBounds(const FVector3d& Point, const FBox3d& Bounds)
+	{
+		return Point - FVector3d(
+			FMath::Clamp(Point.X, Bounds.Min.X, Bounds.Max.X),
+			FMath::Clamp(Point.Y, Bounds.Min.Y, Bounds.Max.Y),
+			FMath::Clamp(Point.Z, Bounds.Min.Z, Bounds.Max.Z));
+	}
+
+	// True when no point of the box comes within the reach of the segment.
+	// The plane through the closest point of a convex box, normal to the offset,
+	// separates the box from the query point. If the motion came from further
+	// behind that plane, every earlier center was at least as far; if it only
+	// moves away from the plane, every later center is. Unknown or non-finite
+	// cases answer false and keep the ordinary tests.
+	bool SegmentStaysOutOfReach(const FVector3d& Start, const FVector3d& End,
+		const double ReachSquared, const FBox3d& Bounds)
+	{
+		const FVector3d Motion = End - Start;
+		const FVector3d AtEnd = OffsetFromBounds(End, Bounds);
+		if (AtEnd.SquaredLength() > ReachSquared &&
+			FVector3d::DotProduct(AtEnd, Motion) <= 0.0) return true;
+		const FVector3d AtStart = OffsetFromBounds(Start, Bounds);
+		return AtStart.SquaredLength() > ReachSquared &&
+			FVector3d::DotProduct(AtStart, Motion) >= 0.0;
 	}
 
 	bool SweptBoxIntersectsBounds(
@@ -3725,6 +3790,7 @@ FWorldHit FWorldQueryService::SweepTensorBezier(
 	View.Bounds = Patch.Bounds;
 	View.ApproximationCells = &Patch.ApproximationCells;
 	View.ApproximationCellBvhNodes = &Patch.ApproximationCellBvhNodes;
+	View.ApproximationCellOrientedNodes = &Patch.ApproximationCellOrientedNodes;
 	View.ApproximationCellBvhIndices = &Patch.ApproximationCellBvhIndices;
 	View.bQueryCollisionEnabled = Patch.bQueryCollisionEnabled;
 	View.bApproximationCertified = Patch.bApproximationCertified;
@@ -3922,6 +3988,130 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
         &CollarSphere->Patch->ApproximationCellBvhNodes!=Patch.ApproximationCellBvhNodes||
         &CollarSphere->Patch->ApproximationCellBvhIndices!=Patch.ApproximationCellBvhIndices))CollarSphere=nullptr;
 #endif
+	// The sphere can only win with a contact no later than one it really has.
+	// Find such a contact cheaply, next to where the motion ends, and then leave
+	// out the cells that stay out of reach until then. The remaining cells keep
+	// their order, their kernel and the rule that picks the winner.
+	const bool bReach = Query.Shape == EQueryShape::Sphere && Query.Start != Query.End &&
+		Selection == EHitSelection::FirstSweepHit && Query.MinimumReferenceNormalDot <= -1.0 &&
+		CVarTensorSphereReach.GetValueOnAnyThread() == 1;
+	// A still sphere that looks for its deepest overlap: only a facet closer than the
+	// deepest one found so far can replace it. Depth, then identity, order the overlaps
+	// completely, so the nearest side can be visited first without changing the winner.
+	const bool bDepthReach = Query.Shape == EQueryShape::Sphere && Query.Start == Query.End &&
+		Selection == EHitSelection::DeepestOverlap && CVarTensorSphereReach.GetValueOnAnyThread() == 1;
+	// The sphere kernel reports a contact only within 1e-8 cm of the radius. This
+	// margin is wider than that and than the rounding of coordinates of several thousand centimetres.
+	const double ReachMargin = 1.0e-6 + 1.0e-9 *
+		FMath::Max(1.0, FMath::Max(Query.Start.GetAbsMax(), Query.End.GetAbsMax()));
+	constexpr double ReachTimeMargin = 1.0e-6;
+	double KnownContactTime = TNumericLimits<double>::Max();
+	double ReachSquared = 0.0;
+	FVector3d ReachEnd = Query.End;
+	bool bLeftOut = false;
+	const auto RefreshReach = [&]()
+	{
+		const double Time = FMath::Min(KnownContactTime, CurrentMaximumSearchTime()) + ReachTimeMargin;
+		ReachEnd = Time < 1.0 ? FMath::Lerp(Query.Start, Query.End, Time) : Query.End;
+	};
+	// Start and End may be given in the directions of an oriented box: lengths are the same.
+	const auto IsOutOfReach = [&](const FBox3d& Bounds, const FVector3d& Start, const FVector3d& End)
+	{
+		if (bDepthReach)
+		{
+			const double Depth = FMath::Max(FMath::Max(0.0, Query.DomainTolerance), Best.bHit ? Best.PenetrationDepth : 0.0);
+			const double Reach = FMath::Max(0.0, FMath::Max(0.0, Query.Radius) - Depth) + ReachMargin;
+			return OffsetFromBounds(Start, Bounds).SquaredLength() > Reach * Reach;
+		}
+		if (!bReach || !SegmentStaysOutOfReach(Start, End, ReachSquared, Bounds)) return false;
+		bLeftOut = true;
+		return true;
+	};
+	const TArray<FOrientedNodeBounds>* OrientedNodes = (bReach || bDepthReach) && Patch.ApproximationCellOrientedNodes &&
+		Patch.ApproximationCellOrientedNodes->Num() == Patch.ApproximationCellBvhNodes->Num()
+		? Patch.ApproximationCellOrientedNodes : nullptr;
+	const auto IsNodeOutOfReach = [&](const int32 NodeIndex)
+	{
+		if (IsOutOfReach((*Patch.ApproximationCellBvhNodes)[NodeIndex].Bounds, Query.Start, ReachEnd)) return true;
+		if (!OrientedNodes) return false;
+		const FOrientedNodeBounds& Node = (*OrientedNodes)[NodeIndex];
+		return IsOutOfReach(Node.Bounds, Node.ToLocal(Query.Start), Node.ToLocal(ReachEnd));
+	};
+	const auto SquaredDistanceToNode = [&](const FVector3d& Point, const int32 NodeIndex)
+	{
+		if (!OrientedNodes) return OffsetFromBounds(Point, (*Patch.ApproximationCellBvhNodes)[NodeIndex].Bounds).SquaredLength();
+		const FOrientedNodeBounds& Node = (*OrientedNodes)[NodeIndex];
+		return OffsetFromBounds(Node.ToLocal(Point), Node.Bounds).SquaredLength();
+	};
+	if (bReach)
+	{
+		ReachSquared = FMath::Square(FMath::Max(0.0, Query.Radius) + 2.0 * FMath::Max(0.0, Query.DomainTolerance) + ReachMargin);
+		FVector3d Aim = Query.End;
+		int32 PreviousCell = INDEX_NONE;
+		for (int32 Attempt = 0; Attempt < 4; ++Attempt)
+		{
+			// Nearest facet to the aim: nearer side first, leaving out the boxes that are further.
+			int32 NearestCell = INDEX_NONE;
+			double NearestSquared = TNumericLimits<double>::Max();
+			TArray<int32, TInlineAllocator<64>> Pending;
+			Pending.Add(0);
+			while (!Pending.IsEmpty())
+			{
+				const int32 NodeIndex = Pending.Pop(EAllowShrinking::No);
+				if (!Patch.ApproximationCellBvhNodes->IsValidIndex(NodeIndex) ||
+					SquaredDistanceToNode(Aim, NodeIndex) >= NearestSquared * (1.0 - 1.0e-9)) continue;
+				const FTriangleBvhNode& Node = (*Patch.ApproximationCellBvhNodes)[NodeIndex];
+				if (!Node.IsLeaf())
+				{
+					if (!Patch.ApproximationCellBvhNodes->IsValidIndex(Node.LeftChild) ||
+						!Patch.ApproximationCellBvhNodes->IsValidIndex(Node.RightChild)) continue;
+					const bool bLeftFirst = SquaredDistanceToNode(Aim, Node.LeftChild) <= SquaredDistanceToNode(Aim, Node.RightChild);
+					Pending.Add(bLeftFirst ? Node.RightChild : Node.LeftChild);
+					Pending.Add(bLeftFirst ? Node.LeftChild : Node.RightChild);
+					continue;
+				}
+				for (int32 Offset = 0; Offset < Node.IndexCount; ++Offset)
+				{
+					if (!Patch.ApproximationCellBvhIndices->IsValidIndex(Node.FirstIndex + Offset)) continue;
+					const int32 CellIndex = (*Patch.ApproximationCellBvhIndices)[Node.FirstIndex + Offset];
+					const auto& Corners = (*Patch.ApproximationCells)[CellIndex].Corners;
+					for (const auto& Triangle : CornerIndices)
+					{
+#if !UE_BUILD_SHIPPING
+						++GTensorFacetTests;
+#endif
+						const double Squared = FVector3d::DistSquared(Aim, ClosestPointOnTriangle(
+							Aim, Corners[Triangle[0]], Corners[Triangle[1]], Corners[Triangle[2]]));
+						if (Squared < NearestSquared)
+						{
+							NearestSquared = Squared;
+							NearestCell = CellIndex;
+						}
+					}
+				}
+			}
+			if (NearestCell == INDEX_NONE || NearestCell == PreviousCell) break;
+			PreviousCell = NearestCell;
+			const double Before = KnownContactTime;
+			for (int32 TriangleIndex = 0; TriangleIndex < 2; ++TriangleIndex)
+			{
+				FVector3d TriangleVertices[3];
+				for (int32 Corner = 0; Corner < 3; ++Corner)
+					TriangleVertices[Corner] = (*Patch.ApproximationCells)[NearestCell].Corners[CornerIndices[TriangleIndex][Corner]];
+				FWorldHit Probe;
+#if !UE_BUILD_SHIPPING
+				++GTensorFacetTests;
+#endif
+				if (SweepSphereTriangleGeometry(Query, TriangleVertices, FVector3d::CrossProduct(
+						TriangleVertices[1] - TriangleVertices[0], TriangleVertices[2] - TriangleVertices[0]),
+						Probe, InitialMaximumSearchTime) && Probe.Time <= InitialMaximumSearchTime)
+					KnownContactTime = FMath::Min(KnownContactTime, Probe.Time);
+			}
+			if (!(KnownContactTime < Before)) break;
+			Aim = FMath::Lerp(Query.Start, Query.End, KnownContactTime);
+		}
+		RefreshReach();
+	}
 	Causal.MarkPrepared();
 	const auto SweepCell = [&](const int32 CellIndex)
 	{
@@ -3940,6 +4130,10 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 		{
 			CellBounds += Corner;
 		}
+		if (IsOutOfReach(CellBounds, Query.Start, ReachEnd)) return;
+#if !UE_BUILD_SHIPPING
+		++GTensorCellTests;
+#endif
 		if (!SweptShapeIntersectsBounds(Query,
 			CellBounds.ExpandBy(Cell.MaximumErrorCm),
 			Query.Shape == EQueryShape::Box ? &BoxSweepContext : nullptr,
@@ -3996,6 +4190,9 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 			{
 				continue;
 			}
+#endif
+#if !UE_BUILD_SHIPPING
+			++GTensorFacetTests;
 #endif
 			FWorldHit Candidate;
 			if (Query.Shape == EQueryShape::Box)
@@ -4226,12 +4423,31 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 				Best = Candidate;
 				BestApproximationIndex = CellIndex;
 				BestTriangleIndex = TriangleIndex;
+				if (bReach) RefreshReach();
 			}
 		}
 	};
 	TArray<int32, TInlineAllocator<64>> NodeStack;
 	NodeStack.Add(0);
-	while (!NodeStack.IsEmpty())
+	const auto MustVisitEverything = [&]()
+	{
+		if (!bLeftOut || KnownContactTime > 1.0 ||
+			(Best.bHit && Best.Time <= KnownContactTime + 1.0e-12)) return false;
+		// The ordinary visit did not confirm the contact used to leave cells out
+		// (one of its own guards refused it). Forget that contact and start again.
+		bLeftOut = false;
+		KnownContactTime = TNumericLimits<double>::Max();
+		ReachSquared = TNumericLimits<double>::Max();
+		Best = FWorldHit();
+		BestApproximationIndex = INDEX_NONE;
+		BestTriangleIndex = INDEX_NONE;
+		NodeStack.Add(0);
+#if !UE_BUILD_SHIPPING
+		++GTensorReachRepeats;
+#endif
+		return true;
+	};
+	while (!NodeStack.IsEmpty() || MustVisitEverything())
 	{
 #if !UE_BUILD_SHIPPING
 		if (GAnalyticQueryDetailedTimingEnabled)
@@ -4243,7 +4459,7 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 		if (!Patch.ApproximationCellBvhNodes->IsValidIndex(NodeIndex)) continue;
 		const FTriangleBvhNode& Node =
 			(*Patch.ApproximationCellBvhNodes)[NodeIndex];
-		if (!Node.Bounds.Intersect(QueryBounds) ||
+		if (!Node.Bounds.Intersect(QueryBounds) || IsNodeOutOfReach(NodeIndex) ||
 			!SweptShapeIntersectsBounds(Query, Node.Bounds,
 				Query.Shape == EQueryShape::Box ? &BoxSweepContext : nullptr,
 				CurrentMaximumSearchTime()))
@@ -4273,6 +4489,14 @@ FWorldHit FWorldQueryService::SweepTensorBezierApproximation(
 		}
 		else
 		{
+			if (bDepthReach && Patch.ApproximationCellBvhNodes->IsValidIndex(Node.LeftChild) &&
+				Patch.ApproximationCellBvhNodes->IsValidIndex(Node.RightChild) &&
+				SquaredDistanceToNode(Query.Start, Node.RightChild) < SquaredDistanceToNode(Query.Start, Node.LeftChild))
+			{
+				NodeStack.Add(Node.LeftChild);
+				NodeStack.Add(Node.RightChild);
+				continue;
+			}
 			// Push right first so the stable left branch is evaluated first.
 			if (Node.RightChild != INDEX_NONE) NodeStack.Add(Node.RightChild);
 			if (Node.LeftChild != INDEX_NONE) NodeStack.Add(Node.LeftChild);
@@ -5089,6 +5313,13 @@ FWorldHit FWorldQueryService::QueryCached(const FWorldQuery& Query, const EHitSe
 	return Entry.Hit;
 }
 
+#if !UE_BUILD_SHIPPING
+FCurvedSearchCounts FWorldQueryService::GetCurvedSearchCounts()
+{
+	return { GTensorCellTests, GTensorFacetTests, GTensorReachRepeats };
+}
+#endif
+
 FWorldHit FWorldQueryService::SweepDetailed(
 	const FWorldQuery& Query, FWorldHit* OutBestTriangle, const EHitSelection Selection) const
 {
@@ -5108,6 +5339,7 @@ FWorldHit FWorldQueryService::SweepDetailed(
 	}
 	TRACE_CPUPROFILER_EVENT_SCOPE(IAmSpeed_AnalyticSweepDetailed);
 #if !UE_BUILD_SHIPPING
+	const FScopedSlowQueryReport SlowQueryReport(Query);
 	const int32 PhaseTimingMode =
 		CVarIAmSpeedAnalyticWorldPhaseTiming.GetValueOnAnyThread();
 	const bool bPhaseTimingEnabled = PhaseTimingMode != 0;
