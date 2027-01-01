@@ -5,6 +5,7 @@
 #include "InputModifiers.h"
 #include "InputTriggers.h"
 #include "ActionMapping.h"
+#include <algorithm>
 #include <limits>
 #include "Misc/AutomationTest.h"
 #include "UObject/StrongObjectPtr.h"
@@ -152,4 +153,90 @@ bool FInputMappingExplicitUnboundTest::RunTest(const FString&)
     }
     return !HasAnyErrors(); // Metadata only; no acquisition, sample or physical frame is created.
 }
+
+#if PLATFORM_WINDOWS && !UE_SERVER
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInputMappingKeyboardLayoutTest,"IAmSpeed.Input.MappingImportKeyboardLayouts",
+    EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::EngineFilter)
+bool FInputMappingKeyboardLayoutTest::RunTest(const FString&)
+{
+    using namespace Speed::Input::V2;
+    // The virtual codes of the three letter rows, from scan codes 0x10, 0x1e and 0x2c. Digits start at 0x02.
+    const auto Keyboard=[](const TCHAR* Top,const TCHAR* Middle,const TCHAR* Bottom,bool TypesLatin,bool ShiftsDigits)
+    {
+        FKeyboardLayout Layout;
+        Layout.FindGlyph=[=](TCHAR Glyph)->int16
+        {
+            if(FChar::IsDigit(Glyph))return int16(Glyph|(ShiftsDigits?0x100:0));
+            return TypesLatin&&Glyph>=TEXT('a')&&Glyph<=TEXT('z')?int16(FChar::ToUpper(Glyph)):int16(-1);
+        };
+        Layout.ScanCode=[=](uint32 Code)->uint32
+        {
+            if(Code>='1'&&Code<='9')return 2+Code-'1';
+            const auto In=[Code](const TCHAR* Row,uint32 First)->uint32
+            {
+                for(uint32 I=0;Row[I];++I)if(uint32(Row[I])==Code)return First+I;
+                return 0;
+            };
+            const uint32 Rows[]={In(Top,0x10),In(Middle,0x1e),In(Bottom,0x2c)};
+            return Rows[0]?Rows[0]:Rows[1]?Rows[1]:Rows[2];
+        };
+        return Layout;
+    };
+    const auto Qwerty=Keyboard(TEXT("QWERTYUIOP"),TEXT("ASDFGHJKL"),TEXT("ZXCVBNM"),true,false);
+    const auto Azerty=Keyboard(TEXT("AZERTYUIOP"),TEXT("QSDFGHJKLM"),TEXT("WXCVBN"),true,true);
+    const auto Cyrillic=Keyboard(TEXT("QWERTYUIOP"),TEXT("ASDFGHJKL"),TEXT("ZXCVBNM"),false,false);
+    const auto Empty=Keyboard(TEXT(""),TEXT(""),TEXT(""),false,false);
+
+    TStrongObjectPtr<UInputMappingContext> Context(NewObject<UInputMappingContext>());
+    TMap<const UInputAction*,Speed::Input::FActionId> Actions;
+    const auto Seed=[]
+    {
+        FInputActionContractDescription D;D.Revision={1};D.Actions=FInputActionContract::BaseActions();
+        D.Physical={{0,EPhysicalDestination::Throttle},{1,EPhysicalDestination::Brake},{2,EPhysicalDestination::Steering}};
+        return D;
+    };
+    const FKey Pad[]={EKeys::Gamepad_RightTriggerAxis,EKeys::Gamepad_LeftTriggerAxis,EKeys::Gamepad_LeftX};
+    for(Speed::Input::FActionId Id=0;Id<3;++Id)
+    {
+        auto* Action=NewObject<UInputAction>(Context.Get());Action->ValueType=EInputActionValueType::Axis1D;
+        Actions.Add(Action,Id);Context->MapKey(Action,Pad[Id]);
+    }
+    const UInputAction* Throttle=Context->GetMappings()[0].Action;
+    Context->MapKey(Throttle,EKeys::W);
+    const auto Import=[&](const FKeyboardLayout& Layout,const FKey& Key,FInputActionContractDescription& D,TArray<FKey>* Skipped)
+    {
+        for(int32 I=0;I<Context->GetMappings().Num();++I)
+            if(!Context->GetMappings()[I].Key.IsGamepadKey())Context->GetMapping(I).Key=Key;
+        FString Error;D=Seed();
+        return ImportInputMappings(Context.Get(),Actions,D,Error,{&Layout,Skipped});
+    };
+    const auto Check=[&](const TCHAR* What,const FKeyboardLayout& Layout,const FKey& Key,uint16 Usage)
+    {
+        FInputActionContractDescription D;
+        const bool Imported=Import(Layout,Key,D,nullptr);
+        const bool Found=std::any_of(D.Mapping.begin(),D.Mapping.end(),[Usage](const FRawActionBinding& Binding)
+        {return Binding.Control.Kind==ERawControlKind::KeyboardUsage&&Binding.Control.Code==Usage;});
+        TestTrue(What,Imported&&Found&&D.Mapping.size()==4&&CanImportKeyboardKey(Key,&Layout));
+    };
+    // HID usages name places: 0x1a is the place of W on QWERTY, 0x1d the place of Z, 0x1e the place of 1.
+    Check(TEXT("W on QWERTY"),Qwerty,EKeys::W,0x1a);
+    Check(TEXT("Z on AZERTY is at the same place"),Azerty,EKeys::Z,0x1a);
+    Check(TEXT("W on AZERTY is on the bottom row"),Azerty,EKeys::W,0x1d);
+    Check(TEXT("A digit that needs Shift is still a key"),Azerty,EKeys::One,0x1e);
+    Check(TEXT("W on a keyboard without Latin letters"),Cyrillic,EKeys::W,0x1a);
+
+    FInputActionContractDescription D;TArray<FKey> Skipped;
+    TestFalse(TEXT("A missing key refuses a strict import"),Import(Empty,EKeys::W,D,nullptr));
+    TestTrue(TEXT("The refused import changes nothing"),D.Mapping.empty());
+    TestFalse(TEXT("A missing key is announced"),CanImportKeyboardKey(EKeys::W,&Empty));
+    TestTrue(TEXT("A missing key can be left out"),Import(Empty,EKeys::W,D,&Skipped));
+    TestTrue(TEXT("The key left out is listed"),Skipped.Num()==1&&Skipped[0]==EKeys::W);
+    TestTrue(TEXT("The whole gamepad keeps working"),D.Mapping.size()==3
+        &&std::all_of(D.Mapping.begin(),D.Mapping.end(),[](const FRawActionBinding& Binding)
+        {return Binding.Control.Kind==ERawControlKind::PadAxis;}));
+    TestTrue(TEXT("The list is emptied by a complete import"),Import(Qwerty,EKeys::W,D,&Skipped)&&Skipped.IsEmpty());
+    TestFalse(TEXT("A gamepad button is not a keyboard key"),CanImportKeyboardKey(EKeys::Gamepad_LeftX,&Qwerty));
+    return !HasAnyErrors();
+}
+#endif
 #endif

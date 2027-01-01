@@ -60,10 +60,52 @@ bool PadControl(const FKey& Key, FRawControl& Out)
 	for (const auto& A : Axes) if (Key == A.Key) { Out = {ERawControlKind::PadAxis, uint16(A.Axis)}; return true; }
 	return false; // Virtual directions, gyro, touch and digital trigger thresholds need explicit support.
 }
+#if PLATFORM_WINDOWS && !UE_SERVER
+FKeyboardLayout WindowsLayout()
+{
+	const HKL Handle = GetKeyboardLayout(0);
+	return {[Handle](TCHAR Glyph) { return int16(VkKeyScanExW(Glyph, Handle)); },
+		[Handle](uint32 VirtualKey) { return uint32(MapVirtualKeyExW(VirtualKey, MAPVK_VK_TO_VSC_EX, Handle)); }};
+}
+// Returns 0 when the key has no place on this keyboard.
+uint16 KeyboardUsageOf(const FKey& Key, const FKeyboardLayout& Layout)
+{
+	const uint32* VirtualKey = nullptr; const uint32* Character = nullptr;
+	FInputKeyManager::Get().GetCodesFromKey(Key, VirtualKey, Character);
+	uint32 VK = VirtualKey ? *VirtualKey : 0;
+	if (!VK && Character)
+	{
+		const int16 Translation = Layout.FindGlyph(FChar::ToLower(TCHAR(*Character)));
+		if (Translation != -1 && !(Translation & 0xff00)) VK = uint32(Translation & 0xff);
+		else
+		{
+			// A Cyrillic keyboard types no Latin letter, and a French one needs Shift for its digits. Their
+			// keys still carry the virtual codes of letters and digits, which are these same characters.
+			const uint32 Upper = uint32(FChar::ToUpper(TCHAR(*Character)));
+			if ((Upper >= 'A' && Upper <= 'Z') || (Upper >= '0' && Upper <= '9')) VK = Upper;
+		}
+	}
+	// These VKs share historical scan bytes; retain their distinct HID usages.
+	if (VK == VK_PAUSE) return 0x48;
+	if (VK == VK_NUMLOCK) return 0x53;
+	return VK ? Windows::KeyboardUsage(Layout.ScanCode(VK)) : 0;
+}
+#endif
+}
+
+bool CanImportKeyboardKey(const FKey& Key, const FKeyboardLayout* Layout)
+{
+#if PLATFORM_WINDOWS && !UE_SERVER
+	check(IsInGameThread());
+	return Key.IsValid() && !Key.IsGamepadKey() && !Key.IsMouseButton() && !Key.IsAxis1D() && !Key.IsAxis2D() && !Key.IsAxis3D()
+		&& KeyboardUsageOf(Key, Layout ? *Layout : WindowsLayout()) != 0;
+#else
+	return false;
+#endif
 }
 
 static bool ImportInputMappingValues(const UInputMappingContext* Context, const TMap<const UInputAction*, FActionId>& Actions,
-	FInputActionContractDescription& Description, FString& Error, bool PresentationOnly,
+	FInputActionContractDescription& Description, FString& Error, const FKeyboardImport& Keyboard, bool PresentationOnly,
     const TSet<FActionId>* UnboundActions=nullptr)
 {
 	check(IsInGameThread());
@@ -71,6 +113,7 @@ static bool ImportInputMappingValues(const UInputMappingContext* Context, const 
 	if (!Context || !Description.Mapping.empty()) return Reject(TEXT("Missing context or nonempty import destination"));
 	auto Result = Description;
 	TSet<FActionId> Seen;
+	TArray<FKey> Skipped;
 
     if(UnboundActions)
     {
@@ -130,7 +173,7 @@ static bool ImportInputMappingValues(const UInputMappingContext* Context, const 
         }
     }
 #if PLATFORM_WINDOWS && !UE_SERVER
-	const HKL Layout = GetKeyboardLayout(0); // Frozen for this session; never queried by physical polling.
+	const FKeyboardLayout Layout = Keyboard.Layout ? *Keyboard.Layout : WindowsLayout(); // Frozen for this session; never queried by physical polling.
 #endif
 	for (const auto& Mapping : Context->GetMappings())
 	{
@@ -179,22 +222,14 @@ static bool ImportInputMappingValues(const UInputMappingContext* Context, const 
 		else
 		{
 #if PLATFORM_WINDOWS && !UE_SERVER
-			const uint32* VirtualKey = nullptr; const uint32* Character = nullptr;
-			FInputKeyManager::Get().GetCodesFromKey(Mapping.Key, VirtualKey, Character);
-			uint32 VK = VirtualKey ? *VirtualKey : 0;
-			if (!VK && Character)
+			const uint16 Usage = KeyboardUsageOf(Mapping.Key, Layout);
+			if (!Usage)
 			{
-				const TCHAR Glyph = FChar::ToLower(TCHAR(*Character));
-				const SHORT Translation = VkKeyScanExW(Glyph, Layout);
-				if (Translation == -1 || (Translation & 0xff00)) return Reject(TEXT("Keyboard glyph requires an unsupported modifier chord"));
-				VK = uint32(Translation & 0xff);
+				if (Keyboard.SkippedKeys) { Skipped.AddUnique(Mapping.Key); continue; }
+				Error = FString::Printf(TEXT("This keyboard has no key that types %s alone"), *Mapping.Key.ToString());
+				return false;
 			}
-			const uint32 Scan = VK ? MapVirtualKeyExW(VK, MAPVK_VK_TO_VSC_EX, Layout) : 0;
-			Binding.Control = {ERawControlKind::KeyboardUsage, Windows::KeyboardUsage(Scan)};
-			// These VKs share historical scan bytes; retain their distinct HID usages.
-			if (VK == VK_PAUSE) Binding.Control.Code = 0x48;
-			if (VK == VK_NUMLOCK) Binding.Control.Code = 0x53;
-			if (!Binding.Control.IsValid()) return Reject(TEXT("Unsupported keyboard key/layout translation"));
+			Binding.Control = {ERawControlKind::KeyboardUsage, Usage};
 #else
 			return Reject(TEXT("No keyboard mapping adapter for this platform"));
 #endif
@@ -207,15 +242,16 @@ static bool ImportInputMappingValues(const UInputMappingContext* Context, const 
 			return Reject(TEXT("A required game action has no binding"));
     if (PresentationOnly ? !FInputActionContract::ValidatePresentationDescription(Result) : !FInputActionContract::Create(Result))
         return Reject(TEXT("Imported mapping exceeds supported response or capacity"));
+	if (Keyboard.SkippedKeys) *Keyboard.SkippedKeys = MoveTemp(Skipped);
 	Description = std::move(Result); Error.Reset(); return true;
 }
 bool ImportInputMappings(const UInputMappingContext* Context,const TMap<const UInputAction*,FActionId>& Actions,
-    FInputActionContractDescription& Description,FString& Error)
-{ return ImportInputMappingValues(Context,Actions,Description,Error,false); }
+    FInputActionContractDescription& Description,FString& Error,const FKeyboardImport& Keyboard)
+{ return ImportInputMappingValues(Context,Actions,Description,Error,Keyboard,false); }
 bool ImportInputMappingsAllowUnbound(const UInputMappingContext* Context,const TMap<const UInputAction*,FActionId>& Actions,
-    const TSet<FActionId>& UnboundActions,FInputActionContractDescription& Description,FString& Error)
-{ return ImportInputMappingValues(Context,Actions,Description,Error,false,&UnboundActions); }
+    const TSet<FActionId>& UnboundActions,FInputActionContractDescription& Description,FString& Error,const FKeyboardImport& Keyboard)
+{ return ImportInputMappingValues(Context,Actions,Description,Error,Keyboard,false,&UnboundActions); }
 bool ImportPresentationInputMappings(const UInputMappingContext* Context,const TMap<const UInputAction*,FActionId>& Actions,
-    FInputActionContractDescription& Description,FString& Error)
-{ return ImportInputMappingValues(Context,Actions,Description,Error,true); }
+    FInputActionContractDescription& Description,FString& Error,const FKeyboardImport& Keyboard)
+{ return ImportInputMappingValues(Context,Actions,Description,Error,Keyboard,true); }
 }
