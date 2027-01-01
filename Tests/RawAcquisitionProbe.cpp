@@ -386,6 +386,9 @@ int main()
 		}
 		Check(!Source->Hub->Poll(0) && Source->Hub->ReadControlsSince({14, 0}).Status == EAcquisitionRead::Closed,
 			"held value cannot survive terminal acquisition failure");
+		// The source closes just before the worker reports its end.
+		for (const auto End = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+			!Worker.HasFinished() && std::chrono::steady_clock::now() < End; ) std::this_thread::yield();
 		Check(Worker.StartupState(std::chrono::seconds(2)) == EAcquisitionStartup::Failed,
 			"terminated worker cannot satisfy a previously successful startup");
 		Check(!Worker.IsStartupTimedOut(std::chrono::milliseconds(1)),
