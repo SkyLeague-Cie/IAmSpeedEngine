@@ -3,10 +3,20 @@
 #include "Physics/PhysScene.h"
 #include "SafeNetworkPhysicsRPCObservation.h"
 #include "GameFramework/Actor.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 
 DEFINE_LOG_CATEGORY(SafeNetworkPhysicsLog);
+
+// Without a network, the physics thread still writes one output per step for the game thread to send, and the engine
+// (UE 5.9, UNetworkPhysicsComponent::NetworkMarshaledData) returns before it reads any of them. They pile up for the life
+// of the component, and all of them are freed in one physics step when its actor is destroyed: a long frame.
+static TAutoConsoleVariable<int32> CVarIAmSpeedDiscardUnsentOutput(
+	TEXT("IAmSpeed.Network.DiscardUnsentOutput"),
+	0,
+	TEXT("1: a standalone game gives back, each frame, the network output nobody will send. The simulation never reads it. 0: engine behavior."),
+	ECVF_Default);
 
 bool USafeNetworkPhysicsComponent::ShouldBypassNetworkPhysicsLifecycle() const
 {
@@ -121,6 +131,32 @@ void USafeNetworkPhysicsComponent::UninitializeComponent()
 	LogLifecycle(TEXT("UninitializeComponent"));
 	Super::UninitializeComponent();
 	bInitializedNetworkPhysicsLifecycle = false;
+}
+
+void USafeNetworkPhysicsComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	DiscardUnsentOutput();
+}
+
+void USafeNetworkPhysicsComponent::DiscardUnsentOutput()
+{
+	if (CVarIAmSpeedDiscardUnsentOutput.GetValueOnGameThread() == 0)
+	{
+		return;
+	}
+	const UWorld* World = GetWorld();
+	if (!World || !World->IsNetMode(NM_Standalone))
+	{
+		return;
+	}
+	if (FAsyncNetworkPhysicsComponent* AsyncNetworkPhysicsComponent = GetNetworkPhysicsComponent_Internal())
+	{
+		// Each handle returns its output to the pool when it goes out of scope, and the physics thread uses it again.
+		while (AsyncNetworkPhysicsComponent->PopFutureOutputData_External())
+		{
+		}
+	}
 }
 
 void USafeNetworkPhysicsComponent::BeginDestroy()

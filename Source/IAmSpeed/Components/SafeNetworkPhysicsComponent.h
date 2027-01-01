@@ -15,6 +15,7 @@ public:
 	virtual void InitializeComponent() override;
 	virtual void UninitializeComponent() override;
 	virtual void BeginDestroy() override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 	virtual bool CallRemoteFunction(UFunction* Function, void* Parameters, FOutParmRec* OutParms, FFrame* Stack) override;
 
 private:
@@ -22,6 +23,7 @@ private:
 	void LogBypass(const TCHAR* Stage) const;
 	void LogLifecycle(const TCHAR* Stage) const;
 	void PrepareAsyncShutdown(const TCHAR* Stage);
+	void DiscardUnsentOutput();
 
 	bool bInitializedNetworkPhysicsLifecycle = false;
 #if !(UE_BUILD_SHIPPING)
