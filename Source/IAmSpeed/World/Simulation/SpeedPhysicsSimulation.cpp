@@ -201,6 +201,9 @@ namespace
         return ReplayStartupHolds.Contains(key)||NativeFrameStartupHolds.Contains(key);}
 	std::atomic<uint64> NextInputWorkerGeneration{1};
 
+	TAutoConsoleVariable<int32> CVarRepeatedResumeKeepsCadence(
+		TEXT("p.IAmSpeed.Simulation.RepeatedResumeKeepsCadence"), 0,
+		TEXT("1: a resume asked while the simulation already runs keeps the delay being recovered. 0: every resume starts a new cadence."));
 	TAutoConsoleVariable<int32> CVarSimulationPerformanceAudit(
 		TEXT("p.IAmSpeed.Simulation.PerformanceAudit"), 0,
 		TEXT("Logs the wall-time and solver phase breakdown of every real-time IAmSpeed physical frame."));
@@ -1018,8 +1021,13 @@ void ASpeedPhysicsSimulation::ResumeOwnedSimulation()
             !consumer->IsContinuousStreamArmedFor(SimulationWorker.Get()))return;
     }
     if (Speed::ReplayLifecycle::DeferResume(this)) return;
+	// Controllers ask for a resume on every game frame. Only the end of a real
+	// stop starts a new cadence; while running, the planned start stays valid.
+	const bool bWasStopped = bOwnedSimulationPaused.Load()
+		|| (SimulationWorker && SimulationWorker->IsPaused());
 	bOwnedSimulationPaused.Store(false);
-	OnOwnedSimulationResumed();
+	if (bWasStopped || CVarRepeatedResumeKeepsCadence.GetValueOnGameThread() == 0)
+		OnOwnedSimulationResumed();
 	if (SimulationWorker &&
 		!Speed::CanonicalFrameDriver::IsOwnedThreadPaused())
 	{

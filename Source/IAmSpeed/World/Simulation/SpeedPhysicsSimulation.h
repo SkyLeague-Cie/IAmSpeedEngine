@@ -78,6 +78,7 @@ class IAMSPEED_API ASpeedPhysicsSimulation : public ASpeedSimulation
 	friend class FIAmSpeedControllerInputLifecycleTest;
 	friend class FIAmSpeedAdapterRespawnBoundaryTest;
     friend class FIAmSpeedLiveBoundary01621Test;
+    friend class FIAmSpeedRepeatedResumeTest;
     friend class FSkyReplayLiveFreeplayHelpers01621Test;
 #endif
 

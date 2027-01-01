@@ -66,6 +66,7 @@ class IAMSPEED_API ARealTimeSimulation : public ASpeedPhysicsSimulation
 	GENERATED_BODY()
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FSkyCameraPacedPhysicalFrameCounterbalancedTest;
+	friend class FIAmSpeedRepeatedResumeTest;
 #endif
 
 public:
