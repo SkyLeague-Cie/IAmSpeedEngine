@@ -236,16 +236,19 @@ bool FIAmSpeedTensorSlideToleranceTest::RunTest(const FString&)
 	// Cubic quarter of a circle, 0.03 % away from it at most.
 	constexpr double K = 0.5522847498307936;
 	const FVector3d Arc[4] = { {1.0, 0.0, 0.0}, {1.0, K, 0.0}, {K, 1.0, 0.0}, {0.0, 1.0, 0.0} };
-	for (const bool bFlat : {true, false})
+	// The flat end of a half pipe, its round inside, then a road that banks more and more as it turns.
+	enum class EPiece { Flat, Round, Twisted };
+	for (const EPiece Piece : {EPiece::Flat, EPiece::Round, EPiece::Twisted})
 	{
-		// The flat end of a half pipe, then its round inside.
+		const bool bFlat = Piece == EPiece::Flat;
 		FTensorBezierSurface Surface;
 		Surface.DegreeU = 3;
 		Surface.DegreeV = 1;
-		for (const FVector3d& Point : Arc)
+		for (int32 Index = 0; Index < 4; ++Index)
 		{
-			Surface.ControlPoints.Add(Inner * Point);
-			Surface.ControlPoints.Add(bFlat ? Outer * Point : Inner * Point + Length * FVector3d::UnitZ());
+			Surface.ControlPoints.Add(Inner * Arc[Index]);
+			Surface.ControlPoints.Add(Piece == EPiece::Round ? Inner * Arc[Index] + Length * FVector3d::UnitZ()
+				: Outer * Arc[Index] + (bFlat ? 0.0 : (Outer - Inner) * Index / 3.0) * FVector3d::UnitZ());
 		}
 		TArray<FTensorBezierApproximationCell> Ordinary, Same, Cells;
 		double Error = 0.0;
@@ -288,6 +291,8 @@ bool FIAmSpeedTensorSlideToleranceTest::RunTest(const FString&)
 		}
 		TestTrue(FString::Printf(TEXT("surface within %.4f cm of its cells"), Farthest), Farthest <= Tolerance + 1.0e-9);
 		// From the cells to the surface: the middle of each side stays in the ring, or on the circle.
+		// The twisted road has no such simple measure.
+		if (Piece == EPiece::Twisted) continue;
 		double Out = 0.0;
 		for (const auto& Cell : Cells) for (const auto& Side : {FIntPoint(0, 1), FIntPoint(0, 2), FIntPoint(1, 3), FIntPoint(2, 3), FIntPoint(0, 3)})
 		{

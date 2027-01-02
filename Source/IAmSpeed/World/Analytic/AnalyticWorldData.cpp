@@ -1640,6 +1640,8 @@ namespace
 	// Distance between the patch and its two corner triangles, without the slide of the
 	// parameters along them. The four sides stay as close as the inside, so neighbours still
 	// meet. The slide has its own limit: the smooth normal is read at the same parameters.
+	// The distance is measured along one normal for both triangles. On a twisted cell they
+	// lean away from it, and a slide may add up to that lean times the slide.
 	// The result is in the unit of the tolerance, for the choice of the next cut.
 	double TensorDistanceErrorBoundCm(const FTensorBezierSurface& Surface,
 		const double ToleranceCm, const double SlideToleranceCm)
