@@ -3431,6 +3431,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		{
 			LastStepDiagnostics.bIterationLimitReached = true;
 			UnsweptSeconds = Dt - TimePassed;
+			LastStepDiagnostics.UnsweptMilliseconds = double(UnsweptSeconds) * 1000.0;
             InstallAngularAcceleration(Remaining);
 			IntegrateAll(Remaining);
             if (bFirstPart)

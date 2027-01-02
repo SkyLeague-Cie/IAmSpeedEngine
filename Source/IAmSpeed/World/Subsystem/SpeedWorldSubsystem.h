@@ -59,6 +59,8 @@ struct FSpeedStepDiagnostics
 	double ProjectionMilliseconds = 0.0;
 	double PostMilliseconds = 0.0;
 	bool bIterationLimitReached = false;
+	// End of the step that every body crossed without looking for contacts, because the iteration limit was reached.
+	double UnsweptMilliseconds = 0.0;
 };
 
 struct FPendingOp
