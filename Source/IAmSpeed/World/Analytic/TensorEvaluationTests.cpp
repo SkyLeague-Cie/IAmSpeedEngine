@@ -226,6 +226,79 @@ bool FIAmSpeedTensorTriangulationBoundTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedTensorSlideToleranceTest,
+	"IAmSpeed.AnalyticWorld.TensorSlideTolerance",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FIAmSpeedTensorSlideToleranceTest::RunTest(const FString&)
+{
+	using namespace Speed::Analytic;
+	constexpr double Inner = 1000.0, Outer = 1125.0, Length = 2000.0, Tolerance = 0.05;
+	// Cubic quarter of a circle, 0.03 % away from it at most.
+	constexpr double K = 0.5522847498307936;
+	const FVector3d Arc[4] = { {1.0, 0.0, 0.0}, {1.0, K, 0.0}, {K, 1.0, 0.0}, {0.0, 1.0, 0.0} };
+	for (const bool bFlat : {true, false})
+	{
+		// The flat end of a half pipe, then its round inside.
+		FTensorBezierSurface Surface;
+		Surface.DegreeU = 3;
+		Surface.DegreeV = 1;
+		for (const FVector3d& Point : Arc)
+		{
+			Surface.ControlPoints.Add(Inner * Point);
+			Surface.ControlPoints.Add(bFlat ? Outer * Point : Inner * Point + Length * FVector3d::UnitZ());
+		}
+		TArray<FTensorBezierApproximationCell> Ordinary, Same, Cells;
+		double Error = 0.0;
+		if (!TestTrue(TEXT("builds"), Surface.BuildBilinearApproximation(Tolerance, Ordinary) &&
+			Surface.BuildBilinearApproximation(Tolerance, Same, nullptr, 0.0) &&
+			Surface.BuildBilinearApproximation(Tolerance, Cells, &Error, bFlat ? 1.0e6 : 0.25))) return false;
+		const auto SameCells = [](const TArray<FTensorBezierApproximationCell>& First, const TArray<FTensorBezierApproximationCell>& Second)
+		{
+			bool bSame = First.Num() == Second.Num();
+			for (int32 Index = 0; bSame && Index < First.Num(); ++Index)
+			{
+				const auto& A = First[Index];
+				const auto& B = Second[Index];
+				bSame = A.MinimumU == B.MinimumU && A.MaximumU == B.MaximumU && A.MinimumV == B.MinimumV &&
+					A.MaximumV == B.MaximumV && A.MaximumErrorCm == B.MaximumErrorCm &&
+					FMemory::Memcmp(A.Corners, B.Corners, sizeof(A.Corners)) == 0;
+			}
+			return bSame;
+		};
+		TestTrue(TEXT("zero slide is the ordinary build"), SameCells(Ordinary, Same));
+		// A patch that asks for nothing holds these very cells, in this order, without spare room.
+		FTensorBezierPatch Patch;
+		Patch.Surface = Surface;
+		if (!TestTrue(TEXT("patch builds"), Patch.BuildQueryApproximation(Tolerance))) return false;
+		TestTrue(TEXT("default patch: same cells, same order, same bits"), SameCells(Patch.ApproximationCells, Ordinary));
+		TestEqual(TEXT("default patch: no spare room"), Patch.ApproximationCells.Max(), Patch.ApproximationCells.Num());
+		TestTrue(FString::Printf(TEXT("fewer cells: %d, %d before"), Cells.Num(), Ordinary.Num()),
+			bFlat ? Cells.Num() * 4 <= Ordinary.Num() : Cells.Num() <= Ordinary.Num());
+		TestTrue(TEXT("reported error"), Error <= Tolerance);
+		// From the surface to the cells, its border included.
+		double Farthest = 0.0;
+		for (int32 U = 0; U <= 200; ++U) for (int32 V = 0; V <= 8; ++V)
+		{
+			const FVector Point(Surface.Evaluate(U / 200.0, V / 8.0));
+			double Nearest = MAX_dbl;
+			for (const auto& Cell : Cells) for (const int32 Third : {2, 1})
+				Nearest = FMath::Min(Nearest, FVector::Dist(Point, FMath::ClosestPointOnTriangleToPoint(Point,
+					FVector(Cell.Corners[0]), FVector(Cell.Corners[Third]), FVector(Cell.Corners[3]))));
+			Farthest = FMath::Max(Farthest, Nearest);
+		}
+		TestTrue(FString::Printf(TEXT("surface within %.4f cm of its cells"), Farthest), Farthest <= Tolerance + 1.0e-9);
+		// From the cells to the surface: the middle of each side stays in the ring, or on the circle.
+		double Out = 0.0;
+		for (const auto& Cell : Cells) for (const auto& Side : {FIntPoint(0, 1), FIntPoint(0, 2), FIntPoint(1, 3), FIntPoint(2, 3), FIntPoint(0, 3)})
+		{
+			const double Radius = (0.5 * (Cell.Corners[Side.X] + Cell.Corners[Side.Y])).Size2D();
+			Out = FMath::Max(Out, FMath::Max(Inner - Radius, Radius - (bFlat ? Outer : Inner)));
+		}
+		TestTrue(FString::Printf(TEXT("cells within %.4f cm of the surface"), Out), Out <= Tolerance + 0.0003 * Outer);
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAnalyticHitErrorBoundRoundingTest,
 	"IAmSpeed.AnalyticWorld.HitErrorBoundRounding",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

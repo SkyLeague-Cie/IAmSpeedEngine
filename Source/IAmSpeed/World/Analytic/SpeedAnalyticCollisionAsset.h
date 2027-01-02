@@ -288,6 +288,9 @@ struct IAMSPEED_API FSpeedAnalyticTensorBezierPatchRecord
 	UPROPERTY(VisibleAnywhere, Category = "Analytic Collision") TArray<FVector> ControlPoints;
 	UPROPERTY(VisibleAnywhere, Category = "Analytic Collision") bool bQueryCollisionEnabled = false;
 	UPROPERTY(VisibleAnywhere, Category = "Analytic Collision") bool bAuthorityEligible = false;
+	// See the same names in Speed::Analytic::FTensorBezierPatch. 0: as the rest of the world.
+	UPROPERTY(VisibleAnywhere, Category = "Analytic Collision") double QueryToleranceCm = 0.0;
+	UPROPERTY(VisibleAnywhere, Category = "Analytic Collision") double QuerySlideToleranceCm = 0.0;
 };
 
 USTRUCT()

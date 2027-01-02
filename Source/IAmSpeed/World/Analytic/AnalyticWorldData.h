@@ -1353,7 +1353,8 @@ struct IAMSPEED_API FTensorBezierSurface
 	bool BuildBilinearApproximation(
 		double ToleranceCm,
 		TArray<FTensorBezierApproximationCell>& OutCells,
-		double* OutMaximumErrorCm = nullptr) const;
+		double* OutMaximumErrorCm = nullptr,
+		double SlideToleranceCm = 0.0) const;
 	bool IsValid(FString* OutReason = nullptr) const;
 };
 
@@ -1460,6 +1461,13 @@ struct IAMSPEED_API FTensorBezierPatch
 	bool bQueryCollisionEnabled = false;
 	bool bApproximationCertified = false;
 	bool bAuthorityEligible = false;
+	// Distance allowed between this patch and its cells. 0: the tolerance of the world.
+	double QueryToleranceCm = 0.0;
+	// A cell also compares each point of the surface with the same parameters on its two
+	// triangles. Where the surface only slides along them, the shape is the same. Above 0: this
+	// much slide is allowed, and QueryToleranceCm bounds the distance alone. 0: both count (default).
+	// The error of a cell is then a distance, no longer a bound at equal parameters.
+	double QuerySlideToleranceCm = 0.0;
 
 	bool BuildQueryApproximation(
 		double ToleranceCm = TensorBezierQueryApproximationToleranceCm);

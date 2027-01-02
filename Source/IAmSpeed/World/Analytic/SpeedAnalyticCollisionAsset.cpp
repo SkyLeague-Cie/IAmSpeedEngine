@@ -596,6 +596,8 @@ USpeedAnalyticCollisionAsset::BuildRuntimeData(
 		}
 		Patch.bQueryCollisionEnabled = Record.bQueryCollisionEnabled;
 		Patch.bAuthorityEligible = Record.bAuthorityEligible;
+		Patch.QueryToleranceCm = Record.QueryToleranceCm;
+		Patch.QuerySlideToleranceCm = Record.QuerySlideToleranceCm;
 	}
 	Runtime->PiecewiseTensorBezierPatches.Reserve(PiecewiseTensorBezierPatches.Num());
 	for (const FSpeedAnalyticPiecewiseTensorBezierPatchRecord& Record :

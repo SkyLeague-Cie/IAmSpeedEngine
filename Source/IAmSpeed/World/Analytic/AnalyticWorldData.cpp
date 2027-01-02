@@ -1622,6 +1622,62 @@ namespace
 		return FMath::Sqrt(MaximumSquaredError) + 0.25 * Twist.Length();
 	}
 
+	// Farthest control point of one side of a patch from the line through its two ends.
+	double BezierSideDistanceCm(const FVector3d* Points, const int32 Degree, const int32 Stride)
+	{
+		const FVector3d Chord = Points[Degree * Stride] - Points[0];
+		const double Squared = FMath::Max(Chord.SquaredLength(), 1.0e-30);
+		double Result = 0.0;
+		for (int32 Index = 1; Index < Degree; ++Index)
+		{
+			const FVector3d Offset = Points[Index * Stride] - Points[0];
+			Result = FMath::Max(Result,
+				(Offset - FVector3d::DotProduct(Offset, Chord) / Squared * Chord).SquaredLength());
+		}
+		return FMath::Sqrt(Result);
+	}
+
+	// Distance between the patch and its two corner triangles, without the slide of the
+	// parameters along them. The four sides stay as close as the inside, so neighbours still
+	// meet. The slide has its own limit: the smooth normal is read at the same parameters.
+	// The result is in the unit of the tolerance, for the choice of the next cut.
+	double TensorDistanceErrorBoundCm(const FTensorBezierSurface& Surface,
+		const double ToleranceCm, const double SlideToleranceCm)
+	{
+		const int32 VCount = Surface.DegreeV + 1;
+		const FVector3d* Points = Surface.ControlPoints.GetData();
+		const FVector3d& U0V0 = Points[0];
+		const FVector3d& U0V1 = Points[Surface.DegreeV];
+		const FVector3d& U1V0 = Points[Surface.DegreeU * VCount];
+		const FVector3d& U1V1 = Surface.ControlPoints.Last();
+		const FVector3d Normal = FVector3d::CrossProduct(U1V1 - U0V0, U1V0 - U0V1).GetSafeNormal();
+		double Away = 0.0;
+		double SquaredSlide = 0.0;
+		for (int32 UIndex = 0; UIndex <= Surface.DegreeU; ++UIndex)
+		{
+			const double U = static_cast<double>(UIndex) / Surface.DegreeU;
+			for (int32 VIndex = 0; VIndex <= Surface.DegreeV; ++VIndex)
+			{
+				const double V = static_cast<double>(VIndex) / Surface.DegreeV;
+				const FVector3d Difference = Points[UIndex * VCount + VIndex] - FMath::Lerp(
+					FMath::Lerp(U0V0, U0V1, V), FMath::Lerp(U1V0, U1V1, V), U);
+				Away = FMath::Max(Away, FMath::Abs(FVector3d::DotProduct(Difference, Normal)));
+				SquaredSlide = FMath::Max(SquaredSlide, Difference.SquaredLength());
+			}
+		}
+		const FVector3d Twist = (U0V0 - U0V1) - (U1V0 - U1V1);
+		const double Slide = FMath::Sqrt(SquaredSlide) + 0.25 * Twist.Length();
+		// Without a plane to measure from, keep the ordinary bound.
+		if (Normal.IsNearlyZero()) return Slide;
+		Away += 0.25 * FMath::Abs(FVector3d::DotProduct(Twist, Normal));
+		const double Sides = FMath::Max(
+			FMath::Max(BezierSideDistanceCm(Points, Surface.DegreeV, 1),
+				BezierSideDistanceCm(Points + Surface.DegreeU * VCount, Surface.DegreeV, 1)),
+			FMath::Max(BezierSideDistanceCm(Points, Surface.DegreeU, VCount),
+				BezierSideDistanceCm(Points + Surface.DegreeV, Surface.DegreeU, VCount)));
+		return FMath::Max(FMath::Max(Away, Sides), Slide * (ToleranceCm / SlideToleranceCm));
+	}
+
 	void SplitBezierControlPolygonHalf(
 		const TArrayView<const FVector3d> ControlPoints,
 		TArray<FVector3d, TInlineAllocator<16>>& Left,
@@ -1702,9 +1758,14 @@ namespace
 		const double MinimumV, const double MaximumV,
 		const double ToleranceCm, const int32 DepthU, const int32 DepthV,
 		TArray<FTensorBezierApproximationCell>& Cells,
-		double& MaximumAcceptedErrorCm)
+		double& MaximumAcceptedErrorCm, const double SlideToleranceCm)
 	{
-		const double ErrorCm = TensorBilinearErrorBoundCm(Surface);
+		const auto ErrorOf = [ToleranceCm, SlideToleranceCm](const FTensorBezierSurface& Part)
+		{
+			return SlideToleranceCm > 0.0 ? TensorDistanceErrorBoundCm(Part, ToleranceCm, SlideToleranceCm)
+				: TensorBilinearErrorBoundCm(Part);
+		};
+		const double ErrorCm = ErrorOf(Surface);
 		if (ErrorCm <= ToleranceCm)
 		{
 			FTensorBezierApproximationCell& Cell = Cells.AddDefaulted_GetRef();
@@ -1734,32 +1795,30 @@ namespace
 		if (bCanSplitU)
 		{
 			SplitTensorSurfaceU(Surface, Left, Right);
-			SplitUErrorCm = FMath::Max(TensorBilinearErrorBoundCm(Left),
-				TensorBilinearErrorBoundCm(Right));
+			SplitUErrorCm = FMath::Max(ErrorOf(Left), ErrorOf(Right));
 		}
 		if (bCanSplitV)
 		{
 			SplitTensorSurfaceV(Surface, Lower, Upper);
-			SplitVErrorCm = FMath::Max(TensorBilinearErrorBoundCm(Lower),
-				TensorBilinearErrorBoundCm(Upper));
+			SplitVErrorCm = FMath::Max(ErrorOf(Lower), ErrorOf(Upper));
 		}
 		if (bCanSplitU && (!bCanSplitV || SplitUErrorCm <= SplitVErrorCm))
 		{
 			const double MiddleU = 0.5 * (MinimumU + MaximumU);
 			return AppendCertifiedTensorCells(Left,
 				MinimumU, MiddleU, MinimumV, MaximumV, ToleranceCm,
-				DepthU + 1, DepthV, Cells, MaximumAcceptedErrorCm) &&
+				DepthU + 1, DepthV, Cells, MaximumAcceptedErrorCm, SlideToleranceCm) &&
 				AppendCertifiedTensorCells(Right,
 					MiddleU, MaximumU, MinimumV, MaximumV, ToleranceCm,
-					DepthU + 1, DepthV, Cells, MaximumAcceptedErrorCm);
+					DepthU + 1, DepthV, Cells, MaximumAcceptedErrorCm, SlideToleranceCm);
 		}
 		const double MiddleV = 0.5 * (MinimumV + MaximumV);
 		return AppendCertifiedTensorCells(Lower,
 			MinimumU, MaximumU, MinimumV, MiddleV, ToleranceCm,
-			DepthU, DepthV + 1, Cells, MaximumAcceptedErrorCm) &&
+			DepthU, DepthV + 1, Cells, MaximumAcceptedErrorCm, SlideToleranceCm) &&
 			AppendCertifiedTensorCells(Upper,
 				MinimumU, MaximumU, MiddleV, MaximumV, ToleranceCm,
-				DepthU, DepthV + 1, Cells, MaximumAcceptedErrorCm);
+				DepthU, DepthV + 1, Cells, MaximumAcceptedErrorCm, SlideToleranceCm);
 	}
 }
 
@@ -1855,20 +1914,21 @@ FVector3d FTensorBezierSurface::EvaluateNormal(
 bool FTensorBezierSurface::BuildBilinearApproximation(
 	const double ToleranceCm,
 	TArray<FTensorBezierApproximationCell>& OutCells,
-	double* OutMaximumErrorCm) const
+	double* OutMaximumErrorCm, const double SlideToleranceCm) const
 {
 	OutCells.Reset();
 	if (OutMaximumErrorCm)
 	{
 		*OutMaximumErrorCm = TNumericLimits<double>::Max();
 	}
-	if (!FMath::IsFinite(ToleranceCm) || ToleranceCm <= 0.0 || !IsValid())
+	if (!FMath::IsFinite(ToleranceCm) || ToleranceCm <= 0.0 ||
+		!FMath::IsFinite(SlideToleranceCm) || SlideToleranceCm < 0.0 || !IsValid())
 	{
 		return false;
 	}
 	double MaximumAcceptedErrorCm = 0.0;
 	if (!AppendCertifiedTensorCells(*this, 0.0, 1.0, 0.0, 1.0,
-		ToleranceCm, 0, 0, OutCells, MaximumAcceptedErrorCm))
+		ToleranceCm, 0, 0, OutCells, MaximumAcceptedErrorCm, SlideToleranceCm))
 	{
 		OutCells.Reset();
 		return false;
@@ -1923,8 +1983,8 @@ bool FTensorBezierPatch::BuildQueryApproximation(const double ToleranceCm)
 	ApproximationCellBvhNodes.Reset();
 	ApproximationCellBvhIndices.Reset();
 	ApproximationCellOrientedNodes.Reset();
-	if (!Surface.BuildBilinearApproximation(ToleranceCm, ApproximationCells,
-		&MaximumApproximationErrorCm))
+	if (!Surface.BuildBilinearApproximation(QueryToleranceCm > 0.0 ? QueryToleranceCm : ToleranceCm,
+		ApproximationCells, &MaximumApproximationErrorCm, QuerySlideToleranceCm))
 	{
 		Bounds = FBox3d(EForceInit::ForceInit);
 		bApproximationCertified = false;
@@ -1991,6 +2051,9 @@ bool FTensorBezierPatch::BuildQueryApproximation(const double ToleranceCm)
 		return NodeIndex;
 	};
 	if (!ApproximationCells.IsEmpty()) BuildNode(0, ApproximationCells.Num());
+	// They grew one by one and never change again: give back the spare room.
+	ApproximationCells.Shrink();
+	ApproximationCellBvhNodes.Shrink();
 	if (IsTensorSphereReachRequested()) BuildOrientedNodes();
 	bApproximationCertified = true;
 	return Bounds.IsValid != 0;
@@ -22548,6 +22611,16 @@ uint64 FAnalyticWorldData::StableHash() const
 		HashValue(Hash, Patch.bQueryCollisionEnabled);
 		HashValue(Hash, Patch.bApproximationCertified);
 		HashValue(Hash, Patch.bAuthorityEligible);
+		if (Patch.QueryToleranceCm != 0.0)
+		{
+			HashValue(Hash, StableStringId(TEXT("QueryTolerance")));
+			HashValue(Hash, Patch.QueryToleranceCm);
+		}
+		if (Patch.QuerySlideToleranceCm != 0.0)
+		{
+			HashValue(Hash, StableStringId(TEXT("QuerySlideTolerance")));
+			HashValue(Hash, Patch.QuerySlideToleranceCm);
+		}
 	}
 	const int32 PiecewiseTensorPatchCount = PiecewiseTensorBezierPatches.Num();
 	HashValue(Hash, PiecewiseTensorPatchCount);
