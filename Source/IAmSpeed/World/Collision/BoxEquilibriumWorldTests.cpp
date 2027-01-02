@@ -264,6 +264,12 @@ bool FIAmSpeedDestroyedBodyStepTest::RunTest(const FString&)
         if (!TestNotNull(TEXT("destroyed body switch exists"), Skip)) return false;
         const int32 OldSkip = Skip->GetInt();
         ON_SCOPE_EXIT { Skip->Set(OldSkip, ECVF_SetByCode); };
+        // The former selection is measured with the former iteration limit: the other rule stops the box at the floor too.
+        IConsoleVariable* StopSetting = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.Collision.StopAtIterationLimit"));
+        if (!TestNotNull(TEXT("iteration limit switch exists"), StopSetting)) return false;
+        const int32 OldStop = StopSetting->GetInt();
+        StopSetting->Set(0, ECVF_SetByCode);
+        ON_SCOPE_EXIT { StopSetting->Set(OldStop, ECVF_SetByCode); };
         TestEqual(TEXT("destroyed bodies are skipped by default"), OldSkip, 1);
         AddExpectedError(TEXT("SpeedSolverIteration"), EAutomationExpectedErrorFlags::Contains, 0);
         for (const bool bSphere : { false, true })
