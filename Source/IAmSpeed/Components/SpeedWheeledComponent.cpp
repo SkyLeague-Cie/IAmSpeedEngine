@@ -3986,6 +3986,11 @@ void USpeedWheeledComponent::RenewPushOffSpheres()
 	const FVector OthersTurn = GetPhysAngularAcceleration() - PushOffSpheres->SpinAcceleration;
 	SetPhysAcceleration(Others);
 	SetPhysAngularAcceleration(OthersTurn);
+	// One that no longer pushes at this velocity leaves nothing for a later impact of this step to take back.
+	for (const auto& Wheel : WheelSubBodies)
+	{
+		if (Wheel) Wheel->KeepPushOnSphere(FVector::ZeroVector, FVector::ZeroVector);
+	}
 	for (const auto& Wheel : WheelSubBodies)
 	{
 		if (!Wheel || !Wheel->RenewPushOnSphere()) continue;

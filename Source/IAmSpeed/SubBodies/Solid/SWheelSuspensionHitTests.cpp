@@ -595,6 +595,21 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
     Movement->ForgetPushOffSpheres();
     TestTrue(TEXT("A push that the car has already taken back is not taken back again"), SendBack(-1.0, 3.0, 0.0)
         && Recount.Velocity.IsZero() && Recount.Spin.IsZero());
+    // The speed of the car changes inside the step, and the wheels push again: this one, near the sphere, no longer does. An impact later
+    // in the step must not take back the push that it gave at the former speed.
+    Show(-1.0, Travel);
+    Movement->SetPhysAcceleration(FVector::ZeroVector);
+    Movement->PushOffSpheres.Emplace();
+    Movement->PushOffNearbySpheres(Delta);
+    TestTrue(TEXT("At its first speed, the wheel near the sphere pushes"), Movement->PushOffSpheres->Near.Z > 0.0
+        && SendBack(-1.0, 3.0, 0.0) && Recount.Velocity.Z > 0.0);
+    Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, 10.0 * Travel / Delta));
+    Movement->RenewPushOffSpheres();
+    TestTrue(TEXT("Once the car leaves fast, it does not"), Movement->PushOffSpheres->Near.IsZero() && Movement->GetPhysAcceleration().IsNearlyZero(1.e-3));
+    Movement->SetPhysCOMVelocity(FVector(0.0, 0.0, -Travel / Delta));
+    TestTrue(TEXT("And an impact takes nothing back"), SendBack(-1.0, 3.0, 0.0) && Recount.Velocity.IsZero() && Recount.Spin.IsZero());
+    Movement->PushOffSpheres.Reset();
+    Movement->SetPhysAcceleration(FVector::ZeroVector);
     // A whole step is the same when it is played again from what a rewind gives back: the velocities, the contact of the wheel with its
     // count, and the length of its spring. In between, another step of the same number stops right after its impact.
     {
