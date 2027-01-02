@@ -10,6 +10,18 @@ public:
 	std::map<IGameInputDevice*, std::vector<ComPtr<FakeReading>>> History;
 	std::map<IGameInputDevice*, bool> ReadDisconnected;
 	std::map<IGameInputDevice*, unsigned> DeviceCalls;
+	struct Subscriber { IGameInputDevice* Device; void* Context; GameInputReadingCallback Function; };
+	std::map<GameInputCallbackToken, Subscriber> Subscribers;
+	GameInputCallbackToken NextToken = 100;
+	// The OS keeps a few seconds of history: after that silence, the previous
+	// reading is gone when the next one arrives.
+	void SampleAfterSilence(FakeDevice* D, std::uint64_t Stamp, bool Held, float Stick = 0)
+	{ History[D].clear(); Sample(D, Stamp, Held, Stick); }
+	HRESULT STDMETHODCALLTYPE RegisterReadingCallback(IGameInputDevice* D, GameInputKind, void* Data,
+		GameInputReadingCallback Function, GameInputCallbackToken* Token) override
+	{ *Token = ++NextToken; Subscribers[*Token] = {D, Data, Function}; return S_OK; }
+	bool STDMETHODCALLTYPE UnregisterCallback(GameInputCallbackToken Token) override
+	{ return Subscribers.erase(Token) ? true : FakeApi::UnregisterCallback(Token); }
 	void Sample(FakeDevice* D, std::uint64_t Stamp, bool Held, float Stick = 0)
 	{
 		ComPtr<FakeReading> R; R.Attach(new FakeReading); R->Stamp = Stamp; R->ObservedDevice = D;
@@ -17,6 +29,9 @@ public:
 		{ if (Held) { GameInputKeyState K{}; K.virtualKey = 'W'; K.scanCode=0x11; R->Keys.push_back(K); } }
 		else { R->Pad.buttons = Held ? GameInputGamepadA : GameInputGamepadNone; R->Pad.leftThumbstickX = Stick; R->Pad.rightTrigger = Held ? 1.f : 0.f; }
 		History[D].push_back(R);
+		const auto Listening = Subscribers;
+		for (const auto& Item : Listening)
+			if (Item.second.Device == D) Item.second.Function(Item.first, Item.second.Context, R.Get());
 	}
 	HRESULT STDMETHODCALLTYPE GetCurrentReading(GameInputKind, IGameInputDevice* D, IGameInputReading** Out) override
 	{
@@ -46,8 +61,67 @@ static std::unique_ptr<FGameInputSelectedSource> Source(HistoryApi* Api)
 		[](const FDeviceState& S,FActionValues& V) { V[Brake]=S.VirtualKeys['W']?255:0; V[3]=S.VirtualKeys['W']?1:0; return true; },
 		[](const FDeviceState& S,FActionValues& V) { V[Throttle]=(S.GamepadButtons&GameInputGamepadA)?255:0; V[3]=(S.GamepadButtons&GameInputGamepadA)?1:0; return true; },Config());
 }
+// A device left alone longer than the OS history: its next press must reach the
+// journal, and no idle device may take the hand. Both compositions of the host:
+// one keyboard, and the typed desktop.
+static void FirstPressAfterSilence(bool Desktop)
+{
+	using namespace Speed::Input::Windows; using namespace Speed::Input::V2;
+	ComPtr<HistoryApi> Api; Api.Attach(new HistoryApi);
+	auto Pad = MakeDevice(1); auto Keyboard = MakeDevice(2, GameInputKindKeyboard);
+	Api->Initial = {{Pad,1,true},{Keyboard,1,true}};
+	Api->Sample(Pad.Get(),100,false); Api->Sample(Keyboard.Get(),100,false);
+	auto Policy = Config(); Policy.StartupPreferredKind = EDeviceKind::Gamepad;
+	Policy.GamepadPriority = true; Policy.RetainSameKindOwner = true;
+	const std::uint64_t Session = Desktop ? 993 : 992;
+	auto Journal = std::make_shared<FRawAcquisitionJournal>(Session);
+	FGameInputRawAcquisition Owner(FGameInputSelectedSource::CreateRaw(Api.Get(),Session,Policy,true),Journal,Desktop);
+	const auto KeyKind = Desktop ? ERawDeviceKind::Desktop : ERawDeviceKind::Keyboard;
+	const auto Last = [&] { const auto B = Journal->ReadControlBaseline(); Check(bool(B),"a current state exists"); return B->State; };
+	const auto Held = [](const FAcquiredRawState& R, ERawControlKind Kind, std::uint16_t Code)
+	{
+		for (std::size_t I = 0; I < R.State.Count; ++I)
+			if (R.State.Values[I].Control.Kind == Kind && R.State.Values[I].Control.Code == Code) return R.State.Values[I].Value != 0;
+		return false;
+	};
+	const auto W = [&](const FAcquiredRawState& R) { return Held(R,ERawControlKind::KeyboardUsage,0x1a); };
+	const auto South = [&](const FAcquiredRawState& R) { return Held(R,ERawControlKind::PadButton,std::uint16_t(EPadButton::South)); };
+	Check(Owner.Pump()==ERawPumpResult::Installed && Last().Kind==ERawDeviceKind::Gamepad && !Last().SelectedByPress,
+		"the idle pad starts as the owner, without a press receipt");
+	Api->Sample(Keyboard.Get(),101,true); Owner.Pump(); auto R = Last();
+	Check(R.Kind==KeyKind && R.FreshBaseline && W(R) && R.SelectedByPress, "the key that takes over arrives held, with its press receipt");
+	Api->Sample(Keyboard.Get(),102,false); Owner.Pump(); R = Last();
+	Check(R.Kind==KeyKind && !R.FreshBaseline && !W(R) && !R.SelectedByPress, "its release is an ordinary change");
+	const auto Generation = R.Generation.Value;
+
+	Api->SampleAfterSilence(Keyboard.Get(),5000000,true);
+	Check(Owner.Pump()==ERawPumpResult::Installed, "the first key after a long silence is installed");
+	R = Last();
+	Check(R.Kind==KeyKind && W(R) && !R.FreshBaseline && R.Generation.Value==Generation,
+		"it is an ordinary press of the same owner, not a resynchronization");
+	Api->Sample(Keyboard.Get(),5000100,false); Owner.Pump();
+
+	Api->SampleAfterSilence(Pad.Get(),9000000,true); Owner.Pump(); R = Last();
+	Check(R.Kind==ERawDeviceKind::Gamepad && R.FreshBaseline && South(R) && R.SelectedByPress,
+		"the first press of a pad left alone takes over from the keyboard, with its receipt");
+	Api->Sample(Pad.Get(),9000100,false); Owner.Pump(); const auto PadGeneration = Last().Generation.Value;
+	Api->SampleAfterSilence(Pad.Get(),14000000,true); Owner.Pump(); R = Last();
+	Check(R.Kind==ERawDeviceKind::Gamepad && South(R) && !R.FreshBaseline && R.Generation.Value==PadGeneration,
+		"a silent pad keeps the hand and its first press is an ordinary one");
+	Api->Sample(Pad.Get(),14000100,false); Owner.Pump();
+
+	Api->SampleAfterSilence(Keyboard.Get(),19000000,true); Owner.Pump(); R = Last();
+	Check(R.Kind==KeyKind && R.FreshBaseline && W(R) && R.SelectedByPress, "the keyboard takes over again at its first key");
+	Api->Sample(Keyboard.Get(),19000100,false); Owner.Pump();
+	Api->Sample(Pad.Get(),19000200,false,.9f); Owner.Pump(); R = Last();
+	Check(R.Kind==ERawDeviceKind::Gamepad && R.FreshBaseline && R.SelectedByActivity && !R.SelectedByPress,
+		"a stick takes over without a press receipt");
+	Check(Owner.Close() && Api->Subscribers.empty(), "closing leaves no reading callback");
+}
 int main()
 {
+	FirstPressAfterSilence(false);
+	FirstPressAfterSilence(true);
     // Full native composition: SDK history -> activity -> selected raw source
     // -> independent journal -> physical producer/mapper. No direct policy or
     // raw-state publication stands in for the device path in this regression.

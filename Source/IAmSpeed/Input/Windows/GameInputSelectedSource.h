@@ -31,6 +31,7 @@ public:
         std::uint16_t VendorId = 0; // Display metadata from the same selected lease.
         bool DesktopSelected = false;
         bool SelectedByActivity = false; // Exact current decision, never held baseline alone.
+        bool SelectedByPress = false; // The same decision, when its activity includes a new button press.
 	};
 	struct FSelectedRawDeviceDiagnostic
 	{
@@ -179,7 +180,8 @@ public:
             if(!ResetCursorsLocked())return false;
             Active.reset();LastSuccessfulRawReadTick=0;ActiveVendorId=0;Availability.SelectedTicketPresent=false;
             FSelectedRawBatch Batch;Batch.DesktopSelected=true;Batch.AcquisitionTick=AcquisitionTick;
-            Batch.SelectedByActivity=Activity&&Activity->SelectedByActivity();Batch.Status=EPollStatus::Updated;
+            Batch.SelectedByActivity=Activity&&Activity->SelectedByActivity();
+            Batch.SelectedByPress=Activity&&Activity->SelectedByPress();Batch.Status=EPollStatus::Updated;
             const bool Accepted=Sink(Batch);Status=Accepted?EPollStatus::Updated:EPollStatus::Failed;
             if(!Accepted)LastRawPollReject=ERawPollReject::Sink;
             return Accepted;
@@ -188,6 +190,7 @@ public:
         Availability.SelectedTicketPresent = bool(Lease);
 		FSelectedRawBatch Batch; Batch.AcquisitionTick = AcquisitionTick;
         Batch.SelectedByActivity = Activity && Activity->SelectedByActivity();
+        Batch.SelectedByPress = Activity && Activity->SelectedByPress();
 		if (!Lease) { if (!ResetCursorsLocked()) return false; Active.reset(); LastSuccessfulRawReadTick = 0; ActiveVendorId = 0; }
 		else
 		{
@@ -516,7 +519,10 @@ private:
 						if (*Kind == EDeviceKind::Keyboard) Sample.Buttons = Raw.VirtualKeys;
 						else for (std::size_t B = 0; B < 32; ++B) Sample.Buttons[B] = (Raw.GamepadButtons & (std::uint32_t(1) << B)) != 0;
 						return Activity->Observe(D.Id,D.Revision,DesktopEnabled?Frame:Raw.TimestampMicroseconds,Sample);
-					}, [](const FActionValues&) { return true; }, nullptr, nullptr, &Availability);
+					}, [](const FActionValues&) { return true; }, nullptr, nullptr, &Availability, false,
+					// After a long silence, the first press must not erase the known
+					// state: it would be lost, and another idle device could take over.
+					true);
 				if (Result.Status == EReadBatchStatus::Resynchronize || Result.Status == EReadBatchStatus::Error)
 				{
 					Activity->ResetDevice(D.Id); Reading.Cursor.Reset();

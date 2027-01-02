@@ -125,7 +125,7 @@ public:
 		GameInput::v3::GameInputKind Kind, const FGameInputMapper& Mapper,
 		const std::function<bool(const FActionValues&)>& Commit, FReadObservations* Observations = nullptr,
 		FTooOldReadDiagnostic* TooOld = nullptr, V2::FNativeInputAvailability* Availability = nullptr,
-        bool SelectedRead = false)
+        bool SelectedRead = false, bool ContinueFromCurrent = false)
 	{
 		using namespace GameInput::v3;
 		if (Observations) *Observations = {};
@@ -137,13 +137,15 @@ public:
 		for (std::size_t I = 0; I <= MaxReadings; ++I)
 		{
 			Microsoft::WRL::ComPtr<IGameInputReading> Next;
-			const auto Status = Cursor
+			auto Status = Cursor
 				? Api.GetNextReading(Cursor.Get(), Kind, Device, Next.GetAddressOf())
 				: Api.GetCurrentReading(Kind, Device, Next.GetAddressOf());
             if (!Cursor) ObserveCurrentReadingDiagnostic(Availability, Status, Kind, SelectedRead);
 			// A quiet device may leave Cursor outside GameInput's bounded history.
 			// If the current singleton is still that exact reading, no input was
-			// lost. A different current reading remains an explicit resync.
+			// lost. A different current reading remains an explicit resync, unless
+			// the caller only watches for activity (ContinueFromCurrent): there the
+			// current reading is the next real one, compared with the known state.
 			if (Status == GAMEINPUT_E_REFERENCE_READING_TOO_OLD && Cursor)
 			{
 				Microsoft::WRL::ComPtr<IGameInputReading> Current;
@@ -151,6 +153,8 @@ public:
                 ObserveCurrentReadingDiagnostic(Availability, CurrentStatus, Kind, SelectedRead);
 				if (SUCCEEDED(CurrentStatus) && Current && Current.Get() == Cursor.Get())
 					return {Changed ? EReadBatchStatus::Updated : EReadBatchStatus::NoChange, S_OK};
+				if (ContinueFromCurrent && SUCCEEDED(CurrentStatus) && Current)
+				{ Next = Current; Status = CurrentStatus; }
 				if (TooOld)
 				{
 					TooOld->Observed = true; TooOld->CurrentResult = CurrentStatus;

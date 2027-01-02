@@ -33,6 +33,10 @@ struct FAcquiredRawState
     // Exact acquisition observation receipt, consumed only by a composing
     // backend's arbiter. Never a physical edge or a fresh-resume acknowledgement.
     bool SelectedByActivity=false;
+    // First reading of a batch whose device was chosen because a button was just
+    // pressed. On a fresh baseline, tells that press from a button already held.
+    // For control consumers only; never a physical edge.
+    bool SelectedByPress=false;
     std::shared_ptr<const FDesktopPublication> DesktopPublication;
 };
 

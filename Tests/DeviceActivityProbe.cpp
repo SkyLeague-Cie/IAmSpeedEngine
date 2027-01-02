@@ -266,5 +266,23 @@ int main()
 		const auto Replay=P.Decide(1);
 		Check(Stamp<100 ? !Replay : Replay && Replay->Id==Id(2),"removed-current boundary choice replay unchanged");
 	}
+	{
+		// The press receipt names a new button press only: not an axis, a button
+		// already held, a relayed claim or a decision without activity.
+		FDeviceActivityPolicy P(Config()); P.Sync(Devices());
+		P.Observe(Id(1),1,1,{}); P.Observe(Id(2),1,1,{}); P.Decide(0);
+		Check(!P.SelectedByPress(), "no activity gives no press receipt");
+		P.Observe(Id(2),1,2,Button(true));
+		Check(P.Decide(1)->Id==Id(2) && P.SelectedByActivity() && P.SelectedByPress(), "a new button press gives both receipts");
+		P.Observe(Id(2),1,3,Button(true));
+		Check(P.Decide(2)->Id==Id(2) && !P.SelectedByPress(), "a held button gives no second receipt");
+		FActivityState Held=Button(true); P.ResetDevice(Id(1)); P.Observe(Id(1),1,4,Held); P.Decide(3);
+		Held.Axes[2]=.9f; P.Observe(Id(1),1,5,Held);
+		Check(P.Decide(4)->Id==Id(1) && P.SelectedByActivity() && !P.SelectedByPress(), "a stick beside a held button is not a press");
+		P.Observe(Id(2),1,6,{},true);
+		Check(P.Decide(5)->Id==Id(2) && P.SelectedByActivity() && !P.SelectedByPress(), "a relayed claim is not a press");
+		P.Observe(Id(1),1,7,{}); P.Observe(Id(1),1,8,Button(true)); P.ResetDevice(Id(1)); P.Decide(6);
+		Check(!P.SelectedByPress(), "a reset device keeps no press receipt");
+	}
 	std::cout << "PASS DeviceActivityProbe checks=" << Checks << '\n';
 }

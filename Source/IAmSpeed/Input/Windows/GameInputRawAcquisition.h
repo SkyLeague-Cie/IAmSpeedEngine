@@ -66,7 +66,7 @@ public:
 		const auto Ticket = Journal->BeginAcquisition();
 		if (Journal->NeedsFreshResume() && !Source->RequestFreshRawReading())
 			return Neutralize(Ticket, ENeutralizeCause::FreshResumeReadRejected, ESinkReject::None);
-        bool HadData=false,DesktopChosen=false,DesktopClaim=false;
+        bool HadData=false,DesktopChosen=false,DesktopClaim=false,DesktopPress=false;
         FGameInputDesktopSource::FPreparation DesktopPrepared;
         if(Desktop)
         {
@@ -81,7 +81,7 @@ public:
 		const bool Accepted = Source->PollRaw(++Tick, [&](const FGameInputSelectedSource::FSelectedRawBatch& Batch) noexcept
         {
             if(Batch.DesktopSelected)
-            {DesktopChosen=true;DesktopClaim=Batch.SelectedByActivity;return true;}
+            {DesktopChosen=true;DesktopClaim=Batch.SelectedByActivity;DesktopPress=Batch.SelectedByPress;return true;}
             if (!Batch.Ticket)
             {
 				// Automatic selection can have no owner until activity or an
@@ -123,6 +123,7 @@ public:
                 // One receipt per selected batch, after its actual ordered
                 // readings. Do not duplicate activity when replaying history.
                 R.SelectedByActivity = Batch.SelectedByActivity && I + 1 == Prepared.Count;
+                R.SelectedByPress = Batch.SelectedByPress && I == 0;
 				if (!Canonicalize(Batch.Readings.States[I], R.Kind, R.State))
 				{ SinkReject = ESinkReject::Canonicalization; return false; }
 			}
@@ -177,7 +178,7 @@ public:
                 if(Sequence==UINT64_MAX||(Fresh&&Generation==UINT64_MAX))return ERawPumpResult::Rejected;
                 auto State=V2::MakeDesktopAcquiredState(Publication,Sequence+1,{Generation+(Fresh?1:0)},Fresh);
                 if(!State)return Neutralize(Ticket,ENeutralizeCause::PollRawRejected,ESinkReject::Canonicalization);
-                State->SelectedByActivity=DesktopClaim;
+                State->SelectedByActivity=DesktopClaim;State->SelectedByPress=DesktopPress;
                 V2::FRawAcquisitionBatch Batch;Batch.Count=1;Batch.Readings[0]=*State;
                 if(!Desktop->Commit(*DesktopPrepared.Prepared,[&]() noexcept{return Journal->Publish(Ticket,Batch);}))
                     return Neutralize(Ticket,ENeutralizeCause::PollRawRejected,ESinkReject::JournalPublish);
@@ -257,7 +258,7 @@ private:
 		R.DeviceId = FDeviceDiscovery::Capacity + 1; // Reserved neutral source, never a real registry index.
         R.PadFamily=V2::ERawPadFamily::Unknown; // No real selected device owns this neutral source.
         R.HasSelectedDevice=false;
-        R.SelectedByActivity=false;
+        R.SelectedByActivity=R.SelectedByPress=false;
 		R.Generation = {Generation + 1}; R.Sequence = Sequence + 1; R.FreshBaseline = true;
 		if (!R.State.Count)
 		{

@@ -75,7 +75,7 @@ public:
 	void ResetDevice(const FDeviceId& Id)
 	{
 		const auto It = Trackers.find(Id);
-		if (It != Trackers.end()) { auto& T = It->second; T.HasBaseline = false; T.Pending.reset(); T.Timestamp.reset(); }
+		if (It != Trackers.end()) { auto& T = It->second; T.HasBaseline = false; T.Pending.reset(); T.PendingPress = false; T.Timestamp.reset(); }
 	}
 	void SetPaused(bool Value)
 	{
@@ -96,10 +96,11 @@ public:
 		if (T.Timestamp && Timestamp < *T.Timestamp) { ResetDevice(Id); return false; }
         // A composed backend may relay its exact selected-device activity
         // receipt in THIS observation. Baseline/readability alone never sets it.
-		bool Activity = SelectedByUpstreamActivity;
+		bool Press = false;
 		if (T.HasBaseline)
 			for (std::size_t I = 0; I < State.Buttons.size(); ++I)
-				Activity = Activity || (State.Buttons[I] && !T.Previous.Buttons[I]); // Releases never reclaim ownership.
+				Press = Press || (State.Buttons[I] && !T.Previous.Buttons[I]); // Releases never reclaim ownership.
+		bool Activity = SelectedByUpstreamActivity || Press;
 		for (std::size_t I = 0; I < 4; ++I)
 		{
 			const float X = I < 2 ? State.Axes[I] : State.Axes[2 + (I - 2) * 2];
@@ -117,7 +118,7 @@ public:
 			}
 		}
 		T.Previous = State; T.HasBaseline = true; T.Timestamp = Timestamp;
-		if (Activity) T.Pending = Timestamp;
+		if (Activity) { T.Pending = Timestamp; T.PendingPress = T.PendingPress || Press; }
 		return true;
 	}
 	// nullopt means neutral; all pending activity is consumed even when residence
@@ -200,6 +201,7 @@ public:
         }
         LastChoiceByActivity = !Paused && Winner && Trackers.at(*Winner).Pending
             && (!LastClaimTimestamp || *Trackers.at(*Winner).Pending >= *LastClaimTimestamp);
+        LastChoiceByPress = LastChoiceByActivity && Trackers.at(*Winner).PendingPress;
 		if (Winner && Trackers.at(*Winner).Pending
 			&& (!LastClaimTimestamp || *Trackers.at(*Winner).Pending >= *LastClaimTimestamp))
 			Trackers.at(*Winner).HasClaimedOwnership = true;
@@ -208,7 +210,7 @@ public:
 		if (Winner && Trackers.at(*Winner).Pending
 			&& (!LastClaimTimestamp || *Trackers.at(*Winner).Pending > *LastClaimTimestamp)) LastClaimTimestamp = Trackers.at(*Winner).Pending;
 		if (Winner) Remembered = Winner;
-		for (auto& Item : Trackers) Item.second.Pending.reset();
+		for (auto& Item : Trackers) { Item.second.Pending.reset(); Item.second.PendingPress = false; }
 		LastChoice.reset();
 		if (Winner) LastChoice = FActivityChoice{*Winner, Trackers.at(*Winner).Kind};
 		LastFrame = Frame; return LastChoice;
@@ -216,6 +218,9 @@ public:
     // Receipt for the exact latest Decide. No held baseline, suppressed losing
     // device, or old lifetime claim can turn into a new claim through this API.
     bool SelectedByActivity() const { return LastChoiceByActivity; }
+    // Same receipt, true only when that activity includes a button that was
+    // released in the previous observation. An axis or a relayed claim is not a press.
+    bool SelectedByPress() const { return LastChoiceByPress; }
     std::pair<std::size_t, std::size_t> ReadableDeviceCounts() const
     {
         std::pair<std::size_t, std::size_t> Counts{};
@@ -233,7 +238,7 @@ private:
 		FActivityState Previous{};
 		std::array<FAnalog, 4> Analog{};
 		std::optional<std::uint64_t> Timestamp, Pending;
-		bool HasBaseline = false;
+		bool HasBaseline = false, PendingPress = false;
 		// A selected real command in this lifecycle revision. Pause/rearm keeps
 		// the claim; Sync starts a new tracker when the revision changes.
 		bool HasClaimedOwnership = false;
@@ -244,6 +249,6 @@ private:
 	std::optional<FFrameNumber> LastFrame, LastSwitch;
 	std::optional<std::uint64_t> LastClaimTimestamp;
 	std::optional<FActivityChoice> LastChoice;
-	bool Failed = false, Paused = false, LastChoiceByActivity = false;
+	bool Failed = false, Paused = false, LastChoiceByActivity = false, LastChoiceByPress = false;
 };
 }
