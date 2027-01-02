@@ -384,6 +384,14 @@ static TAutoConsoleVariable<int32> CVarIAmSpeedBoxRestTogetherAfterContacts(
 	TEXT("with every corner near the same face, so that a box coming to rest cannot use the whole iteration budget. 0: never."),
 	ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarIAmSpeedStopAtIterationLimit(
+	TEXT("p.IAmSpeed.Collision.StopAtIterationLimit"),
+	0,
+	TEXT("When a step has used all its iterations. 0: every body moves to the end of the step without looking for contacts, ")
+	TEXT("and can pass through what it meets. 1: the search goes on for a few more iterations. Each body answers one contact as before, ")
+	TEXT("then stands still from the next one to the end of the step and keeps its speed. Steps with prescribed movers keep 0."),
+	ECVF_Default);
+
 #if !UE_BUILD_SHIPPING
 static TAutoConsoleVariable<int32> CVarIAmSpeedSolverEventTraceFrame(
 	TEXT("p.IAmSpeed.Collision.SolverEventTraceFrame"),
@@ -3002,7 +3010,15 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 	LastStepDiagnostics.Frame = Frame;
 	LastStepDiagnostics.PhysicalDeltaTimeMilliseconds =
 		static_cast<double>(Dt) * 1000.0;
+#if WITH_DEV_AUTOMATION_TESTS
+	const int32 MaxIter = IterationLimitForTesting >= 0 ? IterationLimitForTesting : 24;
+#else
 	constexpr int32 MaxIter = 24;
+#endif
+	// A body takes two of these at most: one for its last free contact and one to stop. Contacts with a wheel and parts of the step
+	// that end without a contact take some too. So this is enough for about seven bodies that meet in the same step. Beyond that,
+	// every body that still moves stops at once, without answering the contacts that are left, and the step writes an error line.
+	constexpr int32 IterationsToStop = 16;
 	LastStepDiagnostics.MaximumIterationCount = MaxIter;
 #if WITH_DEV_AUTOMATION_TESTS
     Speed::Testing::ObserveCcdPose(this,Frame,Speed::Testing::ECcdPoseAuditStage::FrameBegin,0.f,0.f);
@@ -3293,6 +3309,19 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
         }
     }
 #endif
+    // After the iteration limit a body answers one contact as before it, and stands still from the next one to the end of the step.
+    // All of these are empty in every step that stays within the limit.
+    TArray<TPair<ISpeedComponent*, ISpeedComponent::FMotionAside>, TInlineAllocator<8>> StoppedBodies;
+    TArray<const ISpeedComponent*, TInlineAllocator<8>> AnsweredBodies;
+    // Contacts with a wheel answered after the limit without counting: once for each pair.
+    TArray<uint64, TInlineAllocator<8>> PassedWheelPairs;
+    // For the contacts of one instant: the bodies that meet, and those that stop after all the answers.
+    TArray<TPair<ISpeedComponent*, ISpeedComponent*>, TInlineAllocator<8>> CountedMeetings;
+    TArray<ISpeedComponent*, TInlineAllocator<8>> StoppingBodies;
+    const auto HasStopped = [&StoppedBodies](const ISpeedComponent* Comp)
+    {
+        return StoppedBodies.ContainsByPredicate([Comp](const auto& Stopped) { return Stopped.Key == Comp; });
+    };
     float TimePassed = 0.f;
     float LastSubDelta = Dt;
 	const float CompletionTolerance = FMath::Max(1.0e-8f, Dt * 1.0e-6f);
@@ -3309,7 +3338,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
         for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
         {
             PhysicalStep.BeginOrdinaryIntegrationOwner(Comp,IntegrationIndex);
-            if (Comp)
+            if (Comp && !HasStopped(Comp))
             {
                 IAMSPEED_ACTOR_SCOPE(SimulationWorld, *Comp, Integrate);
 #if !UE_BUILD_SHIPPING
@@ -3403,6 +3432,52 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
         for (USpeedMovementComponent* Sphere : SpheresOnArcs) Sphere->TurnSphereStepArcs();
         bFirstPart = false;
     };
+    bool bStopAtContacts = false;
+    const auto MayStopAtContacts = [&]()
+    {
+        if (CVarIAmSpeedStopAtIterationLimit.GetValueOnAnyThread() == 0 || bPreparedIntervalRouteRequested ||
+            PhysicalStep.NativeConsumer || TerminalRsCapture) return false;
+        // A prescribed mover would go through a body that stands still.
+        for (const ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters())
+            if (Comp && Comp->IsPrescribedMotion()) return false;
+        return true;
+    };
+    const auto Stop = [&](ISpeedComponent* Comp)
+    {
+        if (!Comp || Comp->IsFrozen() || HasStopped(Comp)) return;
+        if (Comp == AngularOwner)
+        {
+            RestoreAngularAcceleration();
+            AngularOwner = nullptr;
+        }
+        // The second part of the step will not come for this body: it keeps the plain velocity of the step.
+        if (USpeedWheeledComponent* Car = Comp->AsWheeledPhysicsComponent(); Car && CarsOnArcs.Contains(Car))
+        {
+            Car->PutStepArcsAside(bFirstPart, TimePassed, Dt);
+            Car->EndStepArcs();
+            CarsOnArcs.Remove(Car);
+        }
+        if (USpeedMovementComponent* Sphere = Comp->AsMovementComponent(); Sphere && SpheresOnArcs.Contains(Sphere))
+        {
+            Sphere->LeaveSphereStepArcs(bFirstPart, TimePassed, Dt);
+            SpheresOnArcs.Remove(Sphere);
+        }
+        StoppedBodies.Emplace(Comp, Comp->PutMotionAside());
+        // Those that have already met this body would now enter it.
+        for (ISpeedComponent* Near : SimulationWorld.GetOrderedAdapters())
+            if (Near)
+                for (USSubBody* Body : Near->GetSubBodies())
+                    if (Body) Body->FindMetBodiesAgain(Near == Comp ? nullptr : Comp);
+    };
+    // A body that stands still answers with its real velocity when another one meets it.
+    const auto Resume = [&](const ISpeedComponent* Comp)
+    {
+        const int32 Index = StoppedBodies.IndexOfByPredicate([Comp](const auto& Stopped) { return Stopped.Key == Comp; });
+        if (Index == INDEX_NONE) return;
+        const auto Stopped = StoppedBodies[Index];
+        StoppedBodies.RemoveAt(Index);
+        Stopped.Key->GiveMotionBack(Stopped.Value);
+    };
 	while (TimePassed < Dt)
     {
         if (bFirstPart && FirstPart - TimePassed <= CompletionTolerance) TurnArcs();
@@ -3429,18 +3504,33 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		}
 		if (Iter >= MaxIter)
 		{
+			if (!LastStepDiagnostics.bIterationLimitReached && MayStopAtContacts())
+			{
+				bStopAtContacts = true;
+			}
 			LastStepDiagnostics.bIterationLimitReached = true;
-			UnsweptSeconds = Dt - TimePassed;
-			LastStepDiagnostics.UnsweptMilliseconds = double(UnsweptSeconds) * 1000.0;
-            InstallAngularAcceleration(Remaining);
-			IntegrateAll(Remaining);
-            if (bFirstPart)
-            {
-                TurnArcs();
-                InstallAngularAcceleration(Dt - TimePassed);
-                IntegrateAll(Dt - TimePassed);
-            }
-			break;
+			if (bStopAtContacts && Iter >= MaxIter + IterationsToStop)
+			{
+				LastStepDiagnostics.bFinalIterationLimitReached = true;
+				for (ISpeedComponent* Comp : SimulationWorld.GetOrderedAdapters()) Stop(Comp);
+			}
+			if (!bStopAtContacts || LastStepDiagnostics.bFinalIterationLimitReached)
+			{
+				if (!bStopAtContacts)
+				{
+					UnsweptSeconds = Dt - TimePassed;
+					LastStepDiagnostics.UnsweptMilliseconds = double(UnsweptSeconds) * 1000.0;
+				}
+				InstallAngularAcceleration(Remaining);
+				IntegrateAll(Remaining);
+				if (bFirstPart)
+				{
+					TurnArcs();
+					InstallAngularAcceleration(Dt - TimePassed);
+					IntegrateAll(Dt - TimePassed);
+				}
+				break;
+			}
 		}
         if (AngularOwner && TimePassed == 0.f)
         {
@@ -3453,7 +3543,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		// sweep a trajectory that decelerates past zero and reverses its slip.
         const ISpeedComponent* SupportCutter = nullptr;
         for(const ISpeedComponent* Comp:SimulationWorld.GetOrderedAdapters())
-            if(Comp)
+            if(Comp && !HasStopped(Comp))
             {
                 const float before=Remaining;const float actual=Comp->GetMaximumCanonicalSupportInterval(Remaining);
                 if(actual<before)SupportCutter=Comp;
@@ -3703,6 +3793,23 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
                         Frame, Iter, *GetNameSafe(Ctoi.Resolver.Get()), TimePassed + Ctoi.TOI);
 #endif
             }
+            if (bStopAtContacts)
+            {
+                const ISpeedComponent* Other = Ctoi.Hit.SubBody.IsValid() ? Ctoi.Hit.SubBody->GetParentComponent() : nullptr;
+                const ISpeedComponent* Answering = WorldFilter.ResolverValid ? Ctoi.Resolver->GetParentComponent() : nullptr;
+                const auto StandsStill = [&](const ISpeedComponent* Body) { return !Body || Body->IsFrozen() || HasStopped(Body); };
+                const bool bSensor = WorldFilter.ResolverValid && (Ctoi.Resolver->IsSensor() || (Ctoi.Hit.SubBody.IsValid() && Ctoi.Hit.SubBody->IsSensor()));
+                if (bWithDestroyedBody) WorldFilter.Allowed = false;
+                // A sensor keeps its ordinary rule, also for a body that stands still inside: unheard for a step, it would count the body again.
+                else if (!bSensor && StandsStill(Comp) && StandsStill(Other) && StandsStill(Answering)) WorldFilter.Allowed = false;
+                else if (!bSensor && !WorldFilter.Allowed && WorldFilter.Applied && WorldFilter.PairWasMember)
+                {
+                    // Already answered in this step. A body that rests or slides there goes on; one that would enter it stops.
+                    constexpr double DeepestCm = 0.1;
+                    const double Entering = -FVector::DotProduct(Comp->GetPhysVelocityAtPoint(Ctoi.Hit.ImpactPoint), Ctoi.Hit.ImpactNormal);
+                    WorldFilter.Allowed = Entering * (Remaining - Ctoi.TOI) > DeepestCm;
+                }
+            }
             if (!WorldFilter.Allowed)
 			{
 #if !UE_BUILD_SHIPPING
@@ -3808,11 +3915,66 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		// measured from the same pre-resolution state, so independent objects do
 		// not consume additional temporal iterations.
         // ------------------------------------------------------------
+        // The same contact can be found from both of its bodies. They are sorted by pair: the second one counts for nothing.
+        const auto FoundTwice = [&EarliestHits](const int32 HitIndex)
+        {
+            return HitIndex > 0 && EarliestHits[HitIndex - 1].PairKey == EarliestHits[HitIndex].PairKey;
+        };
+        // After the iteration limit all the contacts of one instant count together. Which bodies stop is decided before the first
+        // answer, and they stop after the last one: the order of the contacts, which comes from object numbers, decides nothing here.
+        StoppingBodies.Reset();
+        if (bStopAtContacts)
+        {
+            CountedMeetings.Reset();
+            for (int32 HitIndex = 0; HitIndex < EarliestHits.Num(); ++HitIndex)
+            {
+                const SComponentTOI& Hit = EarliestHits[HitIndex];
+                const USSubBody* Resolver = Hit.Resolver.Get();
+                const USSubBody* MetBody = Hit.Hit.SubBody.Get();
+                // A sensor only observes: it stops nobody.
+                if (!Resolver || Resolver->IsSensor() || (MetBody && MetBody->IsSensor()) || FoundTwice(HitIndex)) continue;
+                // A wheel stands a little outside its hull. The two hulls meet just after it, and that contact gives most of the push:
+                // two bodies that meet by a wheel go on to it, once for each pair.
+                if (MetBody && (Resolver->IsA<USWheelSubBody>() || MetBody->IsA<USWheelSubBody>()) && !PassedWheelPairs.Contains(Hit.PairKey))
+                {
+                    PassedWheelPairs.Add(Hit.PairKey);
+                    continue;
+                }
+                CountedMeetings.Emplace(Resolver->GetParentComponent(), MetBody ? MetBody->GetParentComponent() : nullptr);
+            }
+            const auto MayStop = [](const ISpeedComponent* Body) { return Body && !Body->IsFrozen(); };
+            const auto Stops = [&](const ISpeedComponent* Body)
+            {
+                return MayStop(Body) && (HasStopped(Body) || AnsweredBodies.Contains(Body) || StoppingBodies.Contains(Body));
+            };
+            // When one of the two stops, the other one would enter it: both stop, and so on from one body to the next.
+            for (bool bOneMore = true; bOneMore;)
+            {
+                bOneMore = false;
+                for (const auto& Meeting : CountedMeetings)
+                {
+                    if (!Stops(Meeting.Key) && !Stops(Meeting.Value)) continue;
+                    for (ISpeedComponent* Body : { Meeting.Key, Meeting.Value })
+                        if (MayStop(Body) && !StoppingBodies.Contains(Body))
+                        {
+                            StoppingBodies.Add(Body);
+                            bOneMore = true;
+                        }
+                }
+            }
+            for (const auto& Meeting : CountedMeetings)
+                for (const ISpeedComponent* Body : { Meeting.Key, Meeting.Value })
+                    if (MayStop(Body)) AnsweredBodies.AddUnique(Body);
+        }
         PhysicalStep.BeginOrdinaryResponseBatch(MakeArrayView(EarliestHits),ResolvedPairs,SubDelta,TimeBeforeIntegration,TimePassed,SimTime);
         for (int32 HitIndex = 0; HitIndex < EarliestHits.Num(); ++HitIndex)
         {
             const SComponentTOI& Hit = EarliestHits[HitIndex];
             USSubBody* Resolver = Hit.Resolver.Get();
+            const USSubBody* MetBody = Hit.Hit.SubBody.Get();
+            // A sensor only observes: it stops nobody.
+            const bool bStopsBodies = bStopAtContacts && Resolver && !Resolver->IsSensor() && !(MetBody && MetBody->IsSensor());
+            ISpeedComponent* const Meeting[] = { Resolver ? Resolver->GetParentComponent() : nullptr, MetBody ? MetBody->GetParentComponent() : nullptr };
 			const bool bEligibleExactReacquisition = Resolver &&
 				(Resolver->CanResolveRepeatedContact(Hit.Hit)||
 					PhysicalStep.IsPreparedCurvedBoxExactProgress(Hit,Resolver,true));
@@ -3832,8 +3994,17 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 				TraceEvent(TEXT("ResolveDecision"), Resolver ? TEXT("Filtered") : TEXT("Ineligible"),
 					Iter, HitIndex, Hit.PairKey, Hit.Hit, Resolver, Generation, Generation);
 #endif
+				if (bStopsBodies && !FoundTwice(HitIndex))
+					for (ISpeedComponent* Body : Meeting) StoppingBodies.AddUnique(Body);
 				continue;
 			}
+			if (bStopsBodies)
+				for (ISpeedComponent* Body : Meeting)
+					if (HasStopped(Body))
+					{
+						StoppingBodies.AddUnique(Body);
+						Resume(Body);
+					}
 
 #if !UE_BUILD_SHIPPING
             const int32 GenerationBefore = ResolvedPairs.GetGeneration(Hit.PairKey);
@@ -4078,6 +4249,7 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
             }
 
         }
+        for (ISpeedComponent* Body : StoppingBodies) Stop(Body);
         PhysicalStep.EndOrdinaryResponseBatch();
 
         // Optional: post update at each substep (useful if certain gameplay sensors need to react "immediately")
@@ -4089,6 +4261,9 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
         }
         */
     }
+
+    LastStepDiagnostics.StoppedBodyCount = StoppedBodies.Num();
+    while (!StoppedBodies.IsEmpty()) Resume(StoppedBodies.Last().Key);
 
     for (USpeedWheeledComponent* Car : CarsOnArcs) Car->EndStepArcs();
     for (USpeedMovementComponent* Sphere : SpheresOnArcs) Sphere->EndSphereStepArcs();
@@ -4209,6 +4384,11 @@ void USpeedWorldSubsystem::Step(const float& Dt, const float& SimTime, const uns
 		QueryCounters.MaximumAuthorityMilliseconds;
     ::StadiumClosedStepProfile70::Observe(LastStepDiagnostics);
 
+	if (LastStepDiagnostics.bFinalIterationLimitReached)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[SpeedSolverFinalIterationLimit] Frame=%u Iterations=%d Stopped=%d: every body that still moved stopped where it was until the end of the step."),
+			Frame, LastStepDiagnostics.IterationCount, LastStepDiagnostics.StoppedBodyCount);
+	}
 	if (LastStepDiagnostics.bIterationLimitReached)
 	{
 		UE_LOG(LogTemp, Error,

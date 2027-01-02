@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "BoxRestingSupport.h"
+#include "Algo/Reverse.h"
 #include "IAmSpeed/World/Analytic/InheritedMotionReachBounds91.h"
 #include "IAmSpeed/World/Collision/PreparedNativeOwnerBindings.h"
 #include "IAmSpeed/World/Simulation/FrameFloatingPointContext.h"
@@ -53,6 +54,7 @@ public:
 	TArray<USSubBody*> Bodies;
 	uint32 Frame = 0;
 	bool bFrozen = false;
+	bool bPrescribed = false;
 	bool bLateFeasibilityPass = false;
 	double FloorZ = 0;
 	double MinimumClearance = DBL_MAX;
@@ -134,6 +136,7 @@ public:
 	SubBodyConfig GetSubBodyConfig(const USSubBody&) const override { return Config; }
 	bool IsFrozen() const override { return bFrozen; }
 	void SetIsFrozen(bool Value) override { bFrozen = Value; }
+	bool IsPrescribedMotion() const override { return bPrescribed; }
 	SKinematic GetKinematicsOfSubBody(const USSubBody&, const unsigned int& AtFrame) const override
 	{
 		return Box->GetKinematicsFromOwnerKS(GetOriginKinematicStateForFrame(AtFrame));
@@ -314,6 +317,253 @@ bool FIAmSpeedDestroyedBodyStepTest::RunTest(const FString&)
         }
     }
     return !HasAnyErrors();
+}
+
+// A step that has used all its iterations. The former rule moves every body to the end of the step without looking
+// for contacts. With the other one, each body answers one contact as before the limit, then stands still from the next one on.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedIterationLimitTest,
+	"IAmSpeed.World.IterationLimit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FIAmSpeedIterationLimitTest::RunTest(const FString&)
+{
+	IConsoleVariable* Backend = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.StaticCollision.Backend"));
+	IConsoleVariable* StopSetting = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IAmSpeed.Collision.StopAtIterationLimit"));
+	if (!TestNotNull(TEXT("static collision backend exists"), Backend) || !TestNotNull(TEXT("iteration limit switch exists"), StopSetting)) return false;
+	const int32 OldBackend = Backend->GetInt(), OldStop = StopSetting->GetInt();
+	TestEqual(TEXT("the former rule stays the default"), FCString::Atoi(*StopSetting->GetDefaultValue()), 0);
+	Backend->Set(2, ECVF_SetByCode);
+	ON_SCOPE_EXIT { Backend->Set(OldBackend, ECVF_SetByCode); StopSetting->Set(OldStop, ECVF_SetByCode); };
+	const UWorld::InitializationValues WorldOptions = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).RequiresHitProxies(false).CreateNavigation(false)
+		.CreateAISystem(false).ShouldSimulatePhysics(false).SetTransactional(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr,
+		true, ERHIFeatureLevel::Num, &WorldOptions);
+	if (!TestNotNull(TEXT("canonical test world can be created"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+	USpeedWorldSubsystem* Bridge = World->GetSubsystem<USpeedWorldSubsystem>();
+	if (!TestNotNull(TEXT("canonical test world owns its runtime bridge"), Bridge)) return false;
+	ON_SCOPE_EXIT { Bridge->IterationLimitForTesting = -1; };
+	auto Data = MakeShared<Speed::Analytic::FAnalyticWorldData>();
+	Speed::Analytic::FBoundedPlane Plane;
+	Plane.SourceId = 1; Plane.SurfaceId = 2; Plane.FeatureId = 3; Plane.PrimitiveId = 4;
+	Plane.HalfExtents = FVector2d(10000, 10000);
+	Plane.BlockingChannels = MAX_uint64;
+	Plane.bAuthorityEligible = true;
+	Data->Planes.Add(Plane);
+	if (!TestTrue(TEXT("finite test plane validates"), Data->FinalizeAndValidate())) return false;
+	Bridge->AnalyticWorldData = Data;
+	Bridge->SimulationWorld.SetStaticCollisionWorld(MakeUnique<Speed::FAnalyticStaticCollisionWorld>(*Data));
+	AActor* FloorActor = World->SpawnActor<AActor>();
+	UBoxComponent* Floor = NewObject<UBoxComponent>(FloorActor);
+	FloorActor->AddInstanceComponent(Floor);
+	Floor->SetMobility(EComponentMobility::Static);
+	Floor->SetCollisionObjectType(ECC_WorldStatic);
+	Floor->SetCollisionResponseToAllChannels(ECR_Block);
+	Bridge->AnalyticSourceComponents.Add(1, Floor);
+	AddExpectedError(TEXT("SpeedSolver"), EAutomationExpectedErrorFlags::Contains, 0);
+
+	constexpr double Radius = 90;
+	struct FPlan { bool bSphere; FVector Location, Velocity; bool bMover = false; float Restitution = 0, Mass = 10; };
+	struct FScene { const TCHAR* Name; int32 Limit; TArray<FPlan> Plans; bool bStops = true, bFinalLimit = false; };
+	TArray<FScene> Scenes = {
+		{ TEXT("box on the floor"), 0, { { false, FVector(0, 0, 25), FVector(0, 0, -2300) } }, false },
+		// It bounces: without restitution, the exit from the floor at the end of the step gives the same speed as the contact.
+		{ TEXT("sphere on the floor"), 0, { { true, FVector(0, 0, 95), FVector(0, 0, -6000), false, .6f } }, false },
+		{ TEXT("two boxes head on"), 0, { { false, FVector(-66, 0, 200), FVector(2300, 0, 0) }, { false, FVector(66, 0, 200), FVector(-2300, 0, 0) } }, false },
+		// The contacts of one instant count together: none of the three stops, whatever the order of the answers.
+		{ TEXT("two boxes meet a heavy one at once"), 0, { { false, FVector(-125, 0, 200), FVector(2300, 0, 0), false, .6f }, { false, FVector(0, 0, 200), FVector::ZeroVector, false, 0, 10000000 },
+			{ false, FVector(125, 0, 200), FVector(-2300, 0, 0), false, .6f } }, false },
+		{ TEXT("box on a sphere that stands still"), 0, { { true, FVector(0, 0, 91), FVector(0, 0, -2000) }, { false, FVector(-160, 0, 91), FVector(2300, 0, 0) } } },
+		{ TEXT("sphere on a box that stands still"), 0, { { false, FVector(0, 0, 21), FVector(0, 0, -2000) }, { true, FVector(-151, 0, 95), FVector(6000, 0, 0) } } },
+		{ TEXT("third box behind two that met"), 0, { { false, FVector(-66, 0, 200), FVector(2300, 0, 0) }, { false, FVector(66, 0, 200), FVector(-2300, 0, 0) },
+			{ false, FVector(-191, 0, 200), FVector(2300, 0, 0) } } },
+		{ TEXT("box meets again the one it pushed"), 0, { { false, FVector(-125, 0, 200), FVector(2300, 0, 0) }, { false, FVector(0, 0, 200), FVector::ZeroVector },
+			{ false, FVector(126, 0, 200), FVector(-2300, 0, 0) } } } };
+	FScene& Crowd = Scenes.Add_GetRef({ TEXT("more bodies than iterations"), 0, {}, true, true });
+	for (int32 Index = 0; Index < 11; ++Index) Crowd.Plans.Add({ false, FVector(0, 200 * Index, 21 + 0.5 * Index), FVector(0, 0, -2300) });
+
+	struct FRun { TArray<SKinematic> States; double Deepest = DBL_MAX; FSpeedStepDiagnostics Step; };
+	const auto Play = [&](const FScene& Scene, const int32 Limit, const int32 Value)
+	{
+		Bridge->IterationLimitForTesting = Limit;
+		StopSetting->Set(Value, ECVF_SetByCode);
+		TArray<AActor*> Actors;
+		TArray<TUniquePtr<FBoxLawBody>> Bodies;
+		for (const FPlan& Plan : Scene.Plans)
+		{
+			AActor* Actor = Actors.Add_GetRef(World->SpawnActor<AActor>());
+			FBoxLawGeometry Made;
+			Made.Mass = Plan.Mass;
+			Made.Restitution = Plan.Restitution;
+			FBoxLawBody& Body = *Bodies.Add_GetRef(MakeUnique<FBoxLawBody>(*Actor, 0.5f, Made));
+			if (Plan.bSphere)
+			{
+				Body.Config.Radius = Radius;
+				USphereSubBody* Sphere = NewObject<USphereSubBody>(Actor);
+				Sphere->SetRadiusForConfiguration(Radius);
+				Body.Bodies = { Sphere };
+				Sphere->Initialize(&Body);
+				Actor->AddInstanceComponent(Sphere);
+			}
+			Body.bPrescribed = Plan.bMover;
+			Body.State.Location = Plan.Location;
+			Body.State.Velocity = Plan.Velocity;
+			Body.PreviousRotation = Body.State.Rotation;
+			Body.UpdateSubBodiesKinematics();
+			Bridge->AddComponent(Body);
+		}
+		const FCanonicalFrameContext Context(0);
+		Bridge->PrepareCanonicalFrame(Context);
+		Bridge->Step(Context.PhysicalDeltaTime, Context.SimTime, 0);
+		FRun Run;
+		Run.Step = Bridge->GetLastStepDiagnostics();
+		for (const auto& Body : Bodies) Run.States.Add(Body->State);
+		for (int32 A = 0; A < Bodies.Num(); ++A)
+		{
+			const FVector Extent = Bodies[A]->Config.BoxExtent;
+			const FVector Place = Run.States[A].Location;
+			Run.Deepest = FMath::Min(Run.Deepest, Place.Z - (Scene.Plans[A].bSphere ? Radius : Extent.Z));
+			for (int32 B = A + 1; B < Bodies.Num(); ++B)
+			{
+				// The boxes do not turn before their first contact, and they stand still after it.
+				const FVector Between = (Run.States[B].Location - Place).GetAbs();
+				const bool bSphereA = Scene.Plans[A].bSphere, bSphereB = Scene.Plans[B].bSphere;
+				const FVector Outside = Between - (bSphereA || bSphereB ? Extent : 2.0 * Extent);
+				Run.Deepest = FMath::Min(Run.Deepest, bSphereA || bSphereB
+					? FVector::Max(Outside, FVector::ZeroVector).Size() - Radius : Outside.GetMax());
+			}
+		}
+		for (const auto& Body : Bodies) Bridge->RemoveComponent(*Body);
+		for (AActor* Actor : Actors) Actor->Destroy();
+		return Run;
+	};
+	const auto Same = [](const FRun& A, const FRun& B)
+	{
+		bool bSame = A.States.Num() == B.States.Num();
+		for (int32 Index = 0; bSame && Index < A.States.Num(); ++Index)
+		{
+			const SKinematic& X = A.States[Index];
+			const SKinematic& Y = B.States[Index];
+			bSame = X.Location == Y.Location && X.Rotation == Y.Rotation && X.Velocity == Y.Velocity && X.AngularVelocity == Y.AngularVelocity;
+		}
+		return bSame;
+	};
+	for (const FScene& Scene : Scenes)
+	{
+		const FRun Whole = Play(Scene, -1, 0), WholeOn = Play(Scene, -1, 1), Off = Play(Scene, Scene.Limit, 0), On = Play(Scene, Scene.Limit, 1);
+		// Largest difference of speed, for one body, with the same step under the limit of the game.
+		const auto SpeedGapOf = [&Whole](const FRun& Run)
+		{
+			double Gap = 0.0;
+			for (int32 Index = 0; Index < Run.States.Num(); ++Index)
+				Gap = FMath::Max(Gap, (Run.States[Index].Velocity - Whole.States[Index].Velocity).Size());
+			return Gap;
+		};
+		const double SpeedGap = SpeedGapOf(On), FormerSpeedGap = SpeedGapOf(Off);
+		AddInfo(FString::Printf(TEXT("[IterationLimit] scene=%s whole_rounds=%d whole_depth=%.6g off_depth=%.6g on_depth=%.6g on_rounds=%d stopped=%d final=%d unswept_off=%.6g unswept_on=%.6g former_speed_gap=%.6g speed_gap=%.6g"),
+			Scene.Name, Whole.Step.IterationCount, Whole.Deepest, Off.Deepest, On.Deepest, On.Step.IterationCount, On.Step.StoppedBodyCount,
+			On.Step.bFinalIterationLimitReached ? 1 : 0, Off.Step.UnsweptMilliseconds, On.Step.UnsweptMilliseconds, FormerSpeedGap, SpeedGap));
+		const auto What = [&Scene](const TCHAR* Text) { return FString::Printf(TEXT("%s: %s"), Scene.Name, Text); };
+		TestFalse(What(TEXT("the scene needs fewer iterations than the limit of the game")), Whole.Step.bIterationLimitReached);
+		TestTrue(What(TEXT("the setting changes no bit of a step within the limit")), Same(Whole, WholeOn));
+		// A sphere is moved out of what it entered at the end of the step, but goes on with the speed that entered it.
+		TestTrue(What(TEXT("the former rule enters a solid, or leaves a contact without an answer")),
+			(Off.Deepest < -1.0 || FormerSpeedGap > 100.0) && Off.Step.UnsweptMilliseconds > 0.0);
+		TestTrue(What(TEXT("nothing enters a solid")), On.Deepest > -0.05);
+		TestTrue(What(TEXT("no part of the step is crossed without a search")), On.Step.bIterationLimitReached && On.Step.UnsweptMilliseconds == 0.0);
+		// A body that meets one thing only does all that it does before the limit.
+		TestEqual(What(TEXT("a body stood still")), On.Step.StoppedBodyCount > 0, Scene.bStops);
+		if (!Scene.bStops) TestTrue(What(TEXT("the same step as under the limit, to the bit")), Same(Whole, On));
+		TestEqual(What(TEXT("the final limit")), On.Step.bFinalIterationLimitReached, Scene.bFinalLimit);
+		// Gravity of the rest of the step is the only part that a body standing still does not receive.
+		// At the final limit some bodies stop before their contact: it is still to be answered.
+		if (!Scene.bFinalLimit) TestTrue(What(TEXT("the speed after the contact is kept")), SpeedGap < 6.0);
+	}
+	// The same three boxes, created in the other order: the contacts of one instant are answered in the order of the object numbers.
+	FScene OtherOrder = *Scenes.FindByPredicate([](const FScene& Scene) { return FCString::Strstr(Scene.Name, TEXT("at once")) != nullptr; });
+	const FRun Created = Play(OtherOrder, 0, 1);
+	Algo::Reverse(OtherOrder.Plans);
+	const FRun CreatedLast = Play(OtherOrder, 0, 1);
+	double OrderWay = 0.0, OrderSpeed = 0.0;
+	for (int32 Index = 0, Last = Created.States.Num() - 1; Index <= Last; ++Index)
+	{
+		OrderWay = FMath::Max(OrderWay, FVector::Dist(Created.States[Index].Location, CreatedLast.States[Last - Index].Location));
+		OrderSpeed = FMath::Max(OrderSpeed, FVector::Dist(Created.States[Index].Velocity, CreatedLast.States[Last - Index].Velocity));
+	}
+	AddInfo(FString::Printf(TEXT("[IterationLimitOrder] way=%.6g speed=%.6g stopped=%d/%d"), OrderWay, OrderSpeed, Created.Step.StoppedBodyCount, CreatedLast.Step.StoppedBodyCount));
+	TestTrue(TEXT("the order of creation does not decide which body stops"), Created.States.Num() == 3 && CreatedLast.States.Num() == 3 &&
+		OrderWay < 0.001 && OrderSpeed < 0.01 && Created.Step.StoppedBodyCount == CreatedLast.Step.StoppedBodyCount);
+
+	FScene WithMover = Scenes[0];
+	WithMover.Name = TEXT("box on the floor, with a mover far away");
+	WithMover.Plans.Add({ false, FVector(5000, 0, 500), FVector::ZeroVector, true });
+	TestTrue(TEXT("a step with a prescribed mover keeps the former rule"), Same(Play(WithMover, 0, 0), Play(WithMover, 0, 1)));
+
+	// A sensor counts a body once: the one that stands still while it is inside, and the one that stops just before it.
+	// Each body meets the floor, then another body, which stops it.
+	struct FSensorScene { const TCHAR* Name; FPlan Body, Other; FVector Sensor; int32 LimitStep; };
+	for (const FSensorScene& Scene : {
+		FSensorScene{ TEXT("box that lands inside a sensor"), { false, FVector(0, 0, 32), FVector(0, 0, -1000) },
+			{ false, FVector(-151, 0, 32), FVector(2300, 0, 0) }, FVector(30, 0, 32), 1 },
+		FSensorScene{ TEXT("sphere that stops before a goal"), { true, FVector(0, 0, 91), FVector(5000, 0, -2000) },
+			{ false, FVector(0, 0, 206), FVector(5000, 0, -3000), false, 0, .1f }, FVector(160, 0, 91), 0 } })
+	for (const bool bAtLimit : { false, true })
+	{
+		StopSetting->Set(1, ECVF_SetByCode);
+		AActor* MovingActor = World->SpawnActor<AActor>();
+		AActor* SensorActor = World->SpawnActor<AActor>();
+		AActor* OtherActor = World->SpawnActor<AActor>();
+		FBoxLawGeometry OtherMade;
+		OtherMade.Mass = Scene.Other.Mass;
+		FBoxLawBody Moving(*MovingActor), Watching(*SensorActor), Other(*OtherActor, 0.5f, OtherMade);
+		Other.State.Location = Scene.Other.Location;
+		Other.State.Velocity = Scene.Other.Velocity;
+		if (Scene.Body.bSphere)
+		{
+			Moving.Config.Radius = Radius;
+			USphereSubBody* Sphere = NewObject<USphereSubBody>(MovingActor);
+			Sphere->SetRadiusForConfiguration(Radius);
+			Moving.Bodies = { Sphere };
+			Sphere->Initialize(&Moving);
+			MovingActor->AddInstanceComponent(Sphere);
+		}
+		Moving.State.Location = Scene.Body.Location;
+		Moving.State.Velocity = Scene.Body.Velocity;
+		USphereSensor* Sensor = NewObject<USphereSensor>(SensorActor);
+		Sensor->SetRadius(50);
+		Watching.Bodies = { Sensor };
+		Watching.State.Location = Scene.Sensor;
+		Watching.bFrozen = true;
+		Sensor->Initialize(&Watching);
+		SensorActor->AddInstanceComponent(Sensor);
+		int32 Begun = 0, Ended = 0, Stopped = 0, FirstStep = INDEX_NONE;
+		Sensor->OnBeginOverlap.AddLambda([&Begun](USensorSubBody*, UPrimitiveComponent*) { ++Begun; });
+		Sensor->OnEndOverlap.AddLambda([&Ended](USensorSubBody*, UPrimitiveComponent*) { ++Ended; });
+		for (FBoxLawBody* Body : { &Moving, &Watching, &Other })
+		{
+			Body->PreviousRotation = Body->State.Rotation; Body->UpdateSubBodiesKinematics(); Bridge->AddComponent(*Body);
+		}
+		ON_SCOPE_EXIT { Bridge->RemoveComponent(Moving); Bridge->RemoveComponent(Watching); Bridge->RemoveComponent(Other); MovingActor->Destroy(); SensorActor->Destroy(); OtherActor->Destroy(); };
+		for (int32 Step = 0; Step < 3; ++Step)
+		{
+			Bridge->IterationLimitForTesting = bAtLimit && Step == Scene.LimitStep ? 0 : -1;
+			const FCanonicalFrameContext Context(Step);
+			Bridge->PrepareCanonicalFrame(Context);
+			Bridge->Step(Context.PhysicalDeltaTime, Context.SimTime, Step);
+			Stopped += Bridge->GetLastStepDiagnostics().StoppedBodyCount;
+			if (Begun > 0 && FirstStep == INDEX_NONE) FirstStep = Step;
+		}
+		AddInfo(FString::Printf(TEXT("[IterationLimitSensor] scene=%s at_limit=%d begun=%d ended=%d first_step=%d stopped=%d end=%s"),
+			Scene.Name, bAtLimit ? 1 : 0, Begun, Ended, FirstStep, Stopped, *Moving.State.Location.ToString()));
+		const auto What = [&Scene](const TCHAR* Text) { return FString::Printf(TEXT("%s: %s"), Scene.Name, Text); };
+		TestEqual(What(TEXT("the sensor counts the body once")), Begun, 1);
+		TestEqual(What(TEXT("the body stays in the sensor")), Ended, 0);
+		TestEqual(What(TEXT("the body stands still at the limit only")), Stopped > 0, bAtLimit);
+		if (Scene.Body.bSphere) TestEqual(What(TEXT("the step where the sensor sees the body")), FirstStep, bAtLimit ? 1 : 0);
+	}
+	return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FIAmSpeedSphereOwnChannelTest,

@@ -255,6 +255,16 @@ void USSubBody::AcceptHit()
     }
 }
 
+void USSubBody::FindMetBodiesAgain(const ISpeedComponent* Owner)
+{
+    if (IsSensor()) return;
+    IgnoredComponents.RemoveAll([this, Owner](const UPrimitiveComponent* Ignored)
+    {
+        const USSubBody* Body = Cast<USSubBody>(Ignored);
+        return Body && !Body->IsSensor() && !AlwaysIgnoredComponents.Contains(Ignored) && (!Owner || Body->GetParentComponent() == Owner);
+    });
+}
+
 bool USSubBody::ComponentHasBeenIgnored(const UPrimitiveComponent& OtherComp) const
 {
 	return IgnoredComponents.Contains(&OtherComp);

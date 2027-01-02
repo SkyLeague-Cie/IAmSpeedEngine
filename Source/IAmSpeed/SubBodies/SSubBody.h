@@ -137,6 +137,8 @@ public:
     // --- Accept the hit as current hit and ignore the component ---
     virtual void AcceptHit();
     bool ComponentHasBeenIgnored(const UPrimitiveComponent& OtherComp) const;
+    // Makes the bodies already met in this step findable again, or only those of one owner. Sensors stay ignored: they answer once per step.
+    void FindMetBodiesAgain(const ISpeedComponent* Owner = nullptr);
 
     // --- Resolve the impact (subclass-specific behaviour) ---
     virtual void ResolveCurrentHit(const float& delta, const float& SimTime);

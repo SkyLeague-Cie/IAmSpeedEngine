@@ -61,6 +61,10 @@ struct FSpeedStepDiagnostics
 	bool bIterationLimitReached = false;
 	// End of the step that every body crossed without looking for contacts, because the iteration limit was reached.
 	double UnsweptMilliseconds = 0.0;
+	// Bodies that waited for the end of the step where they stood, after the iteration limit.
+	int32 StoppedBodyCount = 0;
+	// Even the few more iterations were not enough: every body that still moved stopped at once.
+	bool bFinalIterationLimitReached = false;
 };
 
 struct FPendingOp
@@ -87,6 +91,7 @@ class IAMSPEED_API USpeedWorldSubsystem : public UWorldSubsystem
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FIAmSpeedBoxEquilibriumWorldTest;
 	friend class FIAmSpeedDestroyedBodyStepTest;
+	friend class FIAmSpeedIterationLimitTest;
 	friend class FIAmSpeedSphereOwnChannelTest;
 	friend class FIAmSpeedBoxCutFloorTest;
 	friend class FIAmSpeedBoxUnownedSourceTest;
@@ -190,6 +195,10 @@ public:
 	{
 		return LastStepDiagnostics;
 	}
+#if WITH_DEV_AUTOMATION_TESTS
+	// Lets a test reach the iteration limit with a few bodies. Negative: the limit of the game.
+	void SetIterationLimitForTesting(int32 Limit) { IterationLimitForTesting = Limit; }
+#endif
 #if !UE_BUILD_SHIPPING
 	void WatchStaticContactProjectionForTesting(uint64 Frame, uint64 First, uint64 Second)
 	{
@@ -239,6 +248,9 @@ private:
 	TMap<uint64, uint32> GroundTurnStepsForTesting;
 #endif
 	FSpeedStepDiagnostics LastStepDiagnostics;
+#if WITH_DEV_AUTOMATION_TESTS
+	int32 IterationLimitForTesting = -1;
+#endif
 #if !UE_BUILD_SHIPPING
 	uint64 StaticProjectionWatchFrame = MAX_uint64;
 	uint64 StaticProjectionWatchFirst = 0;

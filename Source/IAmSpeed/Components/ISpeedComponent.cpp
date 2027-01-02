@@ -698,6 +698,28 @@ bool ISpeedComponent::ProjectEstablishedStaticContacts(const float& Delta)
 	return bProjected;
 }
 
+ISpeedComponent::FMotionAside ISpeedComponent::PutMotionAside()
+{
+    SKinematic State = GetKinematicState();
+    const FMotionAside Aside{ State.Velocity, State.AngularVelocity, State.Acceleration, State.AngularAcceleration };
+    State.Velocity = State.AngularVelocity = State.Acceleration = State.AngularAcceleration = FVector::ZeroVector;
+    SetKinematicState(State);
+    UpdateSubBodiesKinematics();
+    return Aside;
+}
+
+void ISpeedComponent::GiveMotionBack(const FMotionAside& Aside)
+{
+    SKinematic State = GetKinematicState();
+    const auto Back = [](FVector& Now, const FVector& Before) { Now = Now.IsZero() ? Before : Now + Before; };
+    Back(State.Velocity, Aside.Velocity);
+    Back(State.AngularVelocity, Aside.AngularVelocity);
+    Back(State.Acceleration, Aside.Acceleration);
+    Back(State.AngularAcceleration, Aside.AngularAcceleration);
+    SetKinematicState(State);
+    UpdateSubBodiesKinematics();
+}
+
 void ISpeedComponent::UpdateSubBodiesKinematics()
 {
     // Every child observes the same parent state; derive origin from COM once.

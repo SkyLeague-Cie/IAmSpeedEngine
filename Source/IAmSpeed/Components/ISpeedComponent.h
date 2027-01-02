@@ -267,6 +267,11 @@ public:
 	virtual bool IsFrozen() const = 0;
 	/** True only for an unchanged, force-free pose on certified stable support. */
 	bool IsPhysicsSleeping() const;
+	// Motion of a body that stands still until the end of a step. It lives within that step only.
+	struct FMotionAside { FVector Velocity, AngularVelocity, Acceleration, AngularAcceleration; };
+	FMotionAside PutMotionAside();
+	// What the body received while it stood still is kept.
+	void GiveMotionBack(const FMotionAside& Aside);
 	// Freezes the Movement. It serves when we want to pause the game
 	void FreezeMovement();
 	// Unfreezes the Movement. It serves when we want to resume the game after being paused
