@@ -3686,7 +3686,7 @@ static TAutoConsoleVariable<float> CVarIAmSpeedWheelSphereRestAcceleration(
 
 static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSpherePushBeforeImpact(
 	TEXT("p.IAmSpeed.WheelSphere.PushBeforeImpact"), 0,
-	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. Otherwise the wheels brake the car over one step for that contact, then the car gives this push back, so they never push it twice. 2: the pushes of each wheel before the contact, this one included, last the time it has been in the sphere plus half a step, so the hit no longer depends on when it comes inside the step. 4: as 2, for every push: each one covers the step centred on its instant, for the part of it that the wheel spends in the sphere under its own push. The wheel leaves the sphere as fast as it came, after one whole push at least, whenever it arrives and leaves inside a step; one that comes and goes between two steps gives all of it before. When the body sends the sphere back first, the wheels take back what they gave for time it does not spend in them, and give what they owe until the end of the step."));
+	TEXT("With p.IAmSpeed.WheelSphere.LetThrough, when the body meets the sphere its wheels sink into. 0: the body answers alone, and the wheels push from the next step. Otherwise the wheels brake the car over one step for that contact, then the car gives this push back, so they never push it twice. 1 or 3: that only, with whole pushes at every step. 2: the pushes of each wheel before the contact, this one included, last the time it has been in the sphere plus half a step, so the hit no longer depends on when it comes inside the step. 4: as 2, for every push: each one covers the step centred on its instant, for the part of it that the wheel spends in the sphere under its own push. The wheel leaves the sphere as fast as it came, after one whole push at least, whenever it arrives and leaves inside a step; one that comes and goes between two steps gives all of it before. When the body sends the sphere back first, the wheels take back what they gave for time it does not spend in them, and give what they owe until the end of the step."));
 
 static TAutoConsoleVariable<int32> CVarIAmSpeedWheelSpherePushFromStepStart(
 	TEXT("p.IAmSpeed.WheelSphere.PushFromStepStart"), 0,
@@ -3915,6 +3915,9 @@ void USpeedWheeledComponent::HandleSuspension(const float& delta)
 	if (bAroundStep) PushOffNearbySpheres(delta);
 }
 
+// Two limits. Each wheel finds the part of its push from its own effect on the car alone: several wheels near the same sphere can
+// together send the car back faster than it came. And this push goes along the normal of the contact: a car that applies the forces of
+// its wheels itself, with TryApplyWheelSuspensionForce, is not asked here.
 void USpeedWheeledComponent::PushOffNearbySpheres(float Delta)
 {
 	const FVector Push = GetPhysAcceleration(), Turn = GetPhysAngularAcceleration();
