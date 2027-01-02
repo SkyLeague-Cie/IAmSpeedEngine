@@ -5,6 +5,12 @@
 #include "IAmSpeed/Input/ControlApplicationJournal.h"
 #include "IAmSpeed/Input/InputAcquisitionWorker.h"
 #include "IAmSpeed/Input/SameFrameInputOwner.h"
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "IAmSpeed/Input/Windows/PreciseCadenceWait.h"
+#endif
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -289,6 +295,67 @@ int main()
 			"closed acquisition cannot resume gameplay");
 		Check(!Worker.IsStartupTimedOut(std::chrono::milliseconds(1)),
 			"closed acquisition never authorizes timeout recovery");
+	}
+	{
+		struct FCountedSource final : IInputAcquisition
+		{
+			EAcquisitionPumpResult Pump() override { ++Calls; return EAcquisitionPumpResult::Installed; }
+			bool Close() override { return true; }
+			std::atomic<unsigned> Calls{0};
+		};
+		struct FScriptedWait final : IAcquisitionCadenceWait
+		{
+			FScriptedWait(std::atomic<unsigned>& InWaits, unsigned InFailAt) : Waits(InWaits), FailAt(InFailAt) {}
+			bool WaitUntil(std::chrono::steady_clock::time_point) override
+			{
+				if (++Waits == FailAt) return false;
+				if (Waits < 3) return true;
+				std::unique_lock<std::mutex> Lock(Mutex);
+				Changed.wait(Lock, [&] { return Woken; });
+				return true;
+			}
+			void Wake() override
+			{ std::lock_guard<std::mutex> Lock(Mutex); Woken = true; Changed.notify_all(); }
+			std::atomic<unsigned>& Waits; const unsigned FailAt;
+			std::mutex Mutex; std::condition_variable Changed; bool Woken = false;
+		};
+		const auto WaitFor = [](const std::atomic<unsigned>& Value, unsigned Least)
+		{
+			const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+			while (Value < Least && std::chrono::steady_clock::now() < Deadline)
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			return Value >= Least;
+		};
+		{
+			auto Source = std::make_shared<FCountedSource>(); std::atomic<unsigned> Waits{0};
+			FInputAcquisitionWorker Worker(Source);
+			Check(Worker.Start(std::chrono::seconds(1), std::make_unique<FScriptedWait>(Waits, 0)), "platform wait owner starts");
+			Check(WaitFor(Waits, 3) && Source->Calls == 3, "one reading per platform wait");
+			Check(Worker.Stop() && Worker.HasFinished() && Source->Calls == 3, "host Stop ends a platform wait without another reading");
+		}
+		{
+			auto Source = std::make_shared<FCountedSource>(); std::atomic<unsigned> Waits{0};
+			FInputAcquisitionWorker Worker(Source);
+			Check(Worker.Start(std::chrono::microseconds(1000), std::make_unique<FScriptedWait>(Waits, 1)), "failing platform wait owner starts");
+			Check(WaitFor(Source->Calls, 5) && Waits == 1, "a failed platform wait returns to the usual wait");
+			Check(Worker.Stop() && Worker.HasFinished(), "host Stop still ends the usual wait");
+		}
+#if defined(_WIN32)
+		{
+			auto Wait = Speed::Input::Windows::FPreciseCadenceWait::Create();
+			Check(bool(Wait), "high-resolution timer exists");
+			auto Source = std::make_shared<FCountedSource>(); FInputAcquisitionWorker Worker(Source);
+			const auto Began = std::chrono::steady_clock::now();
+			Check(Worker.Start(std::chrono::microseconds(1000), std::move(Wait)), "precise wait owner starts");
+			std::this_thread::sleep_for(std::chrono::milliseconds(500));
+			const unsigned Calls = Source->Calls;
+			const double Milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - Began).count();
+			std::cout << "precise 1 ms cadence: " << Calls * 1000. / Milliseconds << " readings per second\n";
+			// The lower limit leaves room for a loaded test machine.
+			Check(Calls <= Milliseconds + 2 && Calls > 100, "precise cadence never reads faster than configured");
+			Check(Worker.Stop() && Worker.HasFinished(), "host Stop ends a precise wait");
+		}
+#endif
 	}
 	{
 		struct FUnavailableSource final : IInputAcquisition

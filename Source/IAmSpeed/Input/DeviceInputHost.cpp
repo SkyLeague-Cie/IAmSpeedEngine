@@ -9,6 +9,7 @@ PRAGMA_PUSH_PLATFORM_DEFAULT_PACKING
 THIRD_PARTY_INCLUDES_START
 #include "Windows/GameInputRawAcquisition.h"
 #include "Windows/GameInputWarmContext.h"
+#include "Windows/PreciseCadenceWait.h"
 THIRD_PARTY_INCLUDES_END
 PRAGMA_POP_PLATFORM_DEFAULT_PACKING
 #include "Windows/HideWindowsPlatformTypes.h"
@@ -296,7 +297,8 @@ std::shared_ptr<FInputHostSession> CreateDeviceInputHost(const FDeviceInputHostC
     if (!Acquisition) return {};
 	Host->Acquisition = std::make_unique<FInputAcquisitionWorker>(std::move(Acquisition));
 	Host->AcquisitionStartupTimeout = Config.StartupTimeout;
-	if (!Host->Acquisition->Start(Config.Cadence))
+	if (!Host->Acquisition->Start(Config.Cadence,
+		Config.PreciseCadence ? Windows::FPreciseCadenceWait::Create() : nullptr))
 	{ UE_LOG(LogTemp, Error, TEXT("Independent input acquisition worker start rejected")); return {}; }
 	return Host;
 #else

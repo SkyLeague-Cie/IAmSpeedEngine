@@ -37,6 +37,19 @@ public:
 	virtual bool Close() = 0;
 };
 
+// Optional wait between two readings, for a platform whose condition variable
+// wakes too late for the configured cadence.
+class IAcquisitionCadenceWait
+{
+public:
+	virtual ~IAcquisitionCadenceWait() = default;
+	// Acquisition worker only. Returns at the deadline or after Wake. False means
+	// that the platform wait failed: the worker returns to its usual wait.
+	virtual bool WaitUntil(std::chrono::steady_clock::time_point Deadline) = 0;
+	// Any thread. Ends the current wait and every later one.
+	virtual void Wake() = 0;
+};
+
 // Platform-independent IAmSpeed acquisition lifetime. It has no access to the
 // simulation worker, physical frame counter, controller, or game callbacks.
 // Cadence is explicit host configuration; no Unreal delta-time enters here.
@@ -47,11 +60,12 @@ public:
 	~FInputAcquisitionWorker() { if (!Stop()) std::terminate(); }
 	FInputAcquisitionWorker(const FInputAcquisitionWorker&) = delete;
 	FInputAcquisitionWorker& operator=(const FInputAcquisitionWorker&) = delete;
-	bool Start(std::chrono::microseconds Cadence)
+	bool Start(std::chrono::microseconds Cadence, std::unique_ptr<IAcquisitionCadenceWait> InCadenceWait = {})
 	{
 		std::lock_guard<std::mutex> Lifecycle(LifecycleGate);
 		std::lock_guard<std::mutex> Lock(Gate);
 		if (!Source || Started || Stopping || Cadence.count() <= 0 || Cadence > std::chrono::seconds(1)) return false;
+		CadenceWait = std::move(InCadenceWait);
 		Period = Cadence; StartedAt = std::chrono::steady_clock::now(); Started = true;
 		try { Thread = std::thread([this] { Run(); }); }
 		catch (...) { Started = false; return false; }
@@ -114,6 +128,7 @@ public:
 		{
 			std::lock_guard<std::mutex> Lock(Gate);
 			Stopping = true; Changed.notify_all();
+			if (CadenceWait) CadenceWait->Wake();
 		}
 		if (Thread.joinable()) Thread.join(); // Full acquisition lifetime fence.
 		if (Source && !SourceClosed)
@@ -148,6 +163,13 @@ private:
 			// No catch-up burst after a slow OS call. SDK history handles readings
 			// between acquisitions; its overflow is an explicit source failure.
 			if (Deadline <= Now) Deadline = Now + Period;
+			if (CadenceWait && !CadenceWaitFailed)
+			{
+				Lock.unlock();
+				CadenceWaitFailed = !CadenceWait->WaitUntil(Deadline);
+				if (!CadenceWaitFailed) continue; // The loop checks Stopping first.
+				Lock.lock();
+			}
 			if (Changed.wait_until(Lock, Deadline, [&] { return Stopping; })) break;
 		}
 		{
@@ -170,6 +192,8 @@ private:
 	std::condition_variable Changed;
 	std::thread Thread;
 	std::thread::id WorkerId;
+	std::unique_ptr<IAcquisitionCadenceWait> CadenceWait; // Set before the thread starts.
+	bool CadenceWaitFailed = false; // Acquisition worker only.
 	std::chrono::microseconds Period{0};
 	std::chrono::steady_clock::time_point StartedAt{};
 	std::chrono::steady_clock::time_point ReadyAt{};

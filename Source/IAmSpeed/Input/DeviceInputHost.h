@@ -33,6 +33,8 @@ struct FDeviceInputHostConfig
 	FInputProcessingPolicy Processing;
 	FActivityConfig Activity{}; // Zero is invalid, never an implicit product policy.
 	std::chrono::microseconds Cadence{0};
+	// Holds a short cadence with a high-resolution timer where the platform has one.
+	bool PreciseCadence = false;
 	std::chrono::milliseconds StartupTimeout{0};
 	std::vector<FControlBinding> Controls;
 	std::uint32_t ResumeRearmMask = 0;
