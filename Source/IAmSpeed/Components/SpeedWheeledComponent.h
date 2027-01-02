@@ -589,6 +589,8 @@ public:
 	double GiveBackPushAhead(const FWheelPushAhead& Ahead, const ISpeedComponent& Met);
 	// To call after it. The wheels pushed around their instant as if the sphere kept its speed: takes back what counted time that the
 	// sphere, sent away by the body, does not spend in them, under the same limit, and gives what they still owe in this step.
+	// It counts on the sphere moving until the end of the step. In a step past its iterations, p.IAmSpeed.Collision.StopAtIterationLimit may
+	// stop the sphere or the car at a later contact: the time counted here is then an approximation, for that step only.
 	void RecountPushesAfterImpact(const FWheelPushAhead& Ahead, const USphereSubBody& Sphere, float Delta, float TimePassed);
 	// Part of the car's velocity that comes from this push while the contact is answered, zero otherwise. For a response that needs
 	// the velocity the car had before it.
