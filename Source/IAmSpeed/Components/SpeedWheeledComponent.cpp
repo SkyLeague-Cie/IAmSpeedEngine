@@ -4286,7 +4286,9 @@ void USpeedWheeledComponent::RecoverWheelState()
 		// W->SetAngularVelocity(omega);
 		float lastDisplacement = WheeledPhysicsState.SuspensionLastDisplacement[W->Idx()];
 		W->SetLastDisplacement(lastDisplacement);
+		// What the last step played left on the wheel, this one or a later one, is not part of a state to go back to.
 		W->ForgetSphereAtImpact();
+		W->ForgetPushOnSphere();
 	}
 }
 

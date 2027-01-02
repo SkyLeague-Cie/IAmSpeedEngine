@@ -718,7 +718,9 @@ bool FWheelSuspensionHitProducerTest::RunTest(const FString& Parameters)
         PoseAt(Passing, -40.0f);
         Wheel->SweepSuspension(0.0f);
         TestTrue(TEXT("Until the next step, the impact of this one supports the wheel"), Wheel->IsOnGround());
+        TestTrue(TEXT("And the wheel keeps its push"), Wheel->PushesNearbySphere());
         Movement->RecoverWheelState();
+        TestFalse(TEXT("The next step begins without it, before its suspension measures its own"), Wheel->PushesNearbySphere());
         Wheel->SweepSuspension(0.0f);
         TestFalse(TEXT("The next step knows nothing of it, even before its reset"), Wheel->IsOnGround());
     }
